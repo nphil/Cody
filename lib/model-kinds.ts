@@ -1,6 +1,7 @@
 /**
  * Client-safe (no fs) mirror of the model `kind` / runner `api` rules in omp's
- * models.yml (checked against omp 18.19): pi-catalog `RUNNER_API_KINDS` /
+ * models.yml (checked against omp 18.19; the chat-api removal against 19.4.0):
+ * pi-catalog `RUNNER_API_KINDS` /
  * `servedKinds`, and `validateProviderConfiguration` in config/models-config.ts.
  * Used by both the server-side validator (lib/omp/models-config.ts) and the
  * editor (components/ModelsConfig.tsx) so the inline message and the save-time
@@ -25,8 +26,10 @@ export const RUNNER_API_KINDS: Record<string, string> = {
   typesafe: "judge",
   "openrouter-decisions": "judge",
   "openai-decisions": "judge",
+  "google-decisions": "judge",
   "workers-ai-systemone": "judge",
   "liquid-systemone": "judge",
+  "nace-systemone": "judge",
   "openai-images": "image",
   "openrouter-images": "image",
   "xai-tts": "tts",
@@ -35,6 +38,7 @@ export const RUNNER_API_KINDS: Record<string, string> = {
   "openrouter-rerank": "rerank",
   "openrouter-video": "video",
   "openai-transcriptions": "stt",
+  "xai-stt": "stt",
 };
 
 /** The omp release that first accepted a runner api. An older engine rejects the
@@ -45,7 +49,63 @@ export const RUNNER_API_SINCE: Record<string, string> = {
   "openai-decisions": "18.9.2",
   "workers-ai-systemone": "18.9.2",
   "liquid-systemone": "18.19.0",
+  "google-decisions": "18.20.0",
+  "nace-systemone": "18.20.0",
+  "xai-stt": "19.3.0",
 };
+
+/** The chat apis models.yml's closed `api` enum lists (omp config/models-config-schema.ts),
+ * in the order the editor shows them. See `offeredChatApis` for the version gate. */
+export const CHAT_API_OPTIONS = [
+  "openai-completions",
+  "openai-responses",
+  "openai-codex-responses",
+  "azure-openai-responses",
+  "anthropic-messages",
+  "bedrock-converse-stream",
+  "google-generative-ai",
+  "google-gemini-cli",
+  "google-vertex",
+] as const;
+
+/** The omp release that REMOVED a chat api from that enum. From then on the engine
+ * rejects the WHOLE models.yml that names it (checked on a real 19.4.0: every
+ * custom endpoint disappears, and with no other credential omp does not start),
+ * so the editor stops offering the api and the validator refuses to save it. Cloud
+ * Code Assist itself went in 19.2.0 with the Gemini CLI and Antigravity sign-ins. */
+export const CHAT_API_REMOVED_IN: Record<string, string> = {
+  "google-gemini-cli": "19.4.0",
+};
+
+/** Whether an engine of `version` has dropped `api` from models.yml's enum. An
+ * unreadable version counts as current (the way `versionBelow` in lib/omp/omp-cli.ts
+ * reads it), so only a readable older release still accepts the api. */
+export function chatApiRemoved(version: string | null | undefined, api: string | undefined): boolean {
+  const removedIn = api === undefined ? undefined : CHAT_API_REMOVED_IN[api];
+  if (removedIn === undefined) return false;
+  return !/(\d+)\.(\d+)\.(\d+)/.test(version ?? "") || engineAtLeast(version, removedIn);
+}
+
+/** The chat apis the editor offers an engine of `version`: every api it still
+ * accepts, plus `current` (the api the entry already names) so a file that carries
+ * a removed one can still be read and changed. */
+export function offeredChatApis(version: string | null | undefined, current?: string): string[] {
+  return CHAT_API_OPTIONS.filter((api) => api === current || !chatApiRemoved(version, api));
+}
+
+/** The refusal for an entry whose `api` the engine no longer accepts, or null.
+ * `subject` reads like `model gpt-x` (omitted for the provider's own api). Worded
+ * like `kindApiMismatch`, so the editor's inline note and the save-time error agree. */
+export function removedApiMessage(
+  providerName: string,
+  subject: string | null,
+  api: string | undefined,
+  version: string | null | undefined,
+): string | null {
+  if (api === undefined || !chatApiRemoved(version, api)) return null;
+  const where = subject === null ? `Provider ${providerName}` : `Provider ${providerName}, ${subject}`;
+  return `${where}: api "${api}" was removed in omp ${CHAT_API_REMOVED_IN[api]}, which refuses the whole models.yml while any entry names it. Choose another api (google-generative-ai for the Gemini API).`;
+}
 
 /** The omp release that first understood each newer models.yml key the editor
  * writes (omp changelogs; pi-ai 18.9.1 / 18.17.0, pi-catalog 18.10.3 / 18.16.0,
@@ -69,6 +129,8 @@ export const MODELS_YML_SINCE = {
   tokenizerO200k: "18.10.3",
   /** `tokenizer: cl100k`. */
   tokenizerCl100k: "18.16.0",
+  /** `tokenizer: qwen2 | minimax | llama4 | gemma3 | gemma4 | gemini4` (pi-catalog 19.4.0 counts tokens with each model's own tokenizer). */
+  tokenizerModelFamilies: "19.4.0",
 } as const;
 
 /** True when `version` (bare semver such as "18.19.0", or null/garbage when the
@@ -105,6 +167,12 @@ export const MODEL_TOKENIZERS: readonly { value: string; since?: string }[] = [
   { value: "glm5" },
   { value: "o200k", since: MODELS_YML_SINCE.tokenizerO200k },
   { value: "cl100k", since: MODELS_YML_SINCE.tokenizerCl100k },
+  { value: "qwen2", since: MODELS_YML_SINCE.tokenizerModelFamilies },
+  { value: "minimax", since: MODELS_YML_SINCE.tokenizerModelFamilies },
+  { value: "llama4", since: MODELS_YML_SINCE.tokenizerModelFamilies },
+  { value: "gemma3", since: MODELS_YML_SINCE.tokenizerModelFamilies },
+  { value: "gemma4", since: MODELS_YML_SINCE.tokenizerModelFamilies },
+  { value: "gemini4", since: MODELS_YML_SINCE.tokenizerModelFamilies },
 ];
 
 export const RUNNER_API_OPTIONS = Object.keys(RUNNER_API_KINDS);
@@ -140,7 +208,6 @@ const IMAGE_CAPABLE_CHAT_APIS = [
   "openai-responses",
   "openai-codex-responses",
   "google-generative-ai",
-  "google-gemini-cli",
 ];
 
 /** The OpenAI Responses family: where `compat.statefulResponses` means Responses chaining. */

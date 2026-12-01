@@ -1,0 +1,32 @@
+{
+ "engine": "19.4",
+ "ready": {
+  "type": "ready",
+  "protocolVersion": 1,
+  "supportedProtocolVersions": [
+   1,
+   2
+  ],
+  "maxFrameBytes": 1048576,
+  "maxReassembledFrameBytes": 67108864,
+  "supportsBashExcludeFromContext": true
+ },
+ "uiFrames": [
+  {
+   "type": "extension_ui_request",
+   "id": "15e3c9c80bc7be23",
+   "method": "form",
+   "html": "<form>\n  <booldeck yes=\"Fix\" no=\"Ignore\">\n    <card name=\"lint\"><p>Fix 12 lint warnings?</p></card>\n    <card name=\"types\" yes=\"Fix now\" no=\"Later\"><p>Tighten the loose types in api.ts?</p></card>\n    <card name=\"docs\" yes=\"  Update   docs \" no=\"   \"><p>Update the README?</p></card>\n  </booldeck>\n</form>"
+  }
+ ],
+ "toolStart": [
+  {
+   "type": "tool_execution_start",
+   "toolCallId": "toolu_0",
+   "toolName": "ask",
+   "args": {
+    "html": "<form>\n  <booldeck yes=\"Fix\" no=\"Ignore\">\n    <card name=\"lint\"><p>Fix 12 lint warnings?</p></card>\n    <card name=\"types\" yes=\"Fix now\" no=\"Later\"><p>Tighten the loose types in api.ts?</p></card>\n    <card name=\"docs\" yes=\"  Update   docs \" no=\"   \"><p>Update the README?</p></card>\n  </booldeck>\n</form>"
+   }
+  }
+ ]
+}

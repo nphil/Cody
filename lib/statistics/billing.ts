@@ -45,6 +45,13 @@ const EXTRA_KEY_IDS: Record<string, true> = {
   "amazon-bedrock": true,
 };
 
+/** Plan logins omp no longer lists. The settings tables dropped them with the sign-ins, but transcripts written
+ *  while omp offered them still name them, and their figures are plan estimates, not "billing unknown". */
+const RETIRED_SUBSCRIPTION_IDS: Record<string, true> = {
+  "google-antigravity": true,
+  "google-gemini-cli": true,
+};
+
 const listed = (table: Record<string, true>, id: string): boolean => Object.hasOwn(table, id);
 
 /**
@@ -58,7 +65,7 @@ const listed = (table: Record<string, true>, id: string): boolean => Object.hasO
 export function billingKind(provider: string): BillingKind {
   if (claudeCreditsSlot(provider) !== null) return "payg";
   if (LOCAL_IDS.has(provider) || listed(EXTRA_LOCAL_IDS, provider)) return "local";
-  if (SUBSCRIPTION_IDS.has(provider)) return "subscription";
+  if (SUBSCRIPTION_IDS.has(provider) || listed(RETIRED_SUBSCRIPTION_IDS, provider)) return "subscription";
   if (GATEWAY_IDS.has(provider) || KEY_IDS.has(provider) || listed(EXTRA_KEY_IDS, provider)) return "payg";
   return "unknown";
 }

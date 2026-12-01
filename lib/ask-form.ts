@@ -2,6 +2,7 @@ import {
   type ChoiceField,
   type FormField,
   type HtmlForm,
+  type SwipeCard,
   type TextField,
   parseHtmlForm,
   spansText,
@@ -13,14 +14,15 @@ import {
  * parsed, which fails the agent's tool call; omp 19.2 still throws on a wrong shape but only flags a broken field
  * rule. So the form view builds data with `choiceValue`/`textValue`, checks every field with `fieldError`, and
  * re-checks the whole payload with `formDataError` before it is sent (`enforceRules` = the engine blocks on rules).
+ * omp 19.4 adds `<booldeck>` cards: a card's answer is a boolean, and a skipped card is left out of the data.
  */
 
 export { parseHtmlForm };
 
-/** Submitted value of one control: text, a number for `number`/`range` inputs, or a group's checked values. */
-export type HtmlFormValue = string | number | string[];
+/** Submitted value of one control: text, a number for `number`/`range` inputs, a group's checked values, or a swiped card's verdict. */
+export type HtmlFormValue = string | number | boolean | string[];
 
-/** Submitted form data by control `name`. Radios, single checkboxes and single selects give one value (omitted when nothing is chosen); checkbox groups and multi-selects give an array; text fields give their text. */
+/** Submitted form data by control `name`. Radios, single checkboxes and single selects give one value (omitted when nothing is chosen); checkbox groups and multi-selects give an array; text fields give their text; a `<booldeck>` card gives `true` (swiped right) or `false` (left), omitted when skipped. */
 export type HtmlFormData = Record<string, HtmlFormValue>;
 
 /** Label of the free-text answer the UI adds to radio and checkbox groups (`ChoiceField.other`). */
@@ -188,6 +190,21 @@ export function fieldQuestions(form: HtmlForm): Map<FormField, string> {
   return questions;
 }
 
+/** Index of the block a card asks its question with: its first text block, or -1. */
+export function cardTitle(card: SwipeCard): number {
+  return card.blocks.findIndex((block) => block.kind === "text");
+}
+
+/** The question a card asks: its first text block, else its first picture's alt text, else its name. */
+export function cardQuestion(card: SwipeCard): string {
+  const title = card.blocks[cardTitle(card)];
+  if (title?.kind === "text") return oneLine(spansText(title.spans));
+  for (const block of card.blocks) {
+    if ((block.kind === "image" || block.kind === "svg") && block.alt) return oneLine(block.alt);
+  }
+  return card.name;
+}
+
 // ---- the engine's acceptance rules (rpc-mode.ts `parseFormDialogResponse`) ----------------------------------------
 
 /** Value a choice field's submitted entry gives: each string must be an enabled option value, except one free-text "Other" entry. */
@@ -236,10 +253,10 @@ function parseFormText(field: TextField, value: unknown): HtmlFormValue {
 
 /**
  * The data omp would hand the model for `submitted`, or the error omp would fail the tool call with. Same checks
- * as omp's `parseFormDialogResponse`: unknown names, wrong shapes, disabled/unknown option values, and (with
- * `enforceRules`, omp 19.1 and earlier) every field's `fieldError`. omp 19.2 flags a broken `required` / `pattern` /
- * `min` / `max` in its own form but sends the answer on, so callers on 19.2+ pass `false`. Hidden inputs keep the
- * form's own values.
+ * as omp's `parseFormDialogResponse`: unknown names (a card's name is a known one), wrong shapes, disabled/unknown
+ * option values, a card answer that is not `true` or `false`, and (with `enforceRules`, omp 19.1 and earlier)
+ * every field's `fieldError`. omp 19.2 flags a broken `required` / `pattern` / `min` / `max` in its own form but
+ * sends the answer on, so callers on 19.2+ pass `false`. Hidden inputs keep the form's own values.
  */
 export function parseFormSubmission(form: HtmlForm, submitted: unknown, enforceRules = true): { data: HtmlFormData } | { error: string } {
   try {
@@ -248,7 +265,7 @@ export function parseFormSubmission(form: HtmlForm, submitted: unknown, enforceR
     }
     const record = submitted as Record<string, unknown>;
     const named = form.fields.filter((field) => field.name);
-    const names = new Set([...named.map((field) => field.name), ...form.hidden.map(([name]) => name)]);
+    const names = new Set([...named.map((field) => field.name), ...form.hidden.map(([name]) => name), ...form.cards.map((card) => card.name)]);
     for (const name of Object.keys(record)) {
       if (!names.has(name)) throw new Error(`Form dialog data carries unknown field ${JSON.stringify(name)}`);
     }
@@ -277,6 +294,13 @@ export function parseFormSubmission(form: HtmlForm, submitted: unknown, enforceR
         if (problem) throw new Error(`Form field ${JSON.stringify(name)}: ${problem}`);
         if (carried && value !== undefined) data[name] = value;
       }
+    }
+    // A card answers `true` (swiped right) or `false` (left); a skipped card is left out.
+    for (const { name } of form.cards) {
+      if (!name || !Object.hasOwn(record, name)) continue;
+      const value = record[name];
+      if (typeof value !== "boolean") throw new Error(`Form card ${JSON.stringify(name)} must carry true or false`);
+      data[name] = value;
     }
     return { data };
   } catch (error) {
@@ -307,13 +331,18 @@ function answerText(field: FormField, value: HtmlFormValue | undefined): string 
   return Array.isArray(value) ? value.map(labelOf).join(", ") : labelOf(String(value));
 }
 
-/** Answers of every named field, in form order, with option values shown as their labels (omp's `details.answers`). */
+/** Answers of every named field, in form order, with option values shown as their labels, then of every named card, its verdict shown as its side's label (`""` when skipped) (omp's `details.answers`). */
 export function formAnswers(form: HtmlForm, data: HtmlFormData): FormAnswer[] {
   const questions = fieldQuestions(form);
   const answers: FormAnswer[] = [];
   for (const field of form.fields) {
     if (!field.name) continue;
     answers.push({ name: field.name, question: questions.get(field) ?? field.name, answer: answerText(field, data[field.name]) });
+  }
+  for (const card of form.cards) {
+    if (!card.name) continue;
+    const value = data[card.name];
+    answers.push({ name: card.name, question: cardQuestion(card), answer: value === true ? card.yes : value === false ? card.no : "" });
   }
   return answers;
 }

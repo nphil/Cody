@@ -4,7 +4,7 @@
  * Pure data, no React: the server's `/api/providers` join
  * (`lib/provider-directory.ts`) stamps every row with a group from here,
  * and the Add picker renders the groups in `GROUP_ORDER`. The roster itself
- * stays the ENGINE'S — omp's `/login` list alone has 70 entries and grows
+ * stays the ENGINE'S — omp's `/login` list alone has 100+ entries and grows
  * every release — so an id that is in none of these tables is not dropped,
  * it lands under "Other". `components/provider-groups.test.mjs` pins every
  * id of the checked-in omp roster to exactly one group, so an upstream
@@ -39,12 +39,18 @@ export const SUBSCRIPTION_IDS: ReadonlySet<string> = new Set([
   "anthropic-console",
   "zai",
   "zai-coding-plan",
+  "anthropic-long-lived",
+  "antigravity-cli",
+  "kimi-code-global",
+  "kiro",
+  "factory-droid",
+  "muse-code",
+  "devin-cli",
+  "devin-windsurf",
   "kimi-code",
   "github-copilot",
   "cursor",
   "devin",
-  "google-antigravity",
-  "google-gemini-cli",
   "xai-oauth",
   "gitlab-duo",
   "gitlab-duo-agent",
@@ -99,7 +105,6 @@ export const KEY_IDS: ReadonlySet<string> = new Set([
   "groq",
   "mistral",
   "minimax",
-  "kimi",
   "bedrock",
   "cloudflare-workers-ai",
   "coralbricks",
@@ -108,6 +113,20 @@ export const KEY_IDS: ReadonlySet<string> = new Set([
   "modular",
   "sambanova",
   "scaleway",
+  "google-vertex",
+  "refuseless",
+  "verda",
+  "arkanecloud",
+  "chutes",
+  "modal",
+  "helmcode",
+  "typesafe",
+  "nace",
+  "stepfun",
+  "commandcode",
+  "snowflake",
+  "singularityapi-dev",
+  "singularityapi-tech",
 ]);
 
 /** One key, many vendors: a router in front of other people's models. */
@@ -123,6 +142,8 @@ export const GATEWAY_IDS: ReadonlySet<string> = new Set([
   "yolo-auto",
   "nanogpt",
   "otari",
+  "bifrost",
+  "charm-hyper",
 ]);
 
 /** Runs on the user's own machine or LAN; no account behind it. */
@@ -139,6 +160,7 @@ export const SEARCH_TOOL_IDS: ReadonlySet<string> = new Set([
   "kagi",
   "exa",
   "parallel",
+  "stencil",
 ]);
 
 /**
@@ -159,7 +181,7 @@ export const PROVIDER_VARIANTS: Readonly<Record<string, string>> = {
   "openai-codex-device": "openai-codex",
   "xai-oauth": "xai",
   "zai-coding-plan": "zai",
-  "google-antigravity": "google-gemini-cli",
+  "kimi-code-global": "kimi-code",
 };
 
 /** Row ids (after the join) shown first inside their group. */
@@ -171,7 +193,8 @@ export const POPULAR_ORDER: readonly string[] = [
   "openrouter",
   "xai",
   "deepseek",
-  "kimi",
+  "moonshot",
+  "kimi-code",
   "zai",
   "minimax",
   "bedrock",

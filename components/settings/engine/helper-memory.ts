@@ -21,8 +21,8 @@ export const HELPER_AGENTS = ["task", "scout", "reviewer", "security-reviewer", 
 /** The one helper that is meant to differ (it does the longest, deepest work), so it never votes for the shared limit. */
 const DEEP_AGENT = "deep-task";
 
-export const PERCENT_CHOICES: readonly number[] = [10, 15, 20, 25, 30, 40, 50];
-export const TOKEN_CHOICES: readonly number[] = [100_000, 150_000, 200_000, 300_000];
+export const PERCENT_CHOICES: readonly number[] = [5, 10, 15, 20, 25, 30, 40, 50, 60, 69];
+export const TOKEN_CHOICES: readonly number[] = [64_000, 100_000, 128_000, 150_000, 200_000, 250_000, 300_000, 400_000, 500_000, 690_000];
 export const DEFAULT_PERCENT = 20;
 export const DEFAULT_TOKENS = 200_000;
 

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { dirname } from "path";
 import { isMap, parseDocument } from "yaml";
+import { readsForeignConfig } from "./foreign-config";
 import { getSettingsPath } from "./paths";
 import { getOmpSettingsSchema, type OmpSetting, type OmpSettingsSchema } from "./settings-schema";
 
@@ -215,6 +216,12 @@ export function readPersistedStringList(key: string): string[] | undefined {
 const BUILTIN_CONTEXT_FILE_NAMES: Record<string, true> = {
   "agents.md": true,
   "claude.md": true,
+};
+
+/** Built-in only while omp still had the Gemini CLI and Copilot providers. omp
+ * 19.3.0 removed both (foreign-config.ts), and with them these two names: they
+ * are ordinary file names on a current omp and may be listed as extras. */
+const FOREIGN_CONTEXT_FILE_NAMES: Record<string, true> = {
   "gemini.md": true,
   "copilot-instructions.md": true,
 };
@@ -223,10 +230,13 @@ const BUILTIN_CONTEXT_FILE_NAMES: Record<string, true> = {
  * undefined for a plain, non-built-in file name. The engine rejects a bad entry
  * when the session starts, so catching it here keeps a broken list out of
  * config.yml instead of failing every chat that follows. */
-function contextFileNameError(entry: string): string | undefined {
+function contextFileNameError(entry: string, ompVersion: string | null): string | undefined {
   const name = entry.trim();
   if (name === "") return "contextFiles.extra entries must not be empty";
-  if (BUILTIN_CONTEXT_FILE_NAMES[name.toLowerCase()] === true) return `contextFiles.extra cannot list a built-in context file (${name})`;
+  const lower = name.toLowerCase();
+  if (BUILTIN_CONTEXT_FILE_NAMES[lower] === true || (readsForeignConfig(ompVersion) && FOREIGN_CONTEXT_FILE_NAMES[lower] === true)) {
+    return `contextFiles.extra cannot list a built-in context file (${name})`;
+  }
   if (name === "." || name === ".." || name.includes("/") || name.includes("\\") || name.includes("\0")) {
     return `contextFiles.extra entries must be file names, not paths (${name})`;
   }
@@ -234,8 +244,9 @@ function contextFileNameError(entry: string): string | undefined {
 }
 
 /** Validate one patch entry against its schema definition. `null` resets the
- * setting to OMP's default by removing the key. */
-function validate(setting: OmpSetting, value: unknown): OmpSettingValue | null {
+ * setting to OMP's default by removing the key. `ompVersion` is the engine the
+ * schema came from. */
+function validate(setting: OmpSetting, value: unknown, ompVersion: string | null): OmpSettingValue | null {
   if (value === null) return null;
   switch (setting.type) {
     case "boolean":
@@ -257,7 +268,7 @@ function validate(setting: OmpSetting, value: unknown): OmpSettingValue | null {
       if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error(`${setting.key} must be a list of strings`);
       if (setting.key === "contextFiles.extra") {
         for (const entry of value as string[]) {
-          const problem = contextFileNameError(entry);
+          const problem = contextFileNameError(entry, ompVersion);
           if (problem) throw new Error(problem);
         }
         return (value as string[]).map((entry) => entry.trim());
@@ -298,7 +309,7 @@ export function writeSchemaSettings(patch: Record<string, unknown>): string[] {
     const setting = byKey.get(key);
     if (!setting) throw new Error(`Unknown setting: ${key}`);
     if (setting.readOnly) throw new Error(`${key} cannot be changed from here: ${setting.readOnlyReason ?? "the engine will not take a write for it"}`);
-    resolved.push([key, validate(setting, value)]);
+    resolved.push([key, validate(setting, value, schema.source.version)]);
   }
   if (resolved.length === 0) return [];
 

@@ -90,9 +90,8 @@ test("writing one helper's own value touches only that helper, and 'same as abov
 });
 
 test("the card's choices and the search entry", async () => {
-  assert.deepEqual(memory.PERCENT_CHOICES, [10, 15, 20, 25, 30, 40, 50]);
-  assert.deepEqual(memory.TOKEN_CHOICES, [100000, 150000, 200000, 300000]);
-  assert.deepEqual(memory.limitChoices("percent", 12.5), [10, 12.5, 15, 20, 25, 30, 40, 50], "a hand-edited value stays selectable");
+  assert.deepEqual(memory.limitChoices("percent", 12.5), [5, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 69], "a hand-edited value stays selectable");
+  assert.deepEqual(memory.limitChoices("tokens", 690000), memory.TOKEN_CHOICES, "a standard size is not listed twice");
   assert.equal(memory.parseOverride("0%"), null);
   assert.equal(memory.parseOverride("101%"), null);
   assert.equal(memory.parseOverride(1.5), null);

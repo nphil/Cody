@@ -544,7 +544,8 @@ class RunTracker {
     }
     const quiet = now - this.lastProgressAt;
     // A run waiting on background work gets the longer bound: only the engine's silence to the question below, not the work's, is a stall.
-    const silenceMs = this.awaitingWork ? limits.awaitingWorkMs : limits.silenceMs;
+    // A `wait` call in flight is that same wait: omp 19.4 stretches an idle one to the prompt-cache lifetime, and `wait.idleTimeout` can leave it unbounded, with no frame in between.
+    const silenceMs = this.awaitingWork || this.waitInFlight() ? limits.awaitingWorkMs : limits.silenceMs;
     if (quiet >= silenceMs && !(this.judgesTools && insideOwnDeadline(this.tools.values(), now, limits))) {
       return { kind: "quiet", quietSince: this.lastProgressAt, sinceMs: quiet };
     }
@@ -554,6 +555,11 @@ class RunTracker {
       else this.startProbe(now);
     }
     return null;
+  }
+
+  private waitInFlight(): boolean {
+    for (const flight of this.tools.values()) if (flight.name === "wait") return true;
+    return false;
   }
 
   /** Ask the engine whether it is there. Any answer, even a refusal, proves it is. */

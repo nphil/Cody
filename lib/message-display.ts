@@ -77,7 +77,10 @@ export function groupHasThinking(
  * extensions: the clock line, the low-disk line, and the notes every agent is
  * given as a message and never as a system-prompt change (the HomeLabber gate
  * procedure, the disk budget, the context budget, the on-demand toolset
- * restore note). A person
+ * restore note). From omp 19.4, `mcp-instructions-notice` (an MCP server's
+ * instructions announced or withdrawn after a mount; omp 19.3 and older rewrote the
+ * system prompt instead) and `python-memory-notice` (the eval Python kernel's
+ * memory-release note, delivered the same way). A person
  * never needs to read any of them, and each would otherwise add an "Engine
  * note" row to the chat. */
 const HIDDEN_CUSTOM_TYPES: Record<string, true> = {
@@ -97,6 +100,8 @@ const HIDDEN_CUSTOM_TYPES: Record<string, true> = {
   "memory-recall-changes": true,
   "streaming-edit-recovery": true,
   "eval-prelude-guide": true,
+  "mcp-instructions-notice": true,
+  "python-memory-notice": true,
 };
 
 /**

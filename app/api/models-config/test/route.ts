@@ -10,6 +10,7 @@ import {
   validateModelsConfig,
 } from "@/lib/omp/models-config";
 import { type OmpModel, runIsolatedUtilityCommand } from "@/lib/omp/rpc-utility";
+import { getOmpVersion } from "@/lib/omp/omp-cli";
 
 export const dynamic = "force-dynamic";
 
@@ -51,7 +52,7 @@ export async function POST(req: Request) {
       },
     };
     try {
-      validateModelsConfig(config);
+      validateModelsConfig(config, await getOmpVersion());
     } catch (error) {
       return NextResponse.json({ ok: false, error: errorMessage(error) });
     }

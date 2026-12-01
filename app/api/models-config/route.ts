@@ -3,6 +3,7 @@ import { requireEngine } from "@/lib/engine-guard";
 import { apiErrorResponse } from "@/lib/api-utils";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { disposeUtilityRpc } from "@/lib/omp/rpc-utility";
+import { getOmpVersion } from "@/lib/omp/omp-cli";
 import {
   ModelsConfigParseError,
   readModelsConfigFile,
@@ -43,7 +44,7 @@ export async function PUT(req: Request) {
     const overwriteUnparseable = new URL(req.url).searchParams.get("overwrite") === "true";
     const body = await req.json() as ModelsFileConfig;
     try {
-      validateModelsConfig(body);
+      validateModelsConfig(body, await getOmpVersion());
     } catch (error) {
       return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
     }

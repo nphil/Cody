@@ -76,9 +76,9 @@ test("a terminal-only sign-in renders the note and no Sign in button, even when 
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { ProviderLoginFlow } = await jiti.import("./ProviderLoginFlow.tsx");
-  const base = { id: "google-antigravity", name: "Antigravity", authenticated: false, kind: "oauth", canLogout: false };
+  const base = { id: "antigravity-cli", name: "Antigravity CLI", authenticated: false, kind: "oauth", canLogout: false };
   const refused = renderToStaticMarkup(React.createElement(ProviderLoginFlow, { provider: { ...base, terminalOnly: true }, onChanged: () => {}, autoStart: true }));
-  assert.match(refused, /type \/login and choose Antigravity/);
+  assert.match(refused, /type \/login and choose Antigravity CLI/);
   assert.doesNotMatch(refused, /<button/);
   const open = renderToStaticMarkup(React.createElement(ProviderLoginFlow, { provider: base, onChanged: () => {} }));
   assert.match(open, /<button/);

@@ -1,0 +1,923 @@
+{
+  "omp": "19.2.1",
+  "note": "Recorded from the real omp 19.2.1 binary (rpc-ui, protocol v2) by lib/omp/fixtures/ask-forms/record.mjs against a scripted model that calls `ask`, replaying the 59 cases omp 19.4.0 added to omp-19.4.0-ask-form-cases.json (`<booldeck>` cards, Mermaid blocks, `<mark>`, a `<label for>` that wraps its own control). It is what an engine without decks does with them: a form made only of cards has no named controls, so omp refuses it itself and never asks (`formRequested` false); a card beside other controls is asked, and its name is an unknown field; a wrapping `<label for>` drops its own field. The 77 older cases are not repeated: omp 19.2.1 answers each of them as 19.2.0 and 19.4.0 do.",
+  "forms": {
+    "deck": "<form>\n  <p>Review these findings</p>\n  <booldeck>\n    <card name=\"n_plus_one\"><p>Fix the N+1 query in the orders list?</p><p>It runs 40 queries per page.</p></card>\n    <card name=\"retry\"><p>Add a retry to the sync job?</p></card>\n    <card name=\"rename\"><p>Rename <mark>handler</mark> to <code>onSave</code>?</p><ul><li>3 call sites</li><li>no public API</li></ul></card>\n  </booldeck>\n</form>",
+    "deckLabels": "<form>\n  <booldeck yes=\"Fix\" no=\"Ignore\">\n    <card name=\"lint\"><p>Fix 12 lint warnings?</p></card>\n    <card name=\"types\" yes=\"Fix now\" no=\"Later\"><p>Tighten the loose types in api.ts?</p></card>\n    <card name=\"docs\" yes=\"  Update   docs \" no=\"   \"><p>Update the README?</p></card>\n  </booldeck>\n</form>",
+    "deckPictures": "<form>\n  <booldeck>\n    <card name=\"logo_a\"><img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\" alt=\"Logo A\"><p>Use this logo?</p></card>\n    <card name=\"logo_b\"><img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\" alt=\"Logo B\"></card>\n    <card name=\"chart\"><svg viewBox=\"0 0 10 10\" role=\"img\" aria-label=\"Spark\"><title>Spark chart</title><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg></card>\n    <card name=\"bare\"></card>\n  </booldeck>\n</form>",
+    "deckMermaid": "<form>\n  <booldeck>\n    <card name=\"flow\"><pre class=\"mermaid\">\ngraph TD\n  A[Client] --> B[API]\n  B --> C[(DB)]\n</pre><p>Is this the flow you want?</p></card>\n    <card name=\"seq\"><pre><code class=\"language-mermaid\">sequenceDiagram\n  A->>B: hi</code></pre></card>\n    <card name=\"plain\"><pre>not a diagram</pre><p>Keep it?</p></card>\n  </booldeck>\n</form>",
+    "deckRich": "<form>\n  <booldeck>\n    <card name=\"rich\"><h3>Ship <strong>v2</strong> with <em>no</em> migration?</h3><table><tr><th>step</th><th>cost</th></tr><tr><td>copy</td><td>1h</td></tr></table><ol><li>first</li><li>second</li></ol><pre>\nnpm run build</pre></card>\n  </booldeck>\n</form>",
+    "deckNameless": "<form><booldeck><card><p>Ship the fix?</p></card><card name=\"ok\"><p>Fine?</p></card></booldeck></form>",
+    "deckDup": "<form><booldeck><card name=\"same\"><p>First?</p></card><card name=\"same\"><p>Second?</p></card><card name=\"other\"><p>Third?</p></card></booldeck></form>",
+    "deckControls": "<form><booldeck><card name=\"a\"><p>Fix it?</p></card></booldeck><label>Why? <input type=\"text\" name=\"why\"></label></form>",
+    "deckRequired": "<form><booldeck><card name=\"a\"><p>Fix it?</p></card></booldeck><label>Reason <input type=\"text\" name=\"reason\" required></label></form>",
+    "deckHidden": "<form><input type=\"hidden\" name=\"run\" value=\"7\"><booldeck><card name=\"n\"><p>Fix it?</p></card></booldeck></form>",
+    "deckHiddenClash": "<form><input type=\"hidden\" name=\"n\" value=\"x\"><booldeck><card name=\"n\"><p>Fix it?</p></card></booldeck></form>",
+    "deckEmpty": "<form><p>Nothing to review</p><booldeck></booldeck></form>",
+    "deckTwo": "<form><booldeck><card name=\"a\"><p>First?</p></card></booldeck><p>Then the second deck</p><booldeck yes=\"Go\"><card name=\"b\"><p>Second?</p></card></booldeck></form>",
+    "deckNested": "<form><booldeck><card name=\"outer\"><p>Outer question?</p><card name=\"inner\"><p>Inner question?</p></card></card></booldeck></form>",
+    "deckFieldset": "<form><booldeck><card name=\"pick\"><fieldset><legend>Which one?</legend><p>Option text</p></fieldset></card></booldeck></form>",
+    "deckControlInCard": "<form><booldeck><card name=\"c\"><p>Pick</p><label><input type=\"radio\" name=\"color\" value=\"r\"> Red</label><input type=\"text\" name=\"free\"></card></booldeck></form>",
+    "strayCard": "<form><card name=\"x\"><p>Outside a deck</p></card><fieldset><legend>Store</legend><label><input type=\"radio\" name=\"store\" value=\"a\" checked> A</label><label><input type=\"radio\" name=\"store\" value=\"b\"> B</label></fieldset></form>",
+    "mark": "<form><p>Is <mark>strict</mark> mode on?</p><fieldset><legend>Mode <mark>now</mark></legend><label><input type=\"radio\" name=\"mode\" value=\"strict\"> Strict</label><label><input type=\"radio\" name=\"mode\" value=\"loose\"> Loose</label></fieldset></form>",
+    "mermaidForm": "<form>\n  <p>Pick the route</p>\n  <pre class=\"mermaid\">\ngraph LR\n  A --> B\n</pre>\n  <fieldset>\n    <label><input type=\"radio\" name=\"route\" value=\"a\"> Route A</label>\n    <label><input type=\"radio\" name=\"route\" value=\"b\" checked> Route B</label>\n  </fieldset>\n  <p>Why this route?</p>\n  <pre><code class=\"language-mermaid\">flowchart TD\n  S --> T</code></pre>\n  <input type=\"text\" name=\"why\">\n  <p>And this one?</p>\n  <pre>plain code</pre>\n  <input type=\"text\" name=\"other_why\">\n</form>",
+    "labelForWrap": "<form><label for=\"who\">Who is asking? <input type=\"text\" id=\"who\" name=\"who\"></label></form>",
+    "labelForDetached": "<form><label for=\"who\">Who is asking?</label> <input type=\"text\" id=\"who\" name=\"who\"></form>"
+  },
+  "cases": [
+    {
+      "id": "view-default-deck",
+      "form": "deck",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-all-yes",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "n_plus_one": true,
+        "retry": true,
+        "rename": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-all-no",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "n_plus_one": false,
+        "retry": false,
+        "rename": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-mixed",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "n_plus_one": true,
+        "retry": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-skip-middle",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "n_plus_one": true,
+        "rename": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-all-skipped",
+      "form": "deck",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-key-order",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "rename": true,
+        "n_plus_one": false,
+        "retry": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-string-true",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "n_plus_one": "true"
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-string-false",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "rename": "false"
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-number-one",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "retry": 1
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-number-zero",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "retry": 0
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-null",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "retry": null
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-empty-string",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "retry": ""
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-array",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "retry": [
+          true
+        ]
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-object",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "retry": {}
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-unknown-card",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "ghost": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-valid-plus-unknown",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "n_plus_one": true,
+        "ghost": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-second-bad",
+      "form": "deck",
+      "cancel": false,
+      "data": {
+        "n_plus_one": true,
+        "retry": "yes"
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-cancel",
+      "form": "deck",
+      "cancel": true,
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-labels-yes",
+      "form": "deckLabels",
+      "cancel": false,
+      "data": {
+        "lint": true,
+        "types": true,
+        "docs": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-labels-no",
+      "form": "deckLabels",
+      "cancel": false,
+      "data": {
+        "lint": false,
+        "types": false,
+        "docs": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-labels-mixed",
+      "form": "deckLabels",
+      "cancel": false,
+      "data": {
+        "lint": true,
+        "types": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "view-default-deckLabels",
+      "form": "deckLabels",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-pictures-yes",
+      "form": "deckPictures",
+      "cancel": false,
+      "data": {
+        "logo_a": true,
+        "logo_b": true,
+        "chart": true,
+        "bare": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-pictures-mixed",
+      "form": "deckPictures",
+      "cancel": false,
+      "data": {
+        "logo_a": false,
+        "chart": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-mermaid-yes",
+      "form": "deckMermaid",
+      "cancel": false,
+      "data": {
+        "flow": true,
+        "seq": true,
+        "plain": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-mermaid-no",
+      "form": "deckMermaid",
+      "cancel": false,
+      "data": {
+        "flow": false,
+        "seq": false,
+        "plain": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-rich-yes",
+      "form": "deckRich",
+      "cancel": false,
+      "data": {
+        "rich": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-nameless",
+      "form": "deckNameless",
+      "cancel": false,
+      "data": {
+        "ok": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-duplicate-names",
+      "form": "deckDup",
+      "cancel": false,
+      "data": {
+        "same": true,
+        "other": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-with-input",
+      "form": "deckControls",
+      "cancel": false,
+      "data": {
+        "a": true,
+        "why": "x"
+      },
+      "formRequested": true,
+      "isError": true,
+      "text": "Form dialog data carries unknown field \"a\"",
+      "details": {}
+    },
+    {
+      "id": "deck-with-required",
+      "form": "deckRequired",
+      "cancel": false,
+      "data": {
+        "a": true,
+        "reason": "x"
+      },
+      "formRequested": true,
+      "isError": true,
+      "text": "Form dialog data carries unknown field \"a\"",
+      "details": {}
+    },
+    {
+      "id": "deck-hidden-default",
+      "form": "deckHidden",
+      "cancel": false,
+      "data": {
+        "run": "7"
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "view-default-deckHidden",
+      "form": "deckHidden",
+      "cancel": false,
+      "data": {
+        "run": "7"
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-hidden-yes",
+      "form": "deckHidden",
+      "cancel": false,
+      "data": {
+        "run": "7",
+        "n": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-hidden-echo",
+      "form": "deckHidden",
+      "cancel": false,
+      "data": {
+        "run": "8",
+        "n": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-hidden-skipped",
+      "form": "deckHidden",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-hidden-clash-skipped",
+      "form": "deckHiddenClash",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-hidden-clash-yes",
+      "form": "deckHiddenClash",
+      "cancel": false,
+      "data": {
+        "n": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-hidden-clash-string",
+      "form": "deckHiddenClash",
+      "cancel": false,
+      "data": {
+        "n": "x"
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-empty-deck",
+      "form": "deckEmpty",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-two-yes",
+      "form": "deckTwo",
+      "cancel": false,
+      "data": {
+        "a": true,
+        "b": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-two-skipped",
+      "form": "deckTwo",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-nested-yes",
+      "form": "deckNested",
+      "cancel": false,
+      "data": {
+        "outer": true,
+        "inner": false
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-nested-outer-only",
+      "form": "deckNested",
+      "cancel": false,
+      "data": {
+        "outer": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-fieldset-yes",
+      "form": "deckFieldset",
+      "cancel": false,
+      "data": {
+        "pick": true
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "deck-control-in-card",
+      "form": "deckControlInCard",
+      "cancel": false,
+      "data": {
+        "c": true
+      },
+      "formRequested": true,
+      "isError": true,
+      "text": "Form dialog data carries unknown field \"c\"",
+      "details": {}
+    },
+    {
+      "id": "deck-control-in-card-answered",
+      "form": "deckControlInCard",
+      "cancel": false,
+      "data": {
+        "c": true,
+        "color": "r"
+      },
+      "formRequested": true,
+      "isError": true,
+      "text": "Form dialog data carries unknown field \"c\"",
+      "details": {}
+    },
+    {
+      "id": "deck-control-in-card-free",
+      "form": "deckControlInCard",
+      "cancel": false,
+      "data": {
+        "c": false,
+        "free": "x"
+      },
+      "formRequested": true,
+      "isError": true,
+      "text": "Form dialog data carries unknown field \"c\"",
+      "details": {}
+    },
+    {
+      "id": "deck-stray-card-field",
+      "form": "strayCard",
+      "cancel": false,
+      "data": {
+        "store": "b"
+      },
+      "formRequested": true,
+      "isError": false,
+      "text": "User answers:\n{\n  \"store\": \"b\"\n}",
+      "details": {
+        "answers": [
+          {
+            "name": "store",
+            "question": "Store",
+            "answer": "B"
+          }
+        ]
+      }
+    },
+    {
+      "id": "deck-stray-card-answered",
+      "form": "strayCard",
+      "cancel": false,
+      "data": {
+        "store": "b",
+        "x": true
+      },
+      "formRequested": true,
+      "isError": true,
+      "text": "Form dialog data carries unknown field \"x\"",
+      "details": {}
+    },
+    {
+      "id": "view-default-strayCard",
+      "form": "strayCard",
+      "cancel": false,
+      "data": {
+        "store": "a"
+      },
+      "formRequested": true,
+      "isError": false,
+      "text": "User answers:\n{\n  \"store\": \"a\"\n}",
+      "details": {
+        "answers": [
+          {
+            "name": "store",
+            "question": "Store",
+            "answer": "A"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mark-radio",
+      "form": "mark",
+      "cancel": false,
+      "data": {
+        "mode": "strict"
+      },
+      "formRequested": true,
+      "isError": false,
+      "text": "User answers:\n{\n  \"mode\": \"strict\"\n}",
+      "details": {
+        "answers": [
+          {
+            "name": "mode",
+            "question": "Mode now",
+            "answer": "Strict"
+          }
+        ]
+      }
+    },
+    {
+      "id": "view-default-mark",
+      "form": "mark",
+      "cancel": false,
+      "data": {},
+      "formRequested": true,
+      "isError": false,
+      "text": "User answers:\n{}",
+      "details": {
+        "answers": [
+          {
+            "name": "mode",
+            "question": "Mode now",
+            "answer": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "mermaid-form-valid",
+      "form": "mermaidForm",
+      "cancel": false,
+      "data": {
+        "route": "a",
+        "why": "short",
+        "other_why": "x"
+      },
+      "formRequested": true,
+      "isError": false,
+      "text": "User answers:\n{\n  \"route\": \"a\",\n  \"why\": \"short\",\n  \"other_why\": \"x\"\n}",
+      "details": {
+        "answers": [
+          {
+            "name": "route",
+            "question": "route",
+            "answer": "Route A"
+          },
+          {
+            "name": "why",
+            "question": "why",
+            "answer": "short"
+          },
+          {
+            "name": "other_why",
+            "question": "other why",
+            "answer": "x"
+          }
+        ]
+      }
+    },
+    {
+      "id": "view-default-mermaidForm",
+      "form": "mermaidForm",
+      "cancel": false,
+      "data": {
+        "route": "b",
+        "why": "",
+        "other_why": ""
+      },
+      "formRequested": true,
+      "isError": false,
+      "text": "User answers:\n{\n  \"route\": \"b\",\n  \"why\": \"\",\n  \"other_why\": \"\"\n}",
+      "details": {
+        "answers": [
+          {
+            "name": "route",
+            "question": "route",
+            "answer": "Route B"
+          },
+          {
+            "name": "why",
+            "question": "why",
+            "answer": ""
+          },
+          {
+            "name": "other_why",
+            "question": "other why",
+            "answer": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "label-for-wrap-valid",
+      "form": "labelForWrap",
+      "cancel": false,
+      "data": {
+        "who": "me"
+      },
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "label-for-wrap-empty",
+      "form": "labelForWrap",
+      "cancel": false,
+      "data": {},
+      "formRequested": false,
+      "isError": false,
+      "text": "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.",
+      "details": {
+        "answers": []
+      }
+    },
+    {
+      "id": "label-for-detached-valid",
+      "form": "labelForDetached",
+      "cancel": false,
+      "data": {
+        "who": "me"
+      },
+      "formRequested": true,
+      "isError": false,
+      "text": "User answers:\n{\n  \"who\": \"me\"\n}",
+      "details": {
+        "answers": [
+          {
+            "name": "who",
+            "question": "Who is asking?",
+            "answer": "me"
+          }
+        ]
+      }
+    }
+  ]
+}

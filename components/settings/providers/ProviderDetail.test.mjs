@@ -86,7 +86,7 @@ test("no accounts and signed out renders Sign in with no accounts list", () => {
 });
 
 test("a terminal-only sign-in swaps the Sign in button for a note pointing at the omp terminal", () => {
-  const html = renderCard({ method: { state: "available", loginId: "google-antigravity", name: "Antigravity", accounts: undefined, terminalOnly: true } });
+  const html = renderCard({ method: { state: "available", loginId: "antigravity-cli", name: "Antigravity CLI", accounts: undefined, terminalOnly: true } });
   assert.match(html, /Sign in from the omp terminal: type \/login/);
   assert.doesNotMatch(html, /Sign in<\/button>|>Sign in</);
   // The flow below it carries the flag too, so no stray button or auto-start can reach the engine.

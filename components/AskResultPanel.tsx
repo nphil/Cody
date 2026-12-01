@@ -1,6 +1,6 @@
 "use client";
 
-import { askAnswersFromDetails, askAnswerShown, ASK_NO_ANSWER, passwordFieldNames, type AskNote, type AskRow } from "@/lib/ask-result";
+import { askAnswersFromDetails, askAnswerShown, ASK_NO_ANSWER, deckCardNames, passwordFieldNames, type AskNote, type AskRow } from "@/lib/ask-result";
 import { useI18n } from "@/lib/i18n";
 import { isRecord } from "@/lib/type-guards";
 
@@ -18,6 +18,7 @@ export function AskResultPanel({ details, input }: { details: unknown; input?: u
   const { rows, notes, timedOut } = askAnswersFromDetails(details);
   if (rows.length === 0) return null;
   const passwords = passwordFieldNames(isRecord(input) ? input.html : undefined);
+  const cards = deckCardNames(isRecord(input) ? input.html : undefined);
 
   const notesFor = (row: AskRow): AskNote[] =>
     notes.filter((note) => (note.name && row.name ? note.name === row.name : note.question === row.question));
@@ -44,7 +45,7 @@ export function AskResultPanel({ details, input }: { details: unknown; input?: u
               {row.question}
             </div>
             <div style={{ fontSize: 12.5, color: "var(--text)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-              {shown.trim() === "" || shown === ASK_NO_ANSWER ? t("askResult.noAnswer") : shown}
+              {shown.trim() === "" || shown === ASK_NO_ANSWER ? t(row.name && cards.has(row.name) ? "askResult.skipped" : "askResult.noAnswer") : shown}
             </div>
             {rowNotes.map((note, noteIndex) => (
               <div

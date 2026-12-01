@@ -3,6 +3,8 @@ import { homedir } from "os";
 import * as path from "path";
 import { parse as parseYaml } from "yaml";
 import { getHarness } from "@/lib/harness";
+import { readsForeignConfig } from "@/lib/omp/foreign-config";
+import { installedOmpVersion } from "@/lib/omp/package-source";
 import { readPersistedBoolean, readPersistedStringList } from "@/lib/omp/settings-values";
 import type { SkillInfo, SkillInstallScope } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
@@ -111,16 +113,20 @@ function buildPiScanRoots(cwd: string): SkillScanRoot[] {
  * omp 18.1.5 made those an opt-in: `~/.claude/skills` and `~/.codex/skills` are
  * loaded only when their flag is set, or when the provider was opted in through
  * `enabledProviders`, or — for claude — when CLAUDE_CONFIG_DIR names the
- * directory outright (omp's `isSourceEnabled`). Project-level `.claude`/`.codex`
- * under the cwd are unaffected and always load. Listing a root omp no longer
- * reads would offer skills the session cannot invoke.
+ * directory outright (omp's `isSourceEnabled`). omp 19.3.0 removed the opt-in
+ * with the rest of the foreign-config import (lib/omp/foreign-config.ts): no
+ * setting brings those directories back, and an interactive first launch
+ * offers to copy them into the agent directory instead. Project-level
+ * `.claude`/`.codex` under the cwd are unaffected and always load. Listing a
+ * root omp no longer reads would offer skills the session cannot invoke.
  *
  * Only omp's own settings can answer this, so the gate applies only while omp
  * is the engine: Claude Code reads `~/.claude/skills` whatever omp thinks, and
  * Codex `~/.codex/skills`.
  */
-function foreignUserSkillsEnabled(provider: "claude" | "codex"): boolean {
+function foreignUserSkillsEnabled(provider: "claude" | "codex", ompReadsForeign: boolean): boolean {
   if (getHarness().id !== "omp") return true;
+  if (!ompReadsForeign) return false;
   // Absent means omp's own default, and both default to off since 18.1.5.
   if (readPersistedBoolean(provider === "claude" ? "skills.enableClaudeUser" : "skills.enableCodexUser") === true) return true;
   const enabled = readPersistedStringList("enabledProviders") ?? [];
@@ -130,10 +136,13 @@ function foreignUserSkillsEnabled(provider: "claude" | "codex"): boolean {
 
 /** Scan roots in omp's provider priority order (highest first): .omp (100),
  * .claude (80), .agent/.agents + .codex + .github (70), managed skills (5).
+ * omp 19.3.0 dropped the `.github` provider and every user-level foreign root.
  * pi gets its own narrower walk (above). */
 function buildScanRoots(cwd: string): SkillScanRoot[] {
   if (getHarness().id === "pi") return buildPiScanRoots(cwd);
   const home = homedir();
+  // Read once: every foreign root below follows the same engine fact.
+  const ompReadsForeign = getHarness().id !== "omp" || readsForeignConfig(installedOmpVersion());
   // The ACTIVE engine's dir, not omp's. Reading lib/omp/paths here meant
   // every engine scanned ~/.omp/agent for its skills — so a Claude Code or
   // Codex session offered omp's skills, which it cannot load. The pi branch
@@ -151,7 +160,7 @@ function buildScanRoots(cwd: string): SkillScanRoot[] {
 
   // claude compat: user ~/.claude/skills + project .claude/skills walk-up.
   const claudeHome = process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
-  if (foreignUserSkillsEnabled("claude")) {
+  if (foreignUserSkillsEnabled("claude", ompReadsForeign)) {
     roots.push({ dir: path.join(claudeHome, "skills"), source: ".claude", scope: "user" });
   }
   for (const dir of projectAncestors) {
@@ -167,14 +176,16 @@ function buildScanRoots(cwd: string): SkillScanRoot[] {
   roots.push({ dir: path.join(home, ".agents", "skills"), source: ".agents", scope: "user" });
 
   // codex compat: user ~/.codex/skills + project .codex/skills.
-  if (foreignUserSkillsEnabled("codex")) {
+  if (foreignUserSkillsEnabled("codex", ompReadsForeign)) {
     roots.push({ dir: path.join(home, ".codex", "skills"), source: ".codex", scope: "user" });
   }
   roots.push({ dir: path.join(cwd, ".codex", "skills"), source: ".codex", scope: "project" });
 
-  // github compat: <repoRoot>/.github/skills.
+  // github compat: <repoRoot>/.github/skills (omp's `github` provider, removed in 19.3.0).
   const repoRoot = ancestors[ancestors.length - 1];
-  roots.push({ dir: path.join(repoRoot, ".github", "skills"), source: ".github", scope: "project", requireDescription: true });
+  if (ompReadsForeign) {
+    roots.push({ dir: path.join(repoRoot, ".github", "skills"), source: ".github", scope: "project", requireDescription: true });
+  }
 
   // managed auto-learn skills (lowest priority).
   roots.push({ dir: path.join(agentDir, "managed-skills"), source: "managed", scope: "user", requireDescription: true });

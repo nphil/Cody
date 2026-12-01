@@ -1,5 +1,5 @@
 import { isAskDoneRow, isAskOtherRow, isToolApprovalTitle } from "../ask-walk";
-import { parseFormCached, simpleChoice } from "../ask-form-view";
+import { parseNoticeForm, simpleChoice } from "../ask-form-view";
 import type { EngineEvent, EngineSession } from "../harness/types";
 import { readPermissionOptions } from "../permission-request";
 import { isRecord } from "../type-guards";
@@ -81,7 +81,7 @@ function cleanUiAnswer(pending: EngineEvent, answer: Record<string, unknown>): R
     }
     case "form": {
       // Only the one single-pick question a notification offers can be answered from a tap, and only with one of its options.
-      const only = typeof pending.html === "string" ? simpleChoice(parseFormCached(pending.html)) : null;
+      const only = typeof pending.html === "string" ? simpleChoice(parseNoticeForm(pending.html)) : null;
       const data = answer.data;
       if (!only || !isRecord(data) || Object.keys(data).length !== 1) return null;
       const value = data[only.name];

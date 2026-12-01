@@ -53,8 +53,9 @@ export async function PATCH(req: Request) {
     if (!existsSync(filePath)) return NextResponse.json({ error: "file not found", code: "file_not_found" }, { status: 404 });
     // Every root the scanner reads must be writable here, or skills in the
     // compat dirs (~/.agents/skills — where the app's own global installs land,
-    // ~/.claude/skills, ~/.codex/skills, managed-skills) could be listed but
-    // never toggled. Session cwds cover the project-scope roots.
+    // managed-skills, and for an engine that still reads them ~/.claude/skills
+    // and ~/.codex/skills; omp stopped at 19.3.0) could be listed but never
+    // toggled. Session cwds cover the project-scope roots.
     const allowedRoots = new Set(await getAllowedFileRoots());
     // An optional cwd (already an allowed root) additionally covers the
     // project walk-up roots discovery visits above the session directory.

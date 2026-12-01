@@ -44,16 +44,16 @@ const LOGIN_TIMEOUT_MS = 15 * 60_000;
  * type "yes" first, a prompt asked before any URL, which RPC mode rejected at
  * once. omp 18.22.1 passes that warning on as an ordinary `input` request
  * (`riskAcknowledgement`), which the prompt flow below shows and answers; it
- * does NOT make these sign-ins finish. Checked on 18.22.2: antigravity-cli
- * shows the Google link and then asks for the pasted code as a SECRET prompt,
- * which RPC mode still refuses, and the provider reports that as a bare
- * "sign-in failed". So neither entry has a `fixedIn` yet.
- * - google-antigravity: from 18.18.7 (18.8.3 opened the browser). omp has
- *   paused it since 18.20.1, so only an older engine lists it.
+ * does NOT make these sign-ins finish. Re-checked on omp 19.4.0 (and 19.2.1)
+ * against a fake `agy`: antigravity-cli shows the warning, then the Google
+ * link, then asks for the pasted code as a SECRET prompt, which RPC mode
+ * still refuses, and the provider reports that as a bare "Antigravity CLI
+ * sign-in failed". So it has no `fixedIn` yet.
  * - antigravity-cli: new in 18.20.2, warned from the start.
+ * google-antigravity and google-gemini-cli, the older Google sign-ins, are
+ * not in omp's roster any more (listed by 18.22.2, gone by 19.2.1), so they need no entry.
  */
 export const TERMINAL_ONLY_LOGINS: Readonly<Record<string, { since: readonly [number, number, number]; fixedIn: readonly [number, number, number] | null }>> = {
-  "google-antigravity": { since: [18, 18, 7], fixedIn: null },
   "antigravity-cli": { since: [18, 20, 2], fixedIn: null },
 };
 
@@ -199,26 +199,44 @@ export function createOmpProviderLogins(overrides: OmpProviderLoginDeps = {}): P
       }
       // An unreadable version flags nothing: the engine's own refusal (explainLoginError) still decides.
       const version = await deps.engineVersion().catch(() => null);
-      return {
-        providers: providers
-          .filter((provider) => provider.available !== false)
-          .map((provider) => {
-            const accounts = credentials ? buildProviderAccounts(credentials, usageAccounts, provider.id, provider.name) : undefined;
-            return {
-              id: provider.id,
-              name: provider.name,
-              authenticated: provider.authenticated,
-              kind: "oauth" as const,
-              // omp's AuthStorage is Cody's own to edit (lib/harness/omp-credentials.ts);
-              // logout only offers itself when there is a stored credential to remove.
-              canLogout: accounts !== undefined && accounts.length > 0,
-              ...(accounts ? { accounts, multiAccount: accounts.length > 1 } : {}),
-              // The sign-in needs a typed answer omp cannot take over RPC: the panel
-              // points at the omp terminal instead of offering a button that fails.
-              ...(isTerminalOnlyLogin(provider.id, version) ? { terminalOnly: true } : {}),
-            };
-          }),
-      };
+      const listed = providers
+        .filter((provider) => provider.available !== false)
+        .map((provider) => {
+          const accounts = credentials ? buildProviderAccounts(credentials, usageAccounts, provider.id, provider.name) : undefined;
+          return {
+            id: provider.id,
+            name: provider.name,
+            authenticated: provider.authenticated,
+            kind: "oauth" as const,
+            // omp's AuthStorage is Cody's own to edit (lib/harness/omp-credentials.ts);
+            // logout only offers itself when there is a stored credential to remove.
+            canLogout: accounts !== undefined && accounts.length > 0,
+            ...(accounts ? { accounts, multiAccount: accounts.length > 1 } : {}),
+            // The sign-in needs a typed answer omp cannot take over RPC: the panel
+            // points at the omp terminal instead of offering a button that fails.
+            ...(isTerminalOnlyLogin(provider.id, version) ? { terminalOnly: true } : {}),
+          };
+        });
+      // A stored credential whose provider the roster does not list at all (the Gemini CLI and
+      // Antigravity sign-ins an older omp saved, absent from the roster since 19.2.1) would be invisible
+      // and could never be removed. List it as what it is: a connected account with a Remove button.
+      const rostered = new Set(providers.map((provider) => provider.id));
+      const stored = credentials ?? [];
+      const stranded = [...new Set(stored.map((row) => row.provider))]
+        .filter((providerId) => !rostered.has(providerId))
+        .map((providerId) => {
+          const accounts = buildProviderAccounts(stored, usageAccounts, providerId, providerId);
+          return {
+            id: providerId,
+            name: `${providerId} (no longer offered by omp)`,
+            authenticated: true,
+            kind: "oauth" as const,
+            canLogout: true,
+            accounts,
+            multiAccount: accounts.length > 1,
+          };
+        });
+      return { providers: [...listed, ...stranded] };
     } catch (error) {
       return { providers: [], reason: error instanceof Error ? error.message : String(error) };
     }
