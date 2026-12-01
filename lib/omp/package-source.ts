@@ -78,6 +78,17 @@ export function ompPackageVersion(packageRoot: string): string | null {
 }
 
 /**
+ * Version of the omp package Cody would launch, read from its own package.json:
+ * the synchronous twin of `getOmpVersion` for a caller that cannot await (the
+ * skill scan-root walk). Null when no omp is installed or its package cannot be
+ * found.
+ */
+export function installedOmpVersion(): string | null {
+  const root = findOmpPackageRoot();
+  return root === null ? null : ompPackageVersion(root);
+}
+
+/**
  * Evaluate one source file from the installed package and hand back its
  * exports. Returns null when the file is absent (an older or newer layout) or
  * fails to transpile — every caller has a fallback, because a Cody that cannot

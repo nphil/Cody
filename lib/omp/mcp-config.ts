@@ -4,6 +4,8 @@ import { homedir } from "os";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { stripAnsi } from "../ansi";
 import { mergeMcpSecrets } from "../mcp-secrets";
+import { readsForeignConfig } from "./foreign-config";
+import { installedOmpVersion } from "./package-source";
 import { getAgentDir } from "./paths";
 import { isRecord } from "../type-guards";
 
@@ -93,6 +95,13 @@ function discoverMcpConfigPaths(root: string): string[] {
   return [...paths].filter(existsSync);
 }
 
+/** The other-tool MCP files omp 19.3.0 and later still reads, all project-level
+ * (src/discovery: claude, codex, mcp-json). Everything else `discoverMcpConfigPaths`
+ * finds is gone with the foreign-config import (foreign-config.ts): the user-level
+ * `~/.claude.json` and `~/.codex`, and the Cursor, VS Code, Gemini CLI and
+ * Windsurf files. */
+const PROJECT_MCP_FILES = [join(".claude", ".mcp.json"), join(".claude", "mcp.json"), join(".codex", "config.toml"), "mcp.json", ".mcp.json"];
+
 function readTomlMcpServers(path: string, source: string, disabledNames: Set<string>): McpLiveServer[] {
   try {
     if (statSync(path).size > MAX_DISCOVERED_MCP_CONFIG_BYTES) return [];
@@ -109,11 +118,22 @@ function readTomlMcpServers(path: string, source: string, disabledNames: Set<str
   }
 }
 
-/** Read installed provider configs by MCP schema, never by individual server name. */
-export function readDiscoveredMcpServers(cwd?: string, disabled = [] as string[]): McpLiveServer[] {
+/** Read the other tools' MCP configs the installed omp loads, by MCP schema and
+ * never by individual server name. Up to omp 19.2 that is every provider config
+ * under the home directory and the cwd; from 19.3.0 only the project-level
+ * files in `PROJECT_MCP_FILES`. */
+export function readDiscoveredMcpServers(cwd?: string, disabled = [] as string[], ompVersion: string | null = installedOmpVersion()): McpLiveServer[] {
   const disabledNames = new Set(disabled);
-  const paths = new Set(discoverMcpConfigPaths(homedir()));
-  if (cwd) for (const path of discoverMcpConfigPaths(cwd)) paths.add(path);
+  const paths = new Set<string>();
+  if (readsForeignConfig(ompVersion)) {
+    for (const path of discoverMcpConfigPaths(homedir())) paths.add(path);
+    if (cwd) for (const path of discoverMcpConfigPaths(cwd)) paths.add(path);
+  } else if (cwd) {
+    for (const file of PROJECT_MCP_FILES) {
+      const path = join(cwd, file);
+      if (existsSync(path)) paths.add(path);
+    }
+  }
   const servers: McpLiveServer[] = [];
   const seen = new Set<string>();
   for (const path of paths) {

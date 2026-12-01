@@ -118,3 +118,16 @@ test("MessageView shows a `write xd://ask` call as an ask: label, header preview
   assert.match(source, /JSON\.stringify\(askInput \?\? block\.input, null, 2\)/);
   assert.doesNotMatch(source, /block\.toolName === "ask"/);
 });
+
+test("a deck card nobody decided reads as skipped; an empty answer to any other question still reads as no answer", () => {
+  const deck = render({
+    details: { answers: [{ name: "lint", question: "Fix 12 lint warnings?", answer: "Fix" }, { name: "docs", question: "Update the README?", answer: "" }] },
+    input: { html: '<form><booldeck><card name="lint"><p>Fix 12 lint warnings?</p></card><card name="docs"><p>Update the README?</p></card></booldeck></form>' },
+  });
+  assert.match(deck, />Fix</);
+  assert.match(deck, /\(skipped\)/);
+  assert.doesNotMatch(deck, /\(no answer\)/);
+  const plain = render({ details: { answers: [{ name: "docs", question: "Update the README?", answer: "" }] }, input: { html: '<form><input name="docs"></form>' } });
+  assert.match(plain, /\(no answer\)/);
+  assert.doesNotMatch(plain, /\(skipped\)/);
+});

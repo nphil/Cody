@@ -36,10 +36,12 @@ import {
   MODEL_KIND_OPTIONS,
   MODELS_YML_SINCE,
   modelsYmlOffers,
+  offeredChatApis,
   offeredCompatSwitches,
   offeredRunnerApis,
   offeredTokenizers,
   RUNNER_API_KINDS,
+  removedApiMessage,
   withCompatFlag,
 } from "@/lib/model-kinds";
 import { toast } from "@/components/ui/toast";
@@ -74,6 +76,8 @@ import NvidiaColorIcon from "@lobehub/icons/es/Nvidia/components/Color";
 import OpenCodeIcon from "@lobehub/icons/es/OpenCode/components/Mono";
 import XiaomiMiMoIcon from "@lobehub/icons/es/XiaomiMiMo/components/Mono";
 import ZAIIcon from "@lobehub/icons/es/ZAI/components/Mono";
+import AntigravityColorIcon from "@lobehub/icons/es/Antigravity/components/Color";
+import VertexAIColorIcon from "@lobehub/icons/es/VertexAI/components/Color";
 type IconComponent = React.ComponentType<{ size?: number | string; style?: React.CSSProperties }>;
 
 // Settings draws provider brands in COLOUR, at tile size, from @lobehub/icons —
@@ -93,7 +97,8 @@ const PROVIDER_ICONS: Record<string, { Icon: IconComponent; hasColor: boolean }>
   "openai":                 { Icon: OpenAIIcon,           hasColor: false },
   "openai-codex":           { Icon: OpenAIIcon,           hasColor: false },
   "google":                 { Icon: GoogleColorIcon,      hasColor: true },
-  "google-vertex":          { Icon: GoogleColorIcon,      hasColor: true },
+  "google-vertex":          { Icon: VertexAIColorIcon,     hasColor: true },
+  "antigravity-cli":        { Icon: AntigravityColorIcon,  hasColor: true },
   "ant-ling":               { Icon: AntGroupColorIcon,    hasColor: true },
   "deepseek":               { Icon: DeepSeekColorIcon,    hasColor: true },
   "groq":                   { Icon: GroqIcon,             hasColor: false },
@@ -115,6 +120,8 @@ const PROVIDER_ICONS: Record<string, { Icon: IconComponent; hasColor: boolean }>
   "amazon-bedrock":         { Icon: AwsColorIcon,         hasColor: true },
   "azure-openai-responses": { Icon: AzureColorIcon,       hasColor: true },
   "kimi-coding":            { Icon: KimiColorIcon,        hasColor: true },
+  "kimi-code":              { Icon: KimiColorIcon,        hasColor: true },
+  "kimi-code-global":       { Icon: KimiColorIcon,        hasColor: true },
   "nvidia":                 { Icon: NvidiaColorIcon,      hasColor: true },
   "opencode":               { Icon: OpenCodeIcon,         hasColor: false },
   "opencode-go":            { Icon: OpenCodeIcon,         hasColor: false },
@@ -184,18 +191,12 @@ type ModelTestState =
   | { phase: "success"; latencyMs?: number; status?: number; responseText?: string }
   | { phase: "error"; message: string; latencyMs?: number; status?: number };
 
-// omp's models.yml ApiSchema (config/models-config-schema.ts)
-const API_OPTIONS: SelectOption[] = [
-  "openai-completions",
-  "openai-responses",
-  "openai-codex-responses",
-  "azure-openai-responses",
-  "anthropic-messages",
-  "bedrock-converse-stream",
-  "google-generative-ai",
-  "google-gemini-cli",
-  "google-vertex",
-].map((value) => ({ value, label: value }));
+/** The chat apis an engine of `version` accepts in models.yml (omp's ApiSchema,
+ * config/models-config-schema.ts, which loses members), plus the one the entry
+ * already names so a file written for an older engine can still be read and changed. */
+function chatApiSelectOptions(version: string | null, current: string | undefined): SelectOption[] {
+  return offeredChatApis(version, current).map((value) => ({ value, label: value }));
+}
 
 /** The runner apis an engine of `version` accepts (the three judge apis arrived in
  * omp 18.9.2 / 18.19.0), plus the one the entry already names. */
@@ -536,11 +537,11 @@ export function ProviderEntryEditor({ name, provider, onChange, onRename }: {
           }}
         />
 
-        <FormField label={t("modelsConfig.api")}>
+        <FormField label={t("modelsConfig.api")} error={removedApiMessage(name, null, provider.api, engineVersion)}>
           <Select
             value={provider.api ?? "openai-completions"}
             onChange={(v) => set("api", v)}
-            options={API_OPTIONS}
+            options={chatApiSelectOptions(engineVersion, provider.api)}
             size="md"
           />
         </FormField>
@@ -846,11 +847,11 @@ export function ModelEntryEditor({
           </FormField>
         </div>
 
-        <FormField label={t("modelsConfig.apiOverride")}>
+        <FormField label={t("modelsConfig.apiOverride")} error={removedApiMessage(providerName, `model ${model.id}`, model.api, engineVersion)}>
           <Select
             value={model.api ?? ""}
             onChange={(v) => set("api", v || undefined)}
-            options={[{ value: "", label: t("modelsConfig.inheritNone") }, ...API_OPTIONS, ...runnerApiSelectOptions(engineVersion, model.api)]}
+            options={[{ value: "", label: t("modelsConfig.inheritNone") }, ...chatApiSelectOptions(engineVersion, model.api), ...runnerApiSelectOptions(engineVersion, model.api)]}
             size="md"
           />
         </FormField>

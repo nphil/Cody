@@ -31,7 +31,10 @@ export const COMPACTION_TUNING_MAX_WINDOW = 24576;
  * Every basename omp's context-file discovery providers load into the
  * system prompt (AGENTS.md standalone + .agents, CLAUDE.md, GEMINI.md —
  * verified against the discovery providers; the suppression id grammar is
- * `context-file:<level>:<basename>` in omp's capability loader).
+ * `context-file:<level>:<basename>` in omp's capability loader). omp 19.3.0
+ * removed the Gemini CLI provider, so GEMINI.md is read only by older engines;
+ * its suppression ids stay listed because an id that names nothing is harmless
+ * and an older engine is then still kept quiet.
  */
 export const CONTEXT_FILE_BASENAMES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] as const;
 

@@ -1,17 +1,25 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { Check, SkipForward, Undo2, X } from "lucide-react";
 import { ClickableImage } from "./ImageLightbox";
+import { MermaidBlock } from "./MermaidBlock";
 import { useI18n, type Translate } from "@/lib/i18n";
-import { type FieldProblem, fieldQuestions, formDataError } from "@/lib/ask-form";
-import { askFormEnforcesRules } from "@/lib/ask-walk";
+import { type FieldProblem, cardQuestion, cardTitle, fieldQuestions, formDataError } from "@/lib/ask-form";
+import { askFormEnforcesRules, askFormHasDecks } from "@/lib/ask-walk";
 import { useEngineVersion } from "@/hooks/useEngineVersion";
-import type { ChoiceField, FormBlock, FormField, FormSection, FormSpan, HtmlForm, TextField } from "@/lib/ask-form-parse";
+import type { ChoiceField, FormBlock, FormField, FormSection, FormSpan, HtmlForm, SwipeCard, TextField } from "@/lib/ask-form-parse";
 import {
+  type CardVerdict,
   type ChoiceDraft,
+  type DeckAction,
   type FieldDraft,
   type TextDraft,
+  applyDeckAction,
   buildFormData,
+  cardVerdict,
+  deckKeyAction,
+  deckPosition,
   fieldProblems,
   forgetDrafts,
   formImageUrl,
@@ -23,15 +31,17 @@ import {
   rememberDrafts,
   svgDataUrl,
   typeOther,
+  undecidedCards,
 } from "@/lib/ask-form-view";
 import type { ExtensionDialogResponse, ExtensionFormRequest } from "@/lib/pending-input";
 
 /**
  * omp 19.1's `ask`: the model's HTML form on ONE card, answered with one Submit. Explanations (paragraphs, lists, tables,
- * preformatted text, images) are drawn in the order the model wrote them, between its radio / checkbox / select / text
- * fields. It sits inside the dock's single scroll area: nothing here scrolls on its own, and Cancel / Submit stay pinned
- * at the foot of that area. The HTML is never inserted as markup; every element is built from the parsed form
- * (lib/ask-form-parse.ts), and what is sent back is validated with omp's own rules first (lib/ask-form.ts).
+ * preformatted text, images, and since omp 19.4 Mermaid diagrams) are drawn in the order the model wrote them, between
+ * its radio / checkbox / select / text fields. It sits inside the dock's single scroll area: nothing here scrolls on its
+ * own, and Cancel / Submit stay pinned at the foot of that area. The HTML is never inserted as markup; every element is
+ * built from the parsed form (lib/ask-form-parse.ts), and what is sent back is validated with omp's own rules first
+ * (lib/ask-form.ts). omp 19.4's `<booldeck>` cards are answered one at a time (DeckView), and Submit waits for the last.
  */
 
 type NonFieldBlock = Exclude<FormBlock, { kind: "field" }>;
@@ -70,6 +80,13 @@ const codeStyle: CSSProperties = {
   background: "color-mix(in srgb, var(--text) 10%, transparent)",
   padding: "1px 5px",
   borderRadius: 4,
+};
+
+const markStyle: CSSProperties = {
+  color: "inherit",
+  background: "color-mix(in srgb, var(--status-warning) 30%, transparent)",
+  padding: "0 2px",
+  borderRadius: 3,
 };
 
 const inputStyle: CSSProperties = {
@@ -159,6 +176,8 @@ function Spans({ spans }: { spans: readonly FormSpan[] }) {
           <strong key={index}>{span.text}</strong>
         ) : span.style === "em" ? (
           <em key={index}>{span.text}</em>
+        ) : span.style === "mark" ? (
+          <mark key={index} style={markStyle}>{span.text}</mark>
         ) : (
           <span key={index}>{span.text}</span>
         ),
@@ -294,6 +313,8 @@ function BlockView({ block }: { block: NonFieldBlock }) {
       return <FormImage src={block.src} alt={block.alt} />;
     case "svg":
       return <FormImage src={svgDataUrl(block.markup)} alt={block.alt} />;
+    case "mermaid":
+      return <MermaidBlock code={block.source} defaultPreview />;
   }
 }
 
@@ -536,6 +557,206 @@ function SectionView({ ctx, section, index }: { ctx: FormContext; section: FormS
   );
 }
 
+const panelStyle: CSSProperties = {
+  display: "grid",
+  gap: 10,
+  minWidth: 0,
+  padding: 12,
+  border: "1px solid var(--border)",
+  borderRadius: "var(--radius-card)",
+  background: "var(--bg-subtle)",
+};
+
+const deckButtonStyle: CSSProperties = {
+  ...buttonStyle,
+  flex: "1 1 88px",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 6,
+  padding: "8px 10px",
+  overflowWrap: "anywhere",
+};
+
+/** A verdict in the review list: the side it went to (yes in the accent), or skipped. */
+const verdictStyle = (verdict: CardVerdict | null): CSSProperties => ({
+  flexShrink: 0,
+  maxWidth: "50%",
+  padding: "2px 8px",
+  border: `1px solid ${verdict === "yes" ? "var(--accent)" : "var(--border)"}`,
+  borderRadius: 999,
+  color: verdict === "yes" ? "var(--accent)" : verdict === "no" ? "var(--text)" : "var(--text-dim)",
+  fontSize: 12,
+  fontStyle: verdict === "yes" || verdict === "no" ? "normal" : "italic",
+  overflowWrap: "anywhere",
+});
+
+/** A card's three answers, left to right as the swipes go: no (left), skip (up), yes (right). */
+const DECK_BUTTONS: { action: CardVerdict; Icon: typeof Check; keys: string; arrow: string; style: CSSProperties }[] = [
+  { action: "no", Icon: X, keys: "ArrowLeft n", arrow: "\u2190", style: {} },
+  { action: "skip", Icon: SkipForward, keys: "ArrowUp s", arrow: "\u2191", style: { color: "var(--text-muted)" } },
+  { action: "yes", Icon: Check, keys: "ArrowRight y", arrow: "\u2192", style: { borderColor: "var(--accent)", color: "var(--accent)" } },
+];
+
+function CardQuestion({ children }: { children: ReactNode }) {
+  return (
+    <div role="heading" aria-level={3} style={{ ...textStyle, fontSize: 15, fontWeight: 700, lineHeight: 1.45 }}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * A `<booldeck>` (omp 19.4): one card at a time with a button for each side (the deck's own words for them), Skip and
+ * Undo, then every verdict once all cards are decided. The keys of omp's own deck work while the deck or one of its
+ * buttons has focus: right / y = yes, left / n = no, up / s = skip, down / backspace / u = undo.
+ */
+function DeckView({
+  form,
+  drafts,
+  t,
+  onAction,
+}: {
+  form: HtmlForm;
+  drafts: readonly FieldDraft[];
+  t: Translate;
+  onAction: (action: DeckAction) => void;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const total = form.cards.length;
+  const position = deckPosition(form, drafts);
+  const shown = useRef(position);
+  const card: SwipeCard | undefined = form.cards[position];
+  const title = card ? cardTitle(card) : -1;
+  const progress = t("askForm.deck.progress", { current: Math.min(position + 1, total), total });
+
+  // Each card opens in view, and the keys keep working when the button just pressed is gone (the last card hands over to
+  // the review) or switched off (Undo back to the first card).
+  useEffect(() => {
+    if (shown.current === position) return;
+    shown.current = position;
+    const root = rootRef.current;
+    if (!root) return;
+    const active = document.activeElement;
+    if (!active || !root.contains(active) || (active instanceof HTMLButtonElement && active.disabled)) root.focus({ preventScroll: true });
+    root.scrollIntoView({ block: "nearest" });
+  }, [position]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    // Only the deck and its own buttons answer: a picture's lightbox or a diagram's viewer opened from a card keeps its keys.
+    if (target !== event.currentTarget && !target.closest("[data-deck-button]")) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    const action = deckKeyAction(event.key);
+    if (!action) return;
+    event.preventDefault();
+    // The dock's own arrow keys (switching questions, moving between choices) must not also act on this press.
+    event.stopPropagation();
+    onAction(action);
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      role="group"
+      tabIndex={0}
+      aria-label={progress}
+      aria-keyshortcuts="ArrowRight ArrowLeft ArrowUp ArrowDown Backspace y n s u"
+      data-testid="ask-form-deck"
+      data-input-autofocus={card ? "true" : undefined}
+      onKeyDown={onKeyDown}
+      style={{ display: "grid", gap: 10, minWidth: 0 }}
+    >
+      <div style={{ display: "grid", gap: 6 }}>
+        <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{progress}</span>
+        <div
+          role="progressbar"
+          aria-label={progress}
+          aria-valuemin={0}
+          aria-valuemax={total}
+          aria-valuenow={position}
+          style={{ height: 4, borderRadius: 2, overflow: "hidden", background: "var(--bg-selected)" }}
+        >
+          <div style={{ width: `${(position / total) * 100}%`, height: "100%", background: "var(--accent)" }} />
+        </div>
+      </div>
+      {card ? (
+        <>
+          <div aria-live="polite" data-testid="ask-form-card" style={panelStyle}>
+            {card.blocks.length === 0 && <CardQuestion>{card.name}</CardQuestion>}
+            {card.blocks.map((block, index) =>
+              block.kind === "field" ? null : block.kind === "text" && index === title ? (
+                <CardQuestion key={index}>
+                  <Spans spans={block.spans} />
+                </CardQuestion>
+              ) : (
+                <BlockView key={index} block={block} />
+              ),
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {DECK_BUTTONS.map(({ action, Icon, keys, arrow, style }) => {
+              const label = action === "yes" ? card.yes : action === "no" ? card.no : t("askForm.deck.skip");
+              return (
+                <button
+                  key={action}
+                  type="button"
+                  data-deck-button
+                  data-testid={`ask-form-deck-${action}`}
+                  aria-keyshortcuts={keys}
+                  title={`${label} (${arrow})`}
+                  onClick={() => onAction(action)}
+                  style={{ ...deckButtonStyle, ...style }}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <div data-testid="ask-form-deck-review" style={panelStyle}>
+          <p style={textStyle}>{t("askForm.deck.review")}</p>
+          <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 8 }}>
+            {form.cards.map((each, index) => {
+              const verdict = cardVerdict(form, drafts, index);
+              return (
+                <li key={index} style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, minWidth: 0 }}>
+                  <span style={{ ...textStyle, flex: "1 1 auto" }}>{cardQuestion(each)}</span>
+                  <span style={verdictStyle(verdict)}>
+                    {verdict === "yes" ? each.yes : verdict === "no" ? each.no : t("askForm.deck.skipped")}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      <button
+        type="button"
+        data-deck-button
+        data-testid="ask-form-deck-undo"
+        disabled={position === 0}
+        aria-keyshortcuts="ArrowDown Backspace u"
+        title={`${t("askForm.deck.undo")} (\u2193)`}
+        onClick={() => onAction("undo")}
+        style={{
+          ...deckButtonStyle,
+          flex: "0 0 auto",
+          justifySelf: "start",
+          color: "var(--text-muted)",
+          opacity: position === 0 ? 0.55 : 1,
+          cursor: position === 0 ? "not-allowed" : "pointer",
+        }}
+      >
+        <Undo2 size={16} aria-hidden="true" />
+        {t("askForm.deck.undo")}
+      </button>
+    </div>
+  );
+}
+
 const isTextEntry = (target: EventTarget): target is HTMLInputElement | HTMLTextAreaElement =>
   target instanceof HTMLTextAreaElement ||
   (target instanceof HTMLInputElement && target.type !== "checkbox" && target.type !== "radio");
@@ -547,12 +768,32 @@ export function AskHtmlForm({
   request: ExtensionFormRequest;
   onRespond: (response: ExtensionDialogResponse) => void;
 }) {
-  const { t, tn } = useI18n();
+  const version = useEngineVersion();
   // omp 19.2 flags a broken field rule and sends the answer on; 19.1 fails the tool call, so there the answer is held back.
-  const enforceRules = askFormEnforcesRules(useEngineVersion());
+  const enforceRules = askFormEnforcesRules(version);
+  // omp 19.4 reads `<booldeck>` (and a label wrapped around its own `for` control). The version arrives a moment after the
+  // first render, and a form read one way can differ from the same form read the other in its fields and cards: what was
+  // drafted for one does not fit the other, so the view starts over when the reading changes.
+  const decks = askFormHasDecks(version);
+  return <AskFormView key={decks ? "decks" : "plain"} request={request} onRespond={onRespond} decks={decks} enforceRules={enforceRules} />;
+}
+
+/** The form once it is known how the engine reads it: `decks` = `<booldeck>` (omp 19.4+), `enforceRules` = a broken field rule is refused (omp 19.1 and earlier). */
+export function AskFormView({
+  request,
+  onRespond,
+  decks,
+  enforceRules,
+}: {
+  request: ExtensionFormRequest;
+  onRespond: (response: ExtensionDialogResponse) => void;
+  decks: boolean;
+  enforceRules: boolean;
+}) {
+  const { t, tn } = useI18n();
   const uid = useId();
-  const form: HtmlForm = useMemo(() => parseFormCached(request.html), [request.html]);
-  const [drafts, setDrafts] = useState<FieldDraft[]>(() => recalledDrafts(request.id, request.html) ?? initialDrafts(form));
+  const form: HtmlForm = useMemo(() => parseFormCached(request.html, decks), [request.html, decks]);
+  const [drafts, setDrafts] = useState<FieldDraft[]>(() => recalledDrafts(request.id, request.html, decks) ?? initialDrafts(form));
   const [attempted, setAttempted] = useState(false);
   const [rejected, setRejected] = useState<string | null>(null);
   const answeredRef = useRef(false);
@@ -563,10 +804,11 @@ export function AskHtmlForm({
   const problems = useMemo(() => fieldProblems(form, drafts), [form, drafts]);
   const named = useMemo(() => form.fields.flatMap((field, index) => (field.name ? [index] : [])), [form]);
   const problemCount = problems.filter(Boolean).length;
+  const undecided = undecidedCards(form, drafts);
 
   useEffect(() => {
-    if (!answeredRef.current) rememberDrafts(request.id, request.html, drafts);
-  }, [request.id, request.html, drafts]);
+    if (!answeredRef.current) rememberDrafts(request.id, request.html, drafts, decks);
+  }, [request.id, request.html, drafts, decks]);
 
   const respond = (response: ExtensionDialogResponse) => {
     if (answeredRef.current) return;
@@ -583,7 +825,8 @@ export function AskHtmlForm({
   };
 
   const submit = () => {
-    if (answeredRef.current) return;
+    // A deck goes out whole, as in omp's own: every card has a verdict first.
+    if (answeredRef.current || undecided > 0) return;
     const data = buildFormData(form, drafts);
     const first = enforceRules ? problems.findIndex((problem) => problem !== undefined) : -1;
     // The field rules above are omp's; asking omp's own check as well keeps a mismatch from sending an answer it would refuse.
@@ -670,6 +913,9 @@ export function AskHtmlForm({
       {form.sections.map((section, index) => (
         <SectionView key={index} ctx={ctx} section={section} index={index} />
       ))}
+      {form.cards.length > 0 && (
+        <DeckView form={form} drafts={drafts} t={t} onAction={(action) => setDrafts((current) => applyDeckAction(form, current, action))} />
+      )}
       <div style={footerStyle}>
         {hint && (
           <span role="alert" data-testid="ask-form-hint" style={{ flex: "1 1 140px", minWidth: 0, color: "var(--status-error)", fontSize: 12, lineHeight: 1.4, overflowWrap: "anywhere" }}>
@@ -682,7 +928,15 @@ export function AskHtmlForm({
         <button
           type="submit"
           data-testid="ask-form-submit"
-          style={{ ...buttonStyle, borderColor: "var(--accent)", background: "var(--accent)", color: "var(--on-accent)", fontWeight: 600 }}
+          disabled={undecided > 0}
+          style={{
+            ...buttonStyle,
+            borderColor: "var(--accent)",
+            background: "var(--accent)",
+            color: "var(--on-accent)",
+            fontWeight: 600,
+            ...(undecided > 0 ? { opacity: 0.55, cursor: "not-allowed" } : null),
+          }}
         >
           {t("chatWindow.submit")}
         </button>

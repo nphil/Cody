@@ -71,7 +71,7 @@ const ALL = ["omp", "pi"] as const;
 // an engine's own `*-oauth` ids. `catalogIds` name the model-catalog provider ids
 // that differ from the row id. Both are joins, never displayed as such.
 export const PROVIDER_CATALOG: readonly ProviderDefinition[] = [
-  { id: "anthropic", name: "Anthropic", engines: [...ALL, "claude"], variables: [{ name: "ANTHROPIC_API_KEY", label: "API key", secret: true }], loginIds: ["anthropic", "claude", "anthropic-console"] },
+  { id: "anthropic", name: "Anthropic", engines: [...ALL, "claude"], variables: [{ name: "ANTHROPIC_API_KEY", label: "API key", secret: true }], loginIds: ["anthropic", "claude", "anthropic-console", "anthropic-long-lived"] },
   { id: "openai", name: "OpenAI", engines: [...ALL, "codex"], variables: [{ name: "OPENAI_API_KEY", label: "API key", secret: true }], loginIds: ["openai-codex", "openai-codex-device", "chatgpt"] },
   // The management key is OPTIONAL and Cody-only: no engine reads it (it is
   // deliberately absent from `engineChildEnv`), and OpenRouter is fully
@@ -89,7 +89,24 @@ export const PROVIDER_CATALOG: readonly ProviderDefinition[] = [
     ],
     loginIds: ["openrouter"],
   },
-  { id: "google", name: "Google Gemini", engines: ALL, variables: [{ name: "GEMINI_API_KEY", label: "API key", secret: true }], loginIds: ["google-gemini-cli", "google-antigravity"] },
+  // omp's roster no longer lists the Gemini CLI and Antigravity sign-ins (18.22.2 still did, 19.2.1 does not); 19.4.0 lists `google`
+  // (paste a Gemini API key, omp stores it as provider `google`) and `antigravity-cli` (its own row: different models, terminal-only sign-in).
+  // omp reads GEMINI_API_KEY only: no alias is accepted (checked on 19.2.1 and 19.4.0).
+  { id: "google", name: "Google Gemini", engines: ALL, variables: [{ name: "GEMINI_API_KEY", label: "API key", secret: true }], loginIds: ["google"] },
+  // Vertex authenticates from an express-mode key OR from Application Default Credentials (a credentials file
+  // plus a project and a location). Only the key is required here: project and location are optional so a
+  // key-only setup reads as connected, and an ADC setup reads as connected through its model count. omp reads the
+  // location from GOOGLE_VERTEX_LOCATION, then GOOGLE_CLOUD_LOCATION, then VERTEX_LOCATION.
+  {
+    id: "google-vertex",
+    name: "Google Vertex AI",
+    engines: ALL,
+    variables: [
+      { name: "GOOGLE_CLOUD_API_KEY", label: "API key", secret: true, hint: "Express-mode key. Without one, omp uses Application Default Credentials with the project and location below" },
+      { name: "GOOGLE_CLOUD_PROJECT", label: "Project", secret: false, hint: "Google Cloud project ID (Application Default Credentials)", optional: true },
+      { name: "GOOGLE_CLOUD_LOCATION", label: "Location", secret: false, hint: "e.g. us-central1 (Application Default Credentials)", optional: true },
+    ],
+  },
   { id: "xai", name: "xAI", engines: ALL, variables: [{ name: "XAI_API_KEY", label: "API key", secret: true }], loginIds: ["xai", "xai-oauth"] },
   { id: "deepseek", name: "DeepSeek", engines: ALL, variables: [{ name: "DEEPSEEK_API_KEY", label: "API key", secret: true }], loginIds: ["deepseek"] },
   { id: "groq", name: "Groq", engines: ["omp", "pi"], variables: [{ name: "GROQ_API_KEY", label: "API key", secret: true }] },
@@ -98,7 +115,12 @@ export const PROVIDER_CATALOG: readonly ProviderDefinition[] = [
   { id: "cerebras", name: "Cerebras", engines: ["omp", "pi"], variables: [{ name: "CEREBRAS_API_KEY", label: "API key", secret: true }], loginIds: ["cerebras"] },
   { id: "fireworks", name: "Fireworks", engines: ["omp", "pi"], variables: [{ name: "FIREWORKS_API_KEY", label: "API key", secret: true }], loginIds: ["fireworks"] },
   { id: "minimax", name: "MiniMax", engines: ["omp", "pi"], variables: [{ name: "MINIMAX_API_KEY", label: "API key", secret: true }], loginIds: ["minimax-code", "minimax-code-cn", "minimax-oauth"], catalogIds: ["minimax-cn"] },
-  { id: "kimi", name: "Kimi (Moonshot)", engines: ["omp", "pi"], variables: [{ name: "KIMI_API_KEY", label: "API key", secret: true }], loginIds: ["kimi-code", "moonshot"], catalogIds: ["kimi-coding", "moonshotai"] },
+  // Moonshot's keys are separate credentials since omp 19.4.0 (before it KIMI_API_KEY also signed Moonshot in):
+  // `moonshot` reads MOONSHOT_API_KEY only, `kimi-code` KIMI_API_KEY, `kimi-code-global` KIMI_CODE_GLOBAL_API_KEY.
+  // One row each, so a key is saved under the variable the engine reads for that product.
+  { id: "moonshot", name: "Moonshot (Kimi API)", engines: ["omp", "pi"], variables: [{ name: "MOONSHOT_API_KEY", label: "API key", secret: true }], loginIds: ["moonshot"], catalogIds: ["moonshotai"] },
+  { id: "kimi-code", name: "Kimi Code", engines: ["omp", "pi"], variables: [{ name: "KIMI_API_KEY", label: "API key", secret: true }], loginIds: ["kimi-code"], catalogIds: ["kimi-coding"] },
+  { id: "kimi-code-global", name: "Kimi Code (Global)", engines: ["omp"], variables: [{ name: "KIMI_CODE_GLOBAL_API_KEY", label: "API key", secret: true }], loginIds: ["kimi-code-global"], needsRoster: true },
   { id: "zai", name: "Z.AI", engines: ["omp", "pi"], variables: [{ name: "ZAI_API_KEY", label: "API key", secret: true }], loginIds: ["zai", "zai-coding-plan"], catalogIds: ["zai-coding-cn"] },
   // Devin keeps its key and its three sign-ins in one row: `devin` (browser),
   // `devin-cli` (adopts ~/.local/share/devin/credentials.toml) and

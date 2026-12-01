@@ -1,0 +1,94 @@
+[
+ {
+  "type": "message",
+  "id": "bdeb39eb",
+  "parentId": "f58e8184",
+  "timestamp": "2026-12-01T14:11:00.774Z",
+  "runtime": {
+   "version": "19.4.0"
+  },
+  "message": {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "toolCall",
+     "id": "toolu_0",
+     "name": "ask",
+     "arguments": {
+      "html": "<form>\n  <booldeck yes=\"Fix\" no=\"Ignore\">\n    <card name=\"lint\"><p>Fix 12 lint warnings?</p></card>\n    <card name=\"types\" yes=\"Fix now\" no=\"Later\"><p>Tighten the loose types in api.ts?</p></card>\n    <card name=\"docs\" yes=\"  Update   docs \" no=\"   \"><p>Update the README?</p></card>\n  </booldeck>\n</form>"
+     }
+    }
+   ],
+   "api": "anthropic-messages",
+   "provider": "mock",
+   "model": "claude-opus-5-5",
+   "usage": {
+    "input": 1,
+    "output": 2,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 3,
+    "cost": {
+     "input": 0.000004,
+     "output": 0.00004,
+     "cacheRead": 0,
+     "cacheWrite": 0,
+     "total": 0.000044000000000000006
+    }
+   },
+   "stopReason": "toolUse",
+   "timestamp": 1796134260749,
+   "responseId": "msg_lab",
+   "duration": 19.63153299999999,
+   "ttft": 17.73948200000018,
+   "completedAt": 1796134260774,
+   "contextSnapshot": {
+    "promptTokens": 1,
+    "nonMessageTokens": 14264,
+    "toolSchemaTokens": 8997,
+    "compactionEpoch": 0
+   }
+  }
+ },
+ {
+  "type": "message",
+  "id": "432f8dc8",
+  "parentId": "cdf2b1ac",
+  "timestamp": "2026-12-01T14:11:00.804Z",
+  "runtime": {
+   "version": "19.4.0"
+  },
+  "message": {
+   "role": "toolResult",
+   "toolCallId": "toolu_0",
+   "toolName": "ask",
+   "content": [
+    {
+     "type": "text",
+     "text": "User answers:\n{\n  \"lint\": true,\n  \"types\": false\n}"
+    }
+   ],
+   "details": {
+    "answers": [
+     {
+      "name": "lint",
+      "question": "Fix 12 lint warnings?",
+      "answer": "Fix"
+     },
+     {
+      "name": "types",
+      "question": "Tighten the loose types in api.ts?",
+      "answer": "Later"
+     },
+     {
+      "name": "docs",
+      "question": "Update the README?",
+      "answer": ""
+     }
+    ]
+   },
+   "isError": false,
+   "timestamp": 1796134260804
+  }
+ }
+]

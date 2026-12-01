@@ -27,7 +27,8 @@ export type BrandIconId =
   | "zhipu"
   | "moonshot"
   | "ollama"
-  | "qwen";
+  | "qwen"
+  | "antigravity";
 
 export interface ProviderBrand {
   /** Product name the owner knows the subscription by. */
@@ -48,6 +49,7 @@ const BRANDS: Record<string, ProviderBrand> = {
   "google-gemini": { name: "Gemini", icon: "gemini" },
   "google-vertex": { name: "Vertex AI", icon: "gemini" },
   vertex: { name: "Vertex AI", icon: "gemini" },
+  "antigravity-cli": { name: "Antigravity", icon: "antigravity" },
   "github-copilot": { name: "Copilot", icon: "copilot" },
   copilot: { name: "Copilot", icon: "copilot" },
   azure: { name: "Azure OpenAI", icon: "azure" },
@@ -85,6 +87,8 @@ const BRANDS: Record<string, ProviderBrand> = {
   "google-vertex-anthropic": { name: "Claude", icon: "claude" },
   "moonshotai-cn": { name: "Moonshot", icon: "moonshot" },
   "kimi-coding": { name: "Kimi", icon: "moonshot" },
+  "kimi-code": { name: "Kimi", icon: "moonshot" },
+  "kimi-code-global": { name: "Kimi", icon: "moonshot" },
   zai: { name: "Z.ai", icon: "zhipu" },
   "zai-coding-cn": { name: "Z.ai", icon: "zhipu" },
   "qwen-code": { name: "Qwen", icon: "qwen" },

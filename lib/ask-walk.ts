@@ -184,6 +184,19 @@ export function askFormEnforcesRules(version: string | null | undefined): boolea
   return found[0] !== 19 ? found[0] < 19 : found[1] < 2;
 }
 
+/**
+ * omp 19.4 reads `<booldeck>` into a deck of yes/no cards (each answered with a boolean, or skipped) and tells the
+ * model how to ask one. An older engine reads the same markup as plain inline text and knows no card names, so
+ * Cody must not draw a deck there: its answers would be refused as unknown fields. An unreadable version claims
+ * nothing, so no deck is drawn.
+ */
+export function askFormHasDecks(version: string | null | undefined): boolean {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
+  if (!match) return false;
+  const found = [Number(match[1]), Number(match[2])];
+  return found[0] !== 19 ? found[0] > 19 : found[1] >= 4;
+}
+
 /** One row of a walk step. `ticked` is set only while the screen knows it. */
 export interface AskWalkRow {
   /** The exact string omp sent, and the one an answer must send back. */

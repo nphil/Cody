@@ -71,6 +71,12 @@ const TERMINAL_ONLY_KEYS = new Set([
   // Cody measures its own from the engine's per-message numbers and draws it
   // on the message (lib/message-rate.ts), so this one reaches nothing here.
   "composer.tokenRate",
+  // omp 19.4.0: leads the model name in the Tern terminal's native composer bar
+  // with the provider's icon (modes/interactive-mode.ts is the only reader).
+  // Cody's composer is its own. The `providerIcons` map the terminal's /model
+  // hub writes into models.yml stays untouched (lib/omp/models-config.ts keeps
+  // every field it does not manage).
+  "composer.providerIcon",
   // omp 18.4.4: TUI composer input behaviour (input-controller.ts) — bare
   // `exit`/`quit`/`q` on an empty session and bare slash-command words.
   // Cody's composer has neither.
@@ -106,7 +112,7 @@ const TERMINAL_ONLY_KEYS = new Set([
   //    supplied by the TUI, and the renderers are only asked for by its
   //    transcript;
   //  - `btw.inject`: `/btw` drafting an <inject> prompt for Alt+I in the TUI;
-  //  - `async.printWake`: wakes print mode, which Cody never runs.
+  //  - `async.printWake`: makes print mode (`-p`) wait for background jobs (default true since omp 19.4). Cody's own `-p` children run with `--no-tools` or `--tools=web_search`, where nothing can be left running (checked on 19.4.0), so a chat never meets it.
   "update.auto",
   "session.worktreeScope",
   "composer.predictions",
@@ -271,6 +277,15 @@ const SETTING_NOTES: Record<string, string> = {
   // the parent's); a project config can only narrow, never approve a model.
   "task.perCallModel":
     "Lets the assistant name one exact model for a single subagent call instead of using that agent's usual model, bypassing the model Cody's routing picked for that agent. Only models your configuration already routes to are accepted, and the allowlist below narrows it further. The subagent chip and its dialog show the model it actually ran on.",
+  // omp 19.4.0 task/settings.ts: the default fell from 2 to 1, and
+  // task/executor.ts (`atMaxDepth = max >= 0 && childDepth >= max`) then strips
+  // the `task` tool from every subagent, so a subagent cannot start subagents.
+  // `protocolDefault: ["rpc","acp"]` pins the declared default only while
+  // nothing configures the setting, so a value in config.yml (which Cody's
+  // panel writes) still wins. The chat itself can still spawn; Cody draws
+  // nested generations (lib/subagent-format.ts) and simply sees none by default.
+  "task.maxRecursionDepth":
+    "Since omp 19.4 the default is Single (older engines: Double): the chat you talk to can start subagents, but those subagents cannot start subagents of their own. Choose Double or higher to let a subagent hand work on to more subagents; every extra generation can multiply model spend.",
   // omp 18.14.0 internal-urls/out-protocol.ts `outRepliesActive`: a configured
   // `out.enabled` wins; unset, it follows the host — on in the interactive
   // terminal, off under rpc-ui — so the schema's declared `true` never reaches

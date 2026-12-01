@@ -95,9 +95,11 @@ export const ompHarness: HarnessAdapter = {
   // makes omp exit 1 with "Bun runtime must be >= 1.4.4"; Cody's installer
   // checks the package's `engines.bun` before replacing a working engine).
   //
-  // 19.2.1 adds a terminal-only cleanup setting; Cody's RPC launch and
-  // packet types remain compatible with 19.2.0. See docs/agents/settings.md.
-  verifiedVersion: "19.2.1",
+  // 19.4.0: audited on the real binary (settings schema +14/-6, the prompt, the
+  // session entries, the Google catalog). Cody's RPC launch and packet types
+  // stay compatible with 19.2; what moved is in docs/agents/session-runtime.md
+  // (omp 19.3.0 / 19.4.0) and docs/agents/settings.md.
+  verifiedVersion: "19.4.0",
   capabilities: {
     liveSessions: true,
     models: true,

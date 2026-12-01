@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { basename, dirname, join } from "path";
 import { isMap, isScalar, isSeq, parseDocument, stringify, type Document } from "yaml";
 import { getModelsConfigPath } from "./paths";
-import { discoveryAcceptsAdvertisedReasoning, kindApiMismatch } from "../model-kinds";
+import { discoveryAcceptsAdvertisedReasoning, kindApiMismatch, removedApiMessage } from "../model-kinds";
 import { isRecord } from "../type-guards";
 
 /**
@@ -11,18 +11,6 @@ import { isRecord } from "../type-guards";
  * oh-my-pi/packages/coding-agent/src/config/models-config(-schema).ts that the
  * web editor round-trips; unknown fields are preserved untouched.
  */
-
-export const MODEL_API_OPTIONS = [
-  "openai-completions",
-  "openai-responses",
-  "openai-codex-responses",
-  "azure-openai-responses",
-  "anthropic-messages",
-  "bedrock-converse-stream",
-  "google-generative-ai",
-  "google-gemini-cli",
-  "google-vertex",
-] as const;
 
 export const THINKING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -74,14 +62,18 @@ export interface ModelsFileConfig {
 }
 
 /** Mirrors validateProviderConfiguration(mode: "models-config") closely enough
- * to reject configs omp itself would refuse to load. Throws on failure. */
-export function validateModelsConfig(config: ModelsFileConfig): void {
+ * to reject configs omp itself would refuse to load. Throws on failure.
+ * `engineVersion` is the installed omp (bare semver, null when unreadable): the
+ * `api` enum loses members, so which values the file may name depends on it. */
+export function validateModelsConfig(config: ModelsFileConfig, engineVersion?: string | null): void {
   if (!isRecord(config)) throw new Error("Config must be an object");
   const providers = config.providers ?? {};
   if (!isRecord(providers)) throw new Error('"providers" must be an object');
   for (const [providerName, provider] of Object.entries(providers)) {
     if (!isRecord(provider)) throw new Error(`Provider ${providerName}: must be an object`);
     const models = Array.isArray(provider.models) ? provider.models : [];
+    const providerApiRefusal = removedApiMessage(providerName, null, provider.api as string | undefined, engineVersion);
+    if (providerApiRefusal) throw new Error(providerApiRefusal);
     // omp 18.13.2+ drops the whole file when advertisedReasoning sits on discovery
     // that does not read /v1/models rows (litellm, ollama, ...); older engines ignore it.
     if (isRecord(provider.discovery) && provider.discovery.advertisedReasoning !== undefined && !discoveryAcceptsAdvertisedReasoning(provider.discovery.type)) {
@@ -99,6 +91,8 @@ export function validateModelsConfig(config: ModelsFileConfig): void {
       if (!isRecord(model) || typeof model.id !== "string" || !model.id) {
         throw new Error(`Provider ${providerName}: model missing "id"`);
       }
+      const modelApiRefusal = removedApiMessage(providerName, `model ${model.id}`, model.api as string | undefined, engineVersion);
+      if (modelApiRefusal) throw new Error(modelApiRefusal);
       if (!provider.api && !model.api) {
         throw new Error(`Provider ${providerName}, model ${model.id}: no "api" specified. Set at provider or model level.`);
       }
@@ -132,6 +126,10 @@ export function validateModelsConfig(config: ModelsFileConfig): void {
         if (isRecord(override) && override.imageCountBudget !== undefined && !(Number.isSafeInteger(override.imageCountBudget) && (override.imageCountBudget as number) > 0)) {
           throw new Error(`Provider ${providerName}, modelOverrides.${modelId}: imageCountBudget must be a positive integer`);
         }
+        const overrideApiRefusal = isRecord(override)
+          ? removedApiMessage(providerName, `modelOverrides.${modelId}`, override.api as string | undefined, engineVersion)
+          : null;
+        if (overrideApiRefusal) throw new Error(overrideApiRefusal);
         if (!isRecord(override) || typeof override.kind !== "string") continue;
         const declared = models.find((m) => isRecord(m) && m.id === modelId);
         const api = (override.api ?? (declared ? (declared.api ?? provider.api) : undefined)) as string | undefined;

@@ -1,5 +1,6 @@
 import { isRecord } from "./type-guards";
 import { isAskToolCall } from "./ask-walk";
+import { parseHtmlForm } from "./ask-form-parse";
 
 /**
  * The `ask` tool's call and result, normalised for the transcript card.
@@ -155,6 +156,14 @@ export function passwordFieldNames(html: unknown): Set<string> {
     if (name) names.add(name);
   }
   return names;
+}
+
+const BOOLDECK_TAG = /<booldeck(?=[\s/>])/i;
+
+/** Names of the form's `<booldeck>` cards (omp 19.4): a card with no answer was skipped, and the transcript says so. Empty unless the form holds a deck. */
+export function deckCardNames(html: unknown): Set<string> {
+  if (typeof html !== "string" || !BOOLDECK_TAG.test(html)) return new Set();
+  return new Set(parseHtmlForm(html, true).cards.map((card) => card.name));
 }
 
 /** An answer as shown: bullets (at most 12) for a password field, else the text. */

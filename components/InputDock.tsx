@@ -10,7 +10,7 @@ import { ExtensionInputCard } from "./ExtensionDialog";
 import { AskDialogForm } from "./AskDialogForm";
 import { AskHtmlForm } from "./AskHtmlForm";
 import type { ExtensionDialogRequest, PendingInput, PendingInputResponse, RefusalDecision } from "@/lib/pending-input";
-import { askWithdrawnByMessage } from "@/lib/ask-walk";
+import { askFormHasDecks, askWithdrawnByMessage } from "@/lib/ask-walk";
 import { formHeadline, parseFormCached } from "@/lib/ask-form-view";
 import { extensionPrompt } from "@/lib/extension-title";
 
@@ -38,11 +38,11 @@ function inputKey(item: PendingInput): string {
   }
 }
 
-function requestTitle(item: PendingInput, t: Translate): string {
+function requestTitle(item: PendingInput, t: Translate, decks: boolean): string {
   switch (item.kind) {
     case "extension": {
       const request = item.request;
-      if (request.method === "form") return formHeadline(parseFormCached(request.html));
+      if (request.method === "form") return formHeadline(parseFormCached(request.html, decks));
       if (request.method !== "ask") return extensionPrompt(request, item.fromAsk === true).headline;
       const first = request.questions[0];
       return first ? first.header || first.question : "";
@@ -140,6 +140,8 @@ function RefusalInputCard({
 export function InputDock({ pendingInputs, onRespond, composerRef }: InputDockProps) {
   const { t } = useI18n();
   const engineVersion = useEngineVersion();
+  // The title reads a deck's first card, so it has to read the form the way the engine does (until the version is known, the old way).
+  const decks = askFormHasDecks(engineVersion);
   const rootRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusTargetRef = useRef<HTMLButtonElement>(null);
@@ -304,7 +306,7 @@ export function InputDock({ pendingInputs, onRespond, composerRef }: InputDockPr
             <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center", gap: 2 }}>
               <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.04em", color: "var(--accent)", textTransform: "uppercase" }}>{t("inputDock.heading")}</span>
               <span
-                title={requestTitle(item, t)}
+                title={requestTitle(item, t, decks)}
                 style={{
                   color: "var(--text-muted)",
                   fontSize: 12,
@@ -315,7 +317,7 @@ export function InputDock({ pendingInputs, onRespond, composerRef }: InputDockPr
                     : { whiteSpace: "nowrap" }),
                 }}
               >
-                {requestTitle(item, t)}
+                {requestTitle(item, t, decks)}
               </span>
             </span>
             {position && <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>{position}</span>}
