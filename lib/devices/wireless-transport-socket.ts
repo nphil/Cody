@@ -1,9 +1,11 @@
 import { createConnection, type Socket } from "node:net";
+import type { WirelessDiagnostic } from "./wireless-diagnostic";
 
 // ADB host protocol on our private Unix socket; Android LAN traffic is handled
 // by the foreground native adb, not by this module.
 export class WirelessTransportError extends Error {
-  constructor(readonly code: WirelessTransportErrorCode) {
+  /** `diagnostic` is only set on a failed connect: the stage, cause and native reason, in a fixed safe vocabulary. */
+  constructor(readonly code: WirelessTransportErrorCode, readonly diagnostic?: WirelessDiagnostic) {
     super(errorText[code]);
     this.name = "WirelessTransportError";
   }

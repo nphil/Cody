@@ -451,6 +451,16 @@ read-only identity check. It never shows native output. These failures keep
 the pairing and allow reconnect. Only missing or invalid saved credentials
 or a different valid GUID at the saved address enter `needs-pairing`.
 
+A failed connect also names the step that failed (`daemon_start`,
+`host_connect`, `devices`, `features`, `guid_probe`), the underlying cause and
+the elapsed time, and logs one `[wireless-adb] connect failed ...` line with
+only those fixed tokens. Connect daemons (never pairing daemons) run with
+`ADB_TRACE=adb,transport,auth`; `wireless-diagnostic.ts` reads that stderr
+incrementally into a fixed set of reasons (for example `key_not_recognized`,
+`tls_stalled`, `no_device_hello`) and keeps no raw text, addresses, keys or
+GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
+`host:connect`, so Cody allows 15 s there rather than cutting that wait short.
+
 #### Supported protocol boundaries
 
 - **ESP serial/SPI:** `detect`, `dump`, and verified `flash` are supported
