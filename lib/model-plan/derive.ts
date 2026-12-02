@@ -76,6 +76,13 @@ export function isRecognizedThinkingSuffix(suffix: string): boolean {
   return THINKING_LEVELS.filter((level) => level.startsWith(suffix)).length === 1;
 }
 
+/** The full level name a recognised suffix stands for (`med` → `medium`, `auto` stays `auto`), or null when it is not one. */
+export function canonicalThinkingSuffix(suffix: string): string | null {
+  if (!isRecognizedThinkingSuffix(suffix)) return null;
+  if (suffix === "auto" || THINKING_LEVELS.includes(suffix)) return suffix;
+  return THINKING_LEVELS.find((level) => level.startsWith(suffix)) ?? null;
+}
+
 export function providerOf(selector: string): string {
   const slash = selector.indexOf("/");
   return slash === -1 ? selector : selector.slice(0, slash);

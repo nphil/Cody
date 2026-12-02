@@ -1,0 +1,32 @@
+{
+  "_note": "Recorded from a real omp 19.4.1 rpc-ui child (isolated agent dir, fake Anthropic server): a `/move <dir>` prompt after one chat turn. sessionMove is the session-file entry, sessionMoveFrame the message_end frame the live stream carried.",
+  "sessionMove": {
+    "type": "custom_message",
+    "customType": "session-move",
+    "content": "This session's working directory moved from `/tmp/cs/cd8c4851df4c/cody-model-controls-vWd4Nl/work` to `/tmp/cs/cd8c4851df4c/mv-eJukL1`. Paths from earlier turns under `/tmp/cs/cd8c4851df4c/cody-model-controls-vWd4Nl/work` now live under `/tmp/cs/cd8c4851df4c/mv-eJukL1`.",
+    "display": true,
+    "details": {
+      "fromCwd": "/tmp/cs/cd8c4851df4c/cody-model-controls-vWd4Nl/work",
+      "cwd": "/tmp/cs/cd8c4851df4c/mv-eJukL1"
+    },
+    "attribution": "agent",
+    "id": "bdd40972",
+    "parentId": "63dd1228",
+    "timestamp": "2026-12-02T01:26:50.650Z",
+    "runtime": {
+      "version": "19.4.1"
+    }
+  },
+  "sessionMoveFrame": {
+    "role": "custom",
+    "customType": "session-move",
+    "content": "This session's working directory moved from `/tmp/cs/cd8c4851df4c/cody-model-controls-vWd4Nl/work` to `/tmp/cs/cd8c4851df4c/mv-eJukL1`. Paths from earlier turns under `/tmp/cs/cd8c4851df4c/cody-model-controls-vWd4Nl/work` now live under `/tmp/cs/cd8c4851df4c/mv-eJukL1`.",
+    "display": true,
+    "details": {
+      "fromCwd": "/tmp/cs/cd8c4851df4c/cody-model-controls-vWd4Nl/work",
+      "cwd": "/tmp/cs/cd8c4851df4c/mv-eJukL1"
+    },
+    "attribution": "agent",
+    "timestamp": 1796174810650
+  }
+}

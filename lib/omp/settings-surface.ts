@@ -21,6 +21,7 @@
  * installed schema, so an upstream rename shows up as a failing test rather
  * than as a badge that quietly stops appearing.
  */
+import { versionBelow } from "./omp-cli";
 
 /** Exact dotted paths that only affect the harness's terminal UI. */
 const TERMINAL_ONLY_KEYS = new Set([
@@ -134,10 +135,11 @@ const TERMINAL_ONLY_KEYS = new Set([
   // path can still title an unnamed Cody session.)
   "title.refreshAfterPrompts",
   // omp 19.0.0 `task.crossInstance`: the agent mesh other omp instances are
-  // found through is joined by bindAgentMesh, which main.ts calls only for an
-  // interactive launch (no --print, no --mode), never for `--mode rpc-ui`. A
-  // Cody chat therefore has no peer to read or message whatever this is set
-  // to; turned on it only adds one sentence about agent://peers to the prompt.
+  // found through was joined by bindAgentMesh only for an interactive launch,
+  // never for `--mode rpc-ui`, so a Cody chat had no peer to read or message
+  // whatever this was set to; turned on it only added one sentence about
+  // agent://peers to the prompt. omp 19.4.1 binds the mesh for rpc and rpc-ui
+  // too, so isTerminalOnlySetting() stops marking it from that version (RPC_MESH_SINCE).
   "task.crossInstance",
   // omp 19.2.1 turns leftover-process cleanup off for RPC sessions regardless of this setting.
   "bash.reapBackground",
@@ -164,9 +166,11 @@ const TERMINAL_ONLY_PREFIXES = [
 ];
 
 /** Whether a setting configures the harness's terminal UI and therefore has no
- * effect while working in Cody. */
-export function isTerminalOnlySetting(key: string): boolean {
+ * effect while working in Cody. `task.crossInstance` is the one that depends on the engine: from omp 19.4.1 an
+ * rpc / rpc-ui session joins the agent mesh, so the row reaches a Cody chat there. */
+export function isTerminalOnlySetting(key: string, engineVersion?: string | null): boolean {
   if (key === "spelling.autocomplete") return false;
+  if (key === "task.crossInstance" && !versionBelow(engineVersion, RPC_MESH_SINCE)) return false;
   if (TERMINAL_ONLY_KEYS.has(key)) return true;
   return TERMINAL_ONLY_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
@@ -381,13 +385,37 @@ const SETTING_NOTES: Record<string, string> = {
   "claudeResets.autoRedeemFable": "Fable is a separate consent: it is not copied from the old switch.",
 };
 
-/** The Cody-specific caveat for a setting, when one applies. */
-export function settingNoteFor(key: string): string | undefined {
+/** The first omp whose `--mode rpc` / `--mode rpc-ui` sessions join the agent mesh (changelog 19.4.1; main.ts
+ * `isInteractive || isRpcMode(mode)`). Checked on the real 19.4.1 binary: with `task.crossInstance` on, a Cody-style
+ * rpc-ui child starts the detached omp daemon (daemon.lock, daemon.sock); 19.4.0 and earlier never did. */
+const RPC_MESH_SINCE = [19, 4, 1] as const;
+
+/** Notes that are true only on an engine of a given version or later. */
+const SETTING_NOTES_SINCE: Record<string, { since: readonly [number, number, number]; note: string }> = {
+  // omp 19.4.1 extensibility/extensions/wrapper.ts runs checkToolInterception for every tool call of every mode, rpc-ui
+  // included, before the approval prompt; tools/tool-interceptor.ts: a rule with only a pattern blocks at once, a rule with
+  // a question asks the `judge` role and fails open without one. Off by default; `toolInterceptor.rules` has no panel row
+  // (an object list with no `ui`), so the built-in rules are what a Cody user gets.
+  "toolInterceptor.enabled": {
+    since: [19, 4, 1],
+    note: "Off by default. Turned on, a tool call that matches one of omp's built-in rules (for example eval used only to run one shell command or read one file) is refused with a message naming the tool to use instead, before any approval prompt. A rule that carries a question is decided by your \"judge\" model role (one extra request when its pattern matches) and lets the call through when no judge is set or it times out. Custom rules are edited in config.yml (toolInterceptor.rules).",
+  },
+  "task.crossInstance": {
+    since: RPC_MESH_SINCE,
+    note: "Cody starts every chat with this off (the engine's own default is on). Turned on, a chat joins omp's shared agent room: other omp sessions on this machine can see it and message it, each message can wake it to start a turn without you asking (at most 20 per 10 minutes per peer until you type in the chat), and omp starts a background helper process (the omp daemon) that keeps running after the chat ends. It applies to chats started afterwards.",
+  },
+};
+
+/** The Cody-specific caveat for a setting, when one applies. `engineVersion` is the installed omp's version; an
+ * unreadable one counts as the current engine. */
+export function settingNoteFor(key: string, engineVersion?: string | null): string | undefined {
+  const gated = SETTING_NOTES_SINCE[key];
+  if (gated) return versionBelow(engineVersion, gated.since) ? undefined : gated.note;
   return SETTING_NOTES[key];
 }
 
 /** The notes themselves, for the test that keeps them matching the schema. */
-export const SETTING_NOTE_KEYS = Object.keys(SETTING_NOTES);
+export const SETTING_NOTE_KEYS = [...Object.keys(SETTING_NOTES), ...Object.keys(SETTING_NOTES_SINCE)];
 
 /** The rules themselves, for the test that keeps them honest. */
 export const TERMINAL_ONLY_RULES = {

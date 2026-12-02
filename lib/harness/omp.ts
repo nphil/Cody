@@ -99,7 +99,7 @@ export const ompHarness: HarnessAdapter = {
   // session entries, the Google catalog). Cody's RPC launch and packet types
   // stay compatible with 19.2; what moved is in docs/agents/session-runtime.md
   // (omp 19.3.0 / 19.4.0) and docs/agents/settings.md.
-  verifiedVersion: "19.4.0",
+  verifiedVersion: "19.4.1",
   capabilities: {
     liveSessions: true,
     models: true,

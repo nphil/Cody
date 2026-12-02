@@ -36,6 +36,7 @@ export function useHelperChoices(enabled = true): HelperChoices {
       roleNames: roles.data?.roleNames ?? [],
       roles: roles.data?.roles ?? {},
       models: (models.data?.modelList ?? []).map(({ provider, id, name }) => ({ provider, id, name })),
+      ladders: models.data?.thinkingLevels,
     }),
     [models.data, roles.data],
   );

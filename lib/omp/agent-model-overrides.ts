@@ -63,6 +63,15 @@ export function readAgentModelOverrideEntries(): Record<string, AgentModelOverri
 	return entries;
 }
 
+/** `task.maxEffort` as written in config.yml, or null when it is not set (omp's own default, `max`, caps nothing). */
+export function readTaskMaxEffort(): string | null {
+	const path = configPath();
+	if (!existsSync(path)) return null;
+	const data = loadDocument(path).toJS();
+	const value = isRecord(data) && isRecord(data.task) ? data.task.maxEffort : undefined;
+	return typeof value === "string" ? value : null;
+}
+
 /** The string-valued entries: what Cody's routing reconcile reads and rewrites. */
 export function readAgentModelOverrides(): Record<string, string> {
 	return Object.fromEntries(
@@ -90,8 +99,8 @@ export function writeAgentModelOverrides(overrides: Record<string, string>): voi
 }
 
 /**
- * Set one agent's model (a role alias or an exact `provider/model`), or clear
- * it with `null`. Touches that one key: the other agents' entries, a list
+ * Set one agent's model (a role alias or an exact `provider/model`, either
+ * with a `:level` suffix), or clear it with `null`. Touches that one key: the other agents' entries, a list
  * written by hand, comments and every other setting stay as they were. An
  * emptied `agentModelOverrides` (and a `task` map left empty by it) is
  * removed rather than left as a dangling `{}`.
@@ -99,7 +108,7 @@ export function writeAgentModelOverrides(overrides: Record<string, string>): voi
 export function setAgentModelOverride(agent: string, selector: string | null): void {
 	if (!isAgentName(agent)) throw new Error(`"${agent}" is not an agent name`);
 	const value = selector === null ? null : writableAgentModelSelector(selector);
-	if (selector !== null && value === null) throw new Error("A helper's model is a role such as @slow or one exact provider/model");
+	if (selector !== null && value === null) throw new Error("A helper's model is a role such as @slow or one exact provider/model, optionally ending in :level");
 	const path = configPath();
 	const doc = loadWritableDocument(path);
 	if (value === null) {

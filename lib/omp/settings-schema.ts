@@ -220,8 +220,8 @@ function normalize(schemaModule: Record<string, unknown>, source: OmpSettingsSch
       ...(uiMeta.ordered === true ? { ordered: true } : {}),
       ...(type === "array" && holdsObjects(definition) ? { readOnly: true, readOnlyReason: RULE_LIST_READ_ONLY_REASON } : {}),
       ...(typeof uiMeta.condition === "string" ? { condition: uiMeta.condition } : {}),
-      ...(isTerminalOnlySetting(key) ? { terminalOnly: true } : {}),
-      ...(settingNoteFor(key) ? { codyNote: settingNoteFor(key) } : {}),
+      ...(isTerminalOnlySetting(key, source.version) ? { terminalOnly: true } : {}),
+      ...(settingNoteFor(key, source.version) ? { codyNote: settingNoteFor(key, source.version) } : {}),
     });
   }
   if (settings.length === 0) return null;
