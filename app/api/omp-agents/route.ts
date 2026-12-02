@@ -4,7 +4,7 @@ import { apiErrorResponse } from "@/lib/api-utils";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { requireEngine } from "@/lib/engine-guard";
 import { buildHelperRoster } from "@/lib/helper-agents";
-import { readAgentModelOverrideEntries, setAgentModelOverride } from "@/lib/omp/agent-model-overrides";
+import { readAgentModelOverrideEntries, readTaskMaxEffort, setAgentModelOverride } from "@/lib/omp/agent-model-overrides";
 import { discoverAgentDefinitions, SPAWN_HOOK_SINCE } from "@/lib/omp/agent-roster";
 import { versionAtLeast } from "@/lib/omp/omp-cli";
 import { loadProjectRegistry, mergeProjects } from "@/lib/project-registry";
@@ -29,27 +29,30 @@ async function projectRoots(): Promise<string[]> {
   return mergeProjects(loadProjectRegistry(), discovered).map((project) => project.path);
 }
 
-// GET /api/omp-agents → { agents, bundledError, engineVersion, canSwitchOnce }
+// GET /api/omp-agents → { agents, bundledError, engineVersion, canSwitchOnce, maxEffort }
 // One row per agent name omp can start (its built-in agents, the user folder's,
 // each project's), with the model setting Cody holds for it and what the agent
 // files themselves choose. `canSwitchOnce`: this omp tells extensions before a
 // helper starts, which is what lets one respawn use another model without a
-// permanent setting.
+// permanent setting. `maxEffort`: `task.maxEffort` from config.yml (null when
+// unset), the ceiling the Reasoning choices stay under.
 export async function GET() {
   try {
     const gate = requireEngine("omp", SURFACE);
     if ("response" in gate) return gate.response;
     const { definitions, bundledError, engineVersion } = await discoverAgentDefinitions(await projectRoots());
     const agents = buildHelperRoster(definitions, readAgentModelOverrideEntries(), DEFAULT_AGENT_ROLES);
-    return NextResponse.json({ agents, bundledError, engineVersion, canSwitchOnce: versionAtLeast(engineVersion, SPAWN_HOOK_SINCE) });
+    return NextResponse.json({ agents, bundledError, engineVersion, canSwitchOnce: versionAtLeast(engineVersion, SPAWN_HOOK_SINCE), maxEffort: readTaskMaxEffort() });
   } catch (error) {
     return apiErrorResponse(error);
   }
 }
 
 // PUT /api/omp-agents  Body: { agent, model } → { ok: true }
-// `model` is a role alias ("@slow"), one exact "provider/model", or null to
-// remove the setting (the agent file's own `model:` applies again). Takes effect
+// `model` is a role alias ("@slow"), one exact "provider/model", either one
+// optionally ending in a reasoning level ("@slow:medium"), or null to remove the
+// setting (the agent file's own `model:` applies again). The level is how omp
+// stores a helper's reasoning level; an agent's own effort request overrides it. Takes effect
 // for helpers that start after the write: omp reads the setting on every spawn.
 export async function PUT(request: Request) {
   try {
@@ -62,7 +65,7 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: "agent is not a valid agent name", code: "agent_invalid" }, { status: 400 });
     }
     if (model !== null && (typeof model !== "string" || writableAgentModelSelector(model) === null)) {
-      return NextResponse.json({ error: "model must be a role such as @slow, one provider/model, or null", code: "model_invalid" }, { status: 400 });
+      return NextResponse.json({ error: "model must be a role such as @slow, one provider/model (either may end in :level), or null", code: "model_invalid" }, { status: 400 });
     }
     setAgentModelOverride(agent, model);
     return NextResponse.json({ ok: true });

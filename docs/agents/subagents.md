@@ -186,6 +186,41 @@ through `lib/helper-memory-limit.ts`). `GET /api/omp-agents` builds the roster:
   agent file. Writes go through `useConfigWriter().enqueue("settings", …)` so they
   never interleave with the Behavior/Assignments editors.
 
+#### Reasoning level per helper kind
+
+Each row also has a Reasoning dropdown: Auto (writes nothing), then the levels of
+the model the row runs on, Off included. How omp stores and applies one was proved
+on a real omp 19.4.0 child (and staging 19.4.1) against a fake Anthropic server,
+reading the helper's own `output_config.effort` request and the
+`thinking_level_change` entry in the helper's session file
+(`lib/omp/helper-reasoning.test.mjs`, lab `lib/omp/fixtures/model-controls/rpc-lab.mjs`):
+
+- The task tool's own `effort` (`lo`/`med`/`hi`) is NOT a level name: omp maps it onto the
+  model's supported range (`thinking/levels.ts` `resolveTaskEffortLevel`): lowest, middle,
+  highest. On Sonnet 5.5 (low…max) `med` is high and `hi` is max, which a chat reported as a
+  Cody bug on 2026-12-01. It outranks this row's level; only `task.maxEffort` clamps it.
+- The level is the `:level` suffix of the override string:
+  `task.agentModelOverrides.<agent>: "@task:medium"` or `"provider/model:medium"`.
+  No other setting stores one (an agent file's `thinking-level` is not allowed here).
+- No suffix: omp's own choice (the role's own level, else the model's default),
+  nothing recorded. `@slow` runs at the role's own `:high`; `@slow:low` replaces it.
+- `task.maxEffort` is NOT a ceiling on a stored level: `@task:xhigh` with
+  `maxEffort: high` ran at `xhigh`. omp caps only an agent's own `effort` request
+  (and a per-call model); that request also beats the stored level. So Cody
+  disables the levels above `maxEffort` (read by `readTaskMaxEffort`) and flags one
+  hand-written above it.
+- A level the model lacks is clamped by omp to the model's highest; on a model with
+  no ladder it passes through. `off` sends no thinking.
+- A role with a level keeps its fallback chain (with `retry.fallbackChains.task`
+  and a refused helper model the helper moved to the chain's model, level
+  carried); an exact model has none, with or without a level.
+- `@default:low` pins the Default role's model, not the chat's. A row that follows
+  the chat therefore cannot hold a level, and its dropdown is locked with that
+  reason. A row whose model comes from the agent file gets the file's model
+  written as a setting when a level is chosen.
+- "Change model" in the helper window still writes a bare selector, so keeping the
+  setting there drops the row back to Auto.
+
 "Change model" in the helper window (`components/SubagentModelSwitch.tsx`, shown
 while the helper runs, omp chats only, hidden when `cancel_subagent` is
 unsupported). No omp RPC changes a running helper's model (re-proved on real omp
@@ -215,7 +250,7 @@ file is per chat; the extension registers no `tool_call`/`tool_result` handler
 (those disable `task.speculativeLaunch`).
 
 Proof: `lib/omp/agent-roster.test.mjs` (real engine when `CODY_OMP_BIN` is set),
-`agent-model-overrides.test.mjs`, `agent-switch.test.mjs`, `lib/helper-agents.test.mjs`;
+`agent-model-overrides.test.mjs`, `agent-switch.test.mjs`, `lib/helper-agents.test.mjs`, `lib/omp-agents-route.test.mjs`, `lib/omp/helper-reasoning.test.mjs`;
 end to end, a real omp child plus a mock Anthropic server held the helper's model
 request open, then the switch showed the aborted request, the note in the main
 agent's next request and the new helper naming the chosen model.

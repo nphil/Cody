@@ -14,7 +14,7 @@
  */
 import { formatModelDisplayName } from "./model-display";
 import { isRecognizedThinkingSuffix } from "./model-plan/derive";
-import { isAgentName, parseAgentModelSelector, roleSelector, type AgentModelSelector } from "./agent-model-selector";
+import { agentModelSelectorWithLevel, isAgentName, parseAgentModelSelector, roleSelector, type AgentModelSelector } from "./agent-model-selector";
 
 /** Where an agent definition lives. A project folder's `.omp/agents` beats the user's own folder, which beats omp's built-ins. */
 export type AgentDefinitionOrigin = "project" | "user" | "bundled";
@@ -132,6 +132,8 @@ export interface HelperChoicesInput {
   roles: Readonly<Record<string, string>>;
   /** The models a person can pick: visible and reachable. */
   models: readonly HelperModelEntry[];
+  /** Each model's reasoning ladder (`["off", "low", …]`), keyed `provider:id` like `/api/models`' `thinkingLevels`. Absent or missing a model: its levels are not known. */
+  ladders?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface HelperRoleChoice {
@@ -191,7 +193,8 @@ export function describeHelperSelector(selector: string, input: HelperChoicesInp
   if (parsed?.kind === "role") {
     const model = describeSelectorModel(input.roles[parsed.role], input.models);
     const name = capitalise(parsed.role);
-    return model ? `${name} (${model})` : name;
+    const described = model ? `${name} (${model})` : name;
+    return parsed.level ? `${described} · ${parsed.level}` : described;
   }
   return describeSelectorModel(selector, input.models) ?? selector;
 }
@@ -241,7 +244,8 @@ function capitalise(word: string): string {
 export function helperValue(selector: string): string | null {
   const parsed = parseAgentModelSelector(selector);
   if (!parsed) return null;
-  return `${parsed.kind === "role" ? "r" : parsed.kind === "model" ? "m" : "c"}:${parsed.kind === "role" ? parsed.role : parsed.selector}`;
+  if (parsed.kind === "role") return `r:${parsed.role}`;
+  return `${parsed.kind === "model" ? "m" : "c"}:${parsed.kind === "model" ? parsed.base : parsed.selector}`;
 }
 
 /** The selector to write for a Select value; null for the reset and custom values, which write nothing of their own. */
@@ -274,8 +278,8 @@ export function helperOptionGroups(input: HelperOptionsInput): HelperOptionGroup
     })),
   });
   const exact: HelperOption[] = helperModelChoices(input).map((choice) => ({ value: `m:${choice.selector}`, label: choice.label, description: choice.selector }));
-  if (current?.kind === "model" && !exact.some((option) => option.value === `m:${current.selector}`)) {
-    exact.unshift({ value: `m:${current.selector}`, label: describeSelectorModel(current.selector, input.models) ?? current.selector, description: current.selector });
+  if (current?.kind === "model" && !exact.some((option) => option.value === `m:${current.base}`)) {
+    exact.unshift({ value: `m:${current.base}`, label: describeSelectorModel(current.base, input.models) ?? current.base, description: current.base });
   }
   groups.push({ label: words.groupModels, options: exact });
   if (current?.kind === "custom") groups.push({ label: words.groupCurrent, options: [{ value: `c:${current.selector}`, label: words.custom(current.selector) }] });
@@ -296,4 +300,126 @@ export function helperResetLabel(row: HelperAgentRow, input: HelperChoicesInput)
   const own = row.definitions.find((definition) => !fileModelFollowsChat(definition.model));
   if (own) return `Reset to the agent file's choice: ${own.model.length === 1 ? describeHelperSelector(own.model[0], input) : own.model.join(", ")}`;
   return "Reset: use the model of the chat that starts it";
+}
+
+// ---- the reasoning level of a row ---------------------------------------------------
+
+/** omp's effort ladder, lowest first: what `task.maxEffort` is measured on. `off` sits outside it and is never capped. */
+const EFFORT_ORDER: readonly string[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const LEVEL_ORDER: readonly string[] = ["off", ...EFFORT_ORDER];
+/** What to offer when the model's own levels are not known: the three every reasoning model has. */
+const COMMON_LEVELS: readonly string[] = ["low", "medium", "high"];
+
+function levelRank(level: string): number {
+  const rank = LEVEL_ORDER.indexOf(level);
+  return rank === -1 ? LEVEL_ORDER.length : rank;
+}
+
+export interface HelperLevelOption {
+  /** `auto` (write nothing) or a level name. */
+  level: string;
+  /** Why this level cannot be picked; its presence disables the option. */
+  disabled?: string;
+  /** A muted line under the level. */
+  hint?: string;
+}
+
+export interface HelperLevels {
+  /** Why there is no level to choose; null when there is one. */
+  locked: string | null;
+  /** The level in use, `auto` when none is stored. */
+  value: string;
+  /** `auto` first, then the levels the model offers. Empty when locked. */
+  options: HelperLevelOption[];
+  /** Plain facts about the current choice. */
+  notes: string[];
+  /** Things worth a second look. */
+  warnings: string[];
+}
+
+interface ResolvedLadder {
+  /** The model's levels (`off` first), or null when Cody cannot see them. */
+  ladder: readonly string[] | null;
+  /** A level the role's own model string carries (`slow: provider/model:high`). */
+  roleLevel: string | null;
+}
+
+/** The model a role or exact choice runs on, and what is known about its levels. */
+function resolveLadder(selector: Exclude<AgentModelSelector, { kind: "custom" }>, input: HelperChoicesInput): ResolvedLadder {
+  let model: AgentModelSelector | null = selector;
+  let roleLevel: string | null = null;
+  if (selector.kind === "role") {
+    model = parseAgentModelSelector(input.roles[selector.role]);
+    roleLevel = model && model.kind !== "custom" ? model.level : null;
+  }
+  if (!model || model.kind !== "model") return { ladder: null, roleLevel };
+  return { ladder: input.ladders?.[`${model.provider}:${model.modelId}`] ?? null, roleLevel };
+}
+
+/** `task.maxEffort` as a rank, or null when it caps nothing. */
+function ceilingRank(maxEffort: string | null | undefined): number | null {
+  const rank = maxEffort ? EFFORT_ORDER.indexOf(maxEffort) : -1;
+  return rank === -1 || rank === EFFORT_ORDER.length - 1 ? null : rank;
+}
+
+/**
+ * The Reasoning choices of one row. omp stores a helper's level as the
+ * `:level` suffix of its model setting, so a row can only carry one while it
+ * names a model or a role: a helper that follows the chat has nothing to
+ * attach it to, and the control says so rather than faking one.
+ *
+ * The choices are the levels the resolved model offers. Those above
+ * `task.maxEffort` are shown but disabled: omp itself only applies that
+ * ceiling to an agent's own effort request, never to a level stored here, so
+ * the choice is Cody's to withhold.
+ */
+export function helperLevels(status: HelperModelStatus, input: HelperChoicesInput, maxEffort: string | null | undefined): HelperLevels {
+  const none = (locked: string): HelperLevels => ({ locked, value: "auto", options: [], notes: [], warnings: [] });
+  if (status.list) return none("A list of models is written in config.yml. Choose one model or role first.");
+  const selector = status.selector;
+  if (!selector) return none("This helper follows the chat's model, and omp stores a level only together with a model. Choose a model or role first.");
+  if (selector.kind === "custom") return none("This value was written by hand in config.yml. Choose a model or role first.");
+
+  const { ladder, roleLevel } = resolveLadder(selector, input);
+  if (ladder && ladder.every((level) => level === "off")) return none("This model has no reasoning levels.");
+
+  const current = selector.level ?? "auto";
+  const cap = ceilingRank(maxEffort);
+  const offered = (ladder ?? COMMON_LEVELS).filter((level) => level !== "auto");
+  const listed = new Set(offered);
+  const levels = current !== "auto" && !listed.has(current) ? [...offered, current] : [...offered];
+  levels.sort((a, b) => levelRank(a) - levelRank(b));
+
+  const options: HelperLevelOption[] = [{
+    level: "auto",
+    hint: roleLevel
+      ? `Leave it to omp: the ${selector.kind === "role" ? `${selector.role} role` : "model"} itself carries ${roleLevel}.`
+      : "Leave it to omp: the agent's own level, else the model's default.",
+  }];
+  for (const level of levels) {
+    const rank = EFFORT_ORDER.indexOf(level);
+    options.push({
+      level,
+      ...(cap !== null && rank > cap ? { disabled: `Above your maximum effort (${maxEffort})` } : {}),
+      ...(ladder && !listed.has(level) ? { hint: "This model does not list it; omp uses the closest level it supports." } : {}),
+    });
+  }
+
+  const notes: string[] = [];
+  if (!ladder) notes.push("Cody cannot see this model's reasoning levels, so it offers the usual three.");
+  if (status.source === "file") notes.push("Choosing a level saves this agent file's model as a setting here.");
+  const warnings: string[] = [];
+  if (cap !== null && EFFORT_ORDER.indexOf(current) > cap) {
+    warnings.push(`${current} is above your maximum effort (${maxEffort}). omp applies that ceiling only to an agent's own effort request, so this helper really runs at ${current}.`);
+  }
+  return { locked: null, value: current, options, notes, warnings };
+}
+
+/** `next` carrying the level of the choice it replaces when the new model offers that level; plain otherwise. */
+export function carryHelperLevel(previous: AgentModelSelector | null, next: string, input: HelperChoicesInput): string {
+  const parsed = parseAgentModelSelector(next);
+  const level = previous && previous.kind !== "custom" ? previous.level : null;
+  if (!level || level === "auto" || !parsed || parsed.kind === "custom") return next;
+  const { ladder } = resolveLadder(parsed, input);
+  return ladder?.includes(level) ? agentModelSelectorWithLevel(parsed.base, level) ?? next : next;
 }

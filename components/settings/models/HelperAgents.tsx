@@ -12,6 +12,13 @@
  * file chooses, or says the helper follows the chat that starts it, so the
  * row always tells the truth about what runs and why.
  *
+ * The Reasoning choice is the `:level` suffix of that same setting
+ * (`@task:medium`, `anthropic/claude-sonnet-5-5:medium`): omp reads the level
+ * off the model string, so a helper that follows the chat (no model string)
+ * has nowhere to keep one and the control says so. An agent's own effort
+ * request (`lo`/`med`/`hi`) still beats it, and `task.maxEffort` only caps
+ * that request, so Cody itself withholds the levels above it.
+ *
  * The roster itself (built-in agents, your agents folder, each project's
  * `.omp/agents`) comes from `/api/omp-agents`; this file only draws it. The
  * memory limit is the same `task.agentCompactionThresholdOverrides` the
@@ -20,14 +27,19 @@
  * English only, like the rest of Settings (docs/agents/settings.md).
  */
 import type { CSSProperties, ReactNode } from "react";
-import { Select, type SelectGroup } from "@/components/ui/Select";
+import { Select, type SelectGroup, type SelectOption } from "@/components/ui/Select";
 import { useConfigWriter, useNativeSettings } from "@/hooks/useConfigWriter";
 import { useHelperChoices } from "@/hooks/useHelperChoices";
 import { invalidateSettingsRoutes, setSettingsRouteData, useSettingsRoute } from "@/hooks/useSettingsData";
+import { agentModelSelectorWithLevel } from "@/lib/agent-model-selector";
+import { useI18n } from "@/lib/i18n";
+import { thinkingLevelLabel } from "@/lib/thinking-level-labels";
 import {
   HELPER_RESET_VALUE,
+  carryHelperLevel,
   describeHelperSelector,
   fileModelFollowsChat,
+  helperLevels,
   helperModelStatus,
   helperOptionGroups,
   helperResetLabel,
@@ -53,6 +65,8 @@ interface AgentsBody {
   agents?: HelperAgentRow[];
   /** Why omp's own agents could not be listed; your own are still shown. */
   bundledError?: string | null;
+  /** `task.maxEffort` from config.yml; null when unset. */
+  maxEffort?: string | null;
 }
 
 const captionStyle: CSSProperties = { fontSize: 10.5, color: "var(--text-dim)" };
@@ -129,14 +143,26 @@ function limitGroups(own: HelperLimit | null): SelectGroup[] {
 interface RowProps {
   row: HelperAgentRow;
   input: HelperChoicesInput;
+  maxEffort: string | null;
   overrides: Overrides | null;
   onModel: (row: HelperAgentRow, selector: string | null) => void;
+  onLevel: (row: HelperAgentRow, level: string) => void;
   onLimit: (agent: string, choice: HelperLimit | "same" | "inherit") => void;
   isLast?: boolean;
 }
 
-function HelperRow({ row, input, overrides, onModel, onLimit, isLast }: RowProps) {
+function HelperRow({ row, input, maxEffort, overrides, onModel, onLevel, onLimit, isLast }: RowProps) {
+  const { t } = useI18n();
   const status = helperModelStatus(row);
+  const levels = helperLevels(status, input, maxEffort);
+  const levelOptions: SelectOption[] = levels.locked
+    ? [{ value: "auto", label: thinkingLevelLabel("auto", t), disabled: true }]
+    : levels.options.map((option) => ({
+        value: option.level,
+        label: thinkingLevelLabel(option.level, t),
+        description: option.disabled ?? option.hint,
+        disabled: option.disabled !== undefined,
+      }));
   const current = status.selector?.selector ?? status.list?.join(", ") ?? null;
   const value = current ? helperValue(current) : null;
   const groups = helperOptionGroups({ ...input, current, reset: helperResetLabel(row, input) });
@@ -151,7 +177,7 @@ function HelperRow({ row, input, overrides, onModel, onLimit, isLast }: RowProps
       {row.description && <div style={{ ...noteStyle, color: "var(--text-muted)" }}>{row.description}</div>}
       <div
         className="model-role-row"
-        style={{ display: "grid", gridTemplateColumns: overrides ? "minmax(0, 1.5fr) minmax(0, 1fr)" : "minmax(0, 1fr)", gap: 10, alignItems: "start" }}
+        style={{ display: "grid", gridTemplateColumns: overrides ? "minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1.5fr) minmax(0, 1fr)", gap: 10, alignItems: "start" }}
       >
         <Captioned caption="Model">
           <Select
@@ -160,7 +186,7 @@ function HelperRow({ row, input, overrides, onModel, onLimit, isLast }: RowProps
               if (next === HELPER_RESET_VALUE) onModel(row, row.codyDefault);
               else {
                 const selector = helperSelectorOf(next);
-                if (selector) onModel(row, selector);
+                if (selector) onModel(row, carryHelperLevel(status.selector, selector, input));
               }
             }}
             options={groups}
@@ -168,6 +194,16 @@ function HelperRow({ row, input, overrides, onModel, onLimit, isLast }: RowProps
             aria-label={`Model for ${row.name}`}
             popupWidth={320}
             search={{ placeholder: "Search models", empty: "No model matches" }}
+          />
+        </Captioned>
+        <Captioned caption="Reasoning">
+          <Select
+            value={levels.locked ? "auto" : levels.value}
+            onChange={(next) => { if (next !== levels.value) onLevel(row, next); }}
+            options={levelOptions}
+            disabled={levels.locked !== null}
+            aria-label={`Reasoning level for ${row.name}`}
+            popupWidth={280}
           />
         </Captioned>
         {overrides && (
@@ -185,7 +221,11 @@ function HelperRow({ row, input, overrides, onModel, onLimit, isLast }: RowProps
         )}
       </div>
       <div style={noteStyle}>{statusSentence(row, status, input)}</div>
-      {notes.map((note) => <div key={note} style={{ ...noteStyle, color: "var(--status-warning)" }}>{note}</div>)}
+      {levels.locked
+        ? <div style={noteStyle}>Reasoning: {levels.locked}</div>
+        : levels.value !== "auto" && <div style={noteStyle}>Reasoning is set to {thinkingLevelLabel(levels.value, t)}. An agent&apos;s own effort request (lo, med or hi) overrides it.</div>}
+      {levels.notes.map((note) => <div key={note} style={noteStyle}>{note}</div>)}
+      {[...notes, ...levels.warnings].map((note) => <div key={note} style={{ ...noteStyle, color: "var(--status-warning)" }}>{note}</div>)}
     </div>
   );
 }
@@ -213,6 +253,12 @@ export function HelperAgents({ panelId }: { panelId: string }) {
     })).finally(() => invalidateSettingsRoutes(AGENTS_ROUTE, { exact: true }));
   };
 
+  const saveLevel = (row: HelperAgentRow, level: string) => {
+    const selector = helperModelStatus(row).selector;
+    const next = selector ? agentModelSelectorWithLevel(selector.selector, level) : null;
+    if (next) saveModel(row, next);
+  };
+
   const saveLimit = (agent: string, choice: HelperLimit | "same" | "inherit") => {
     if (!overrides) return;
     void track(() => native.patchSection("task", { agentCompactionThresholdOverrides: withAgentLimit(overrides, agent, choice) }));
@@ -232,13 +278,14 @@ export function HelperAgents({ panelId }: { panelId: string }) {
   const builtIn = rows.filter((row) => row.builtIn);
   const yours = rows.filter((row) => !row.builtIn);
   const draw = (list: HelperAgentRow[]) => list.map((row) => (
-    <HelperRow key={row.name} row={row} input={input} overrides={overrides} onModel={saveModel} onLimit={saveLimit} />
+    <HelperRow key={row.name} row={row} input={input} maxEffort={body.maxEffort ?? null} overrides={overrides} onModel={saveModel} onLevel={saveLevel} onLimit={saveLimit} />
   ));
 
   return (
     <>
       <p style={{ ...noteStyle, margin: 0 }}>
         A change applies to helpers that start after you save it. A helper that is already running keeps its model; use <strong>Change model</strong> in its window to move it.
+        {" "}<strong>Reasoning</strong> is how hard the helper thinks: Auto changes nothing, and an agent&apos;s own effort request (lo, med or hi) always overrides your choice.
       </p>
       {body.bundledError && (
         <p role="status" style={{ ...noteStyle, margin: 0, color: "var(--status-warning)" }}>
