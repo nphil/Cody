@@ -6,6 +6,7 @@ import { getAccountsDir } from "../auth/paths";
 import { getSessionOwner } from "../auth/session-owners";
 import { findUserById } from "../auth/users";
 import { isRecord } from "../type-guards";
+import { describeStageFailure, diagnosticLogLine, nativeReasonText, type WirelessDiagnostic } from "./wireless-diagnostic";
 import {
   parseWirelessAddress,
   wirelessClientName,
@@ -176,26 +177,38 @@ function loadRows(path: string): Map<string, RecordOnDisk> {
   return rows;
 }
 
+/** The native ADB's own reason, in a fixed vocabulary, after the sentence that names the failed step. */
+function because(diagnostic: WirelessDiagnostic | undefined): string {
+  return diagnostic?.native ? ` ${nativeReasonText(diagnostic.native)}` : "";
+}
+
 /** Never expose a pairing child's output, private code, raw adb errors, socket paths, keys, or GUID. */
 function transportFailure(error: unknown, phase: "pair" | "connect" | "command"): WirelessServiceError {
   if (error instanceof WirelessServiceError) return error;
   const code = error instanceof WirelessTransportError ? error.code : undefined;
+  const diagnostic = error instanceof WirelessTransportError ? error.diagnostic : undefined;
   switch (code) {
-    case "unavailable": return new WirelessServiceError("unavailable", "This Cody server does not have wireless ADB available.", 503);
+    case "unavailable":
+      if (diagnostic?.exit) return new WirelessServiceError("adb_stopped", describeStageFailure({ ...diagnostic, cause: "connection_lost" }), 503);
+      return new WirelessServiceError("unavailable", "This Cody server does not have wireless ADB available.", 503);
     case "busy": case "limit": return new WirelessServiceError("busy", "Wireless ADB is busy. Try again shortly.", 429);
     case "cancelled": return new WirelessServiceError("cancelled", "The wireless ADB request was cancelled.");
     case "not_found": return new WirelessServiceError("needs_pairing", "Cody no longer has a pairing for this tablet. Forget it here and pair again.");
-    case "connection_authentication_failed": return new WirelessServiceError(code, "The ADB connection failed authentication. Check that Cody is still listed under Paired devices on Android.", 503);
-    case "connection_not_established": return new WirelessServiceError(code, "Cody reached the address, but the encrypted ADB connection did not finish opening. Keep Wireless debugging on and try reconnecting.", 503);
-    case "connection_rejected": return new WirelessServiceError(code, "Cody’s ADB program reported that the encrypted connection failed. Check the connection address on Android’s main Wireless debugging screen.", 503);
-    case "transport_not_ready": return new WirelessServiceError(code, "Android’s ADB connection was not ready. Keep Wireless debugging on and try reconnecting.", 503);
+    case "connection_authentication_failed": return new WirelessServiceError(code, `The ADB connection failed authentication. Check that Cody is still listed under Paired devices on Android.${because(diagnostic)}`, 503);
+    case "connection_not_established": return new WirelessServiceError(code, `Cody reached the address, but the encrypted ADB connection did not finish opening.${because(diagnostic)} Keep Wireless debugging on and try reconnecting.`, 503);
+    case "connection_rejected": return new WirelessServiceError(code, `Cody’s ADB program reported that the encrypted connection failed.${because(diagnostic)} Check the connection address on Android’s main Wireless debugging screen.`, 503);
+    case "transport_not_ready": return new WirelessServiceError(code, `Android’s ADB connection was not ready.${because(diagnostic)} Keep Wireless debugging on and try reconnecting.`, 503);
     case "transport_unsupported": return new WirelessServiceError(code, "Android’s ADB connection does not support the shell protocol Cody needs to check the tablet’s identity.", 503);
-    case "guid_check_failed": return new WirelessServiceError(code, "Cody could not read the tablet’s paired identity. Keep Wireless debugging on and try reconnecting.", 503);
+    case "guid_check_failed": return new WirelessServiceError(code, `Cody could not read the tablet’s paired identity.${because(diagnostic)} Keep Wireless debugging on and try reconnecting.`, 503);
     case "identity_mismatch": return new WirelessServiceError("identity_mismatch", "That address did not identify the paired tablet. Check its Wireless debugging address.");
     case "output_limit": return new WirelessServiceError("output_limit", "Android returned more than the allowed amount of data. Ask for a smaller result.", 413);
     default:
       if (phase === "pair") return new WirelessServiceError("pairing_failed", "Android did not accept pairing. Open a fresh pairing dialog and check the address, pairing port and code.");
-      if (phase === "connect") return new WirelessServiceError("unreachable", "Cody could not open encrypted ADB to the tablet. Check that Wireless debugging is on and verify its connection address.", 503);
+      if (phase === "connect") {
+        if (!diagnostic) return new WirelessServiceError("unreachable", "Cody could not open encrypted ADB to the tablet. Check that Wireless debugging is on and verify its connection address.", 503);
+        const failure = diagnostic.cause === "timeout" ? "connect_timeout" : diagnostic.cause === "connection_lost" ? "adb_stopped" : "unreachable";
+        return new WirelessServiceError(failure, describeStageFailure(diagnostic), 503);
+      }
       return new WirelessServiceError(code === "timeout" ? "timeout" : "connection_lost", "The wireless ADB command ended before Cody received a result.");
   }
 }
@@ -469,6 +482,7 @@ export class WirelessService {
         if (link && slot.link !== link) await link.close().catch(() => undefined);
         if (!slot.stopping) {
           const fault = transportFailure(error, "connect");
+          if (error instanceof WirelessTransportError && error.diagnostic) console.warn(diagnosticLogLine(error.diagnostic));
           const rePair = fault.code === "needs_pairing" || (fault.code === "identity_mismatch" && address === row.address);
           slot.failures++;
           this.publish(slot, rePair ? "needs-pairing" : "offline", fault);

@@ -5,7 +5,12 @@ import { lstat, mkdir, mkdtemp, open, readdir, rm, rmdir, writeFile } from "node
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { getAccountsDir } from "../auth/paths";
+import {
+  diagnosticCause, exitText, NativeLog,
+  type WirelessDiagnostic, type WirelessNativeReason, type WirelessStage,
+} from "./wireless-diagnostic";
 import {
   checkAbort, deadline, openAdbSocket, query, request, response, shell, WirelessTransportError,
   type WirelessRunOptions, type WirelessRunResult,
@@ -15,7 +20,16 @@ export { WirelessTransportError, type WirelessTransportErrorCode, type WirelessR
 
 const ADB = "/usr/local/libexec/cody/adb-wireless";
 const ADB_ABI = "cody-adb-wireless-v1\n";
-const CONNECT_MS = 14_000;
+const DAEMON_START_MS = 8_000;
+// AOSP's register_socket_transport() (transport.cpp) waits up to 10 s for the device to come online, then answers
+// "failed to connect". Cody waits 5 s longer so that the native verdict, not Cody's own timer, ends a stalled handshake.
+const NATIVE_CONNECT_MS = 15_000;
+// `host:devices-l`, the feature query and the identity probe, together.
+const VERIFY_MS = 10_000;
+const SETTLE_MS = 75;
+const EXIT_WAIT_MS = 250;
+// What the native ADB writes to stderr while connecting: enough for `NativeLog` to say how far it got and why it stopped.
+const NATIVE_TRACE = "adb,transport,auth";
 const PAIR_MS = 25_000;
 const MAX_LIVE_DAEMONS = 8;
 const MAX_PAIRS_PER_SCOPE = 8;
@@ -113,7 +127,20 @@ interface Daemon {
   readonly spec: string;
   readonly env: NodeJS.ProcessEnv;
   readonly closed: AbortSignal;
+  /** What the native program reported on stderr. Empty for a pairing daemon. */
+  readonly native: NativeLog;
+  /** How the program ended (`SIGABRT`, `code 1`), once it has. */
+  exit(): string | undefined;
+  /** Let stderr catch up with the socket before reading `native`. */
+  settle(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** The program did not come up. `exit` and `native` say what it did on the way out. */
+class DaemonStartError extends WirelessTransportError {
+  constructor(readonly exit?: string, readonly native?: WirelessNativeReason) {
+    super("unavailable");
+  }
 }
 
 /** One process per live pairing or pairing attempt. Never start or use the host's ADB server. */
@@ -125,21 +152,24 @@ async function startDaemon(binary: string, home: string, pairingId: string, targ
   const runtime = await mkdtemp(join(tmpdir(), "cw-adb-")); // 0700, short Linux Unix socket path
   const path = join(runtime, "adb.sock");
   const spec = `localfilesystem:${path}`;
+  const trace = "connect" in target; // Never trace a pairing: its stdin carries the code.
   const env = {
     ...baseEnv,
     HOME: home, TMPDIR: runtime,
     ADB_USB: "0", ADB_MDNS: "0", ADB_EMU: "0", ANDROID_ADB_LOG_PATH: "/dev/null",
     CODY_ADB_CLIENT_LABEL: wirelessClientName(pairingId),
-    ...("pair" in target ? { CODY_ADB_PAIR_ADDRESS: target.pair } : { CODY_ADB_CONNECT_ADDRESS: target.connect }),
+    ...("pair" in target ? { CODY_ADB_PAIR_ADDRESS: target.pair } : { CODY_ADB_CONNECT_ADDRESS: target.connect, ADB_TRACE: NATIVE_TRACE }),
   };
   if (signal.aborted || Buffer.byteLength(path) >= 108) {
     await rm(runtime, { recursive: true, force: true });
     throw new WirelessTransportError("unavailable");
   }
-  const child = spawn(binary, ["-L", spec, "server", "nodaemon", "--reply-fd", "3"], { cwd: runtime, env, stdio: ["ignore", "ignore", "ignore", "pipe"] });
+  const child = spawn(binary, ["-L", spec, "server", "nodaemon", "--reply-fd", "3"], { cwd: runtime, env, stdio: ["ignore", "ignore", trace ? "pipe" : "ignore", "pipe"] });
   const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
   const { promise: ready, resolve: markReady } = Promise.withResolvers<boolean>();
   const lifetime = new AbortController();
+  const native = new NativeLog();
+  let ended: string | undefined;
   let stopping: Promise<void> | undefined;
   const close = () => stopping ??= (async () => {
     lifetime.abort();
@@ -148,11 +178,16 @@ async function startDaemon(binary: string, home: string, pairingId: string, targ
     await rm(runtime, { recursive: true, force: true });
   })();
   child.on("error", () => markReady(false));
-  child.once("close", () => {
+  child.once("close", (code, exitSignal) => {
+    // Our own kill in `close()` is not a program fault; only an exit nobody asked for is reported.
+    if (!stopping) ended = exitText(code, exitSignal);
     exit();
     lifetime.abort();
     markReady(false);
   });
+  // Always drain stderr: a full pipe would stall the program. After `detach()` the text is dropped unread.
+  child.stderr?.on("data", (chunk: Buffer) => native.write(chunk));
+  child.stderr?.on("error", () => { /* the program is gone; `close` reports it */ });
   const pipe = child.stdio[3];
   let ack = "";
   if (pipe && "read" in pipe) {
@@ -165,9 +200,17 @@ async function startDaemon(binary: string, home: string, pairingId: string, targ
   } else markReady(false);
   const abort = () => markReady(false);
   signal.addEventListener("abort", abort, { once: true });
+  const daemon: Daemon = {
+    path, spec, env, closed: lifetime.signal, native, exit: () => ended, close,
+    settle: async () => { if (!ended && !stopping) await delay(SETTLE_MS); },
+  };
   try {
-    if (signal.aborted || !await ready || lifetime.signal.aborted) throw new WirelessTransportError("unavailable");
-    return { path, spec, env, closed: lifetime.signal, close };
+    if (signal.aborted || !await ready || lifetime.signal.aborted) {
+      // A program that closed its ack pipe is usually exiting: wait briefly for its exit status and last stderr.
+      if (!signal.aborted) await Promise.race([exited, delay(EXIT_WAIT_MS)]);
+      throw new DaemonStartError(ended, native.reason());
+    }
+    return daemon;
   } catch (error) {
     await close();
     throw error;
@@ -191,7 +234,8 @@ export class WirelessTransport {
   private readonly pairing = new Set<string>();
   private readonly live = new Map<string, LiveConnection>();
   private readonly revoking = new Map<string, Promise<void>>();
-  constructor(private readonly options: { root?: string; binary?: string } = {}) {}
+  /** `limits` is a test seam: shorter stage bounds than the production ones. */
+  constructor(private readonly options: { root?: string; binary?: string; limits?: { startMs?: number; connectMs?: number; verifyMs?: number } } = {}) {}
 
   available(): boolean {
     if (process.platform !== "linux") return false;
@@ -293,7 +337,16 @@ export class WirelessTransport {
   }
 
   private async open(scope: WirelessScope, home: string, pairingId: string, address: string, source: AbortSignal, release: () => void): Promise<WirelessConnection> {
-    const signal = deadline(CONNECT_MS, source);
+    const started = Date.now();
+    // Each stage gets its own bound. The native `host:connect` alone may take 10 s, so one shared timer ended it first.
+    let stage: WirelessStage = "daemon_start";
+    let limitMs = this.options.limits?.startMs ?? DAEMON_START_MS;
+    let signal = deadline(limitMs, source);
+    const enter = (next: WirelessStage, ms: number) => {
+      stage = next;
+      limitMs = ms;
+      signal = deadline(ms, source);
+    };
     let daemon: Daemon | undefined;
     let accepted = false;
     let failureCode: WirelessTransportError["code"] = "connection_failed";
@@ -315,16 +368,20 @@ export class WirelessTransport {
       if (!GUID.test(guid)) throw new WirelessTransportError("not_found");
       const candidate = await startDaemon(this.options.binary ?? ADB, home, pairingId, { connect: address }, signal);
       daemon = candidate;
+      enter("host_connect", this.options.limits?.connectMs ?? NATIVE_CONNECT_MS);
       const connected = await query(candidate.path, `host:connect:${address}`, signal);
       if (connected === `failed to authenticate to ${address}`) throw new WirelessTransportError("connection_authentication_failed");
       if (connected === `failed to connect to ${address}`) throw new WirelessTransportError("connection_not_established");
       if (connected !== `connected to ${address}`) throw new WirelessTransportError("connection_rejected");
       failureCode = "transport_not_ready";
+      enter("devices", this.options.limits?.verifyMs ?? VERIFY_MS);
       const id = deviceId(await query(candidate.path, "host:devices-l", signal), address);
       if (!id) throw new WirelessTransportError("transport_not_ready");
+      stage = "features";
       const features = await query(candidate.path, `host-transport-id:${id}:features`, signal);
       if (!features.split(",").includes("shell_v2")) throw new WirelessTransportError("transport_unsupported");
       failureCode = "guid_check_failed";
+      stage = "guid_probe";
       // Pairing authenticates the GUID, not adbd's unrelated transient TLS cert.
       // This compares the same device-reported value over the exact live transport.
       const probe = await shell(candidate.path, id, "/system/bin/getprop persist.adb.wifi.guid", { maxOutputBytes: 256 }, signal);
@@ -349,6 +406,7 @@ export class WirelessTransport {
         }
       })().catch(() => { /* close already signalled the link loss */ });
       let running = false;
+      candidate.native.stop();
       accepted = true;
       return {
         address, closed: candidate.closed, close,
@@ -378,9 +436,23 @@ export class WirelessTransport {
         },
       };
     } catch (error) {
-      checkAbort(signal, source);
-      if (error instanceof WirelessTransportError && error.code !== "connection_lost" && error.code !== "output_limit") throw error;
-      throw new WirelessTransportError(failureCode);
+      if (source.aborted) throw new WirelessTransportError("cancelled");
+      const timedOut = signal.aborted;
+      const known = error instanceof WirelessTransportError ? error.code : undefined;
+      const code = timedOut ? "timeout" : known && known !== "connection_lost" && known !== "output_limit" ? known : failureCode;
+      await daemon?.settle();
+      const start = error instanceof DaemonStartError ? error : undefined;
+      const native = daemon?.native.reason() ?? start?.native;
+      const exit = daemon?.exit() ?? start?.exit;
+      const diagnostic: WirelessDiagnostic = {
+        stage,
+        cause: diagnosticCause(error, timedOut),
+        ...(native && { native }),
+        ...(exit && { exit }),
+        elapsedMs: Date.now() - started,
+        ...(timedOut && { limitMs }),
+      };
+      throw new WirelessTransportError(code, diagnostic);
     } finally {
       if (!accepted) await daemon?.close();
     }
