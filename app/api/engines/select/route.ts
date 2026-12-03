@@ -1,6 +1,6 @@
 import { jsonError, requireAdmin } from "@/lib/auth/http";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
-import { getHarness, getHarnessById, selectHarness } from "@/lib/harness";
+import { canBeAppWide, getHarness, getHarnessById, selectHarness } from "@/lib/harness";
 import { clearEngineSessionsCache } from "@/lib/harness/engine-sessions";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { disposeUtilityRpc } from "@/lib/omp/rpc-utility";
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
   const adapter = id ? getHarnessById(id) : undefined;
   if (!adapter) return jsonError(`Unknown engine "${id}"`, 400, "unknown_engine");
 
-  if (adapter.perChat) {
+  if (!canBeAppWide(adapter)) {
     return jsonError(`${adapter.displayName} runs per chat beside your main engine and cannot be the app-wide engine.`, 400, "per_chat_engine");
   }
 

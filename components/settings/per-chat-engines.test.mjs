@@ -5,12 +5,19 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const { perChatActions, parsePerChatLine, perChatSearchEntries, runPerChatAction } = await jiti.import("./per-chat-engines.ts");
 
-const row = (patch = {}) => ({ id: "antigravity", name: "Antigravity", installed: false, version: null, signedIn: false, account: null, interactiveOnly: true, models: [], ...patch });
+const row = (patch = {}) => ({ id: "antigravity", name: "Antigravity", installed: false, version: null, signedIn: false, account: null, interactiveOnly: true, tagline: "t", removable: true, loginProviderId: "antigravity", models: [], ...patch });
 
 test("only an admin gets buttons; install and update/remove never show together", () => {
   assert.deepEqual(perChatActions(row(), true), { install: true, update: false, remove: false });
   assert.deepEqual(perChatActions(row({ installed: true }), true), { install: false, update: true, remove: true });
   assert.deepEqual(perChatActions(row({ installed: true }), false), { install: false, update: false, remove: false });
+});
+
+test("an npm engine Cody did not install offers Update but no Remove, and search names Claude Code and Codex", () => {
+  const claude = row({ id: "claude", name: "Claude Code", installed: true, removable: false, loginProviderId: "claude" });
+  assert.deepEqual(perChatActions(claude, true), { install: false, update: true, remove: false });
+  const entries = perChatSearchEntries([claude, row({ id: "codex", name: "Codex" })]);
+  assert.deepEqual(entries.map((entry) => entry.label), ["Claude Code", "Claude Code sign-in", "Codex"]);
 });
 
 test("NDJSON lines: progress, result and error parse; junk is skipped", () => {

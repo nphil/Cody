@@ -5,7 +5,10 @@ import { displayMcpAcpServer } from "../display/engine-tools";
 import { getEngineVersion, resolveEngineBin } from "./engine-bin";
 import { codexProviderLogins } from "./codex-login";
 import { engineChildEnv } from "./provider-keys";
-import type { EngineSession, EngineSessionOptions, HarnessAdapter } from "./types";
+import { createPerChatModelCache, probeAcpModels } from "./per-chat-models";
+import type { PerChatAdmin } from "./per-chat";
+import { installNpmPerChatEngine, isCodyInstalledBinary, removeNpmPerChatEngine, trackSignIn } from "./per-chat-npm";
+import type { EngineSession, EngineSessionOptions, HarnessAdapter, PerChatEngine } from "./types";
 
 /**
  * OpenAI Codex as a Cody engine, driven over the Agent Client Protocol.
@@ -146,10 +149,40 @@ export function createCodexSession(options: EngineSessionOptions): EngineSession
       // host tools survive the move off the per-turn argv.
       mcpServers: displayBridge,
       setupHint: "Sign in by running `codex login` in a Cody terminal, or set OPENAI_API_KEY on the container.",
+      // Remembered for the new-chat picker when this engine runs beside omp.
+      onConfigOptions: codexModels.record,
     },
     options,
   );
 }
+
+const codexModels = createPerChatModelCache("cody-codex-models.json");
+const codexSignIn = trackSignIn(codexProviderLogins);
+
+/**
+ * Codex beside the active engine (it can still BE the active engine). Not
+ * interactive-only: scheduled messages, send_to_chat and recovery work for its
+ * chats as they do for omp's. Install, update and removal are the same npm
+ * install the app-wide engine card runs.
+ */
+const perChat: PerChatEngine & PerChatAdmin = {
+  interactiveOnly: false,
+  appWide: true,
+  loginProviderId: "chatgpt",
+  install: (onProgress) => installNpmPerChatEngine(codexHarness, onProgress),
+  signInStatus: codexSignIn.signInStatus,
+  cachedModels: () => (codexHarness.resolveBinary() ? codexModels.read() : []),
+  refreshModels: () => probeAcpModels({
+    name: "Codex",
+    bin: codexHarness.resolveBinary(),
+    args: [],
+    env: codexEngineEnv(),
+    notInstalledMessage: "Codex is not installed. Install it in Settings → System.",
+    record: codexModels.record,
+  }),
+  remove: () => removeNpmPerChatEngine(codexHarness),
+  canRemove: () => isCodyInstalledBinary(codexHarness),
+};
 
 export const codexHarness: HarnessAdapter = {
   id: "codex",
@@ -263,9 +296,10 @@ export const codexHarness: HarnessAdapter = {
   getAgentDir: () => codexHome(),
   // `codex login --device-auth`/`login status`/`logout` in a pseudo-terminal
   // (lib/harness/codex-login.ts) — a ChatGPT Plus/Pro/Team subscription.
-  providerLogins: codexProviderLogins,
+  providerLogins: codexSignIn.logins,
   // Unchanged by the move to ACP: the adapter's sessions are Codex threads,
   // written to the same rollout files under the same directory.
   getSessionsDir: () => path.join(codexHome(), "sessions"),
   createSession: (options) => createCodexSession(options),
+  perChat,
 };

@@ -13,7 +13,7 @@ import { getRequestUser } from "@/lib/auth/guard";
 import { zoneForMessage } from "@/lib/time-zone-prefs";
 import { setSessionOwner } from "@/lib/auth/session-owners";
 import { getHarness } from "@/lib/harness";
-import { engineForNewChat, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "@/lib/harness/session-engine";
+import { ANTIGRAVITY_ENGINE_ID, engineForNewChat, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "@/lib/harness/session-engine";
 import { handoffPromptParts, prepareHandoff } from "../../../../lib/handoff";
 import { engineSessionTitle, getEngineSession, upsertEngineSession } from "@/lib/harness/engine-sessions";
 import { EngineCommandError } from "@/lib/harness/errors";
@@ -122,7 +122,7 @@ export async function POST(req: Request) {
     // A non-omp engine has no session file: pass an empty engine session id so
     // the engine mints one, exactly as `sessionFile: ""` means "new" for omp.
     const engineMode = typeof harness.createSession === "function";
-    if (provider === OMP_ANTIGRAVITY_PROVIDER && !harness.perChat) {
+    if (provider === OMP_ANTIGRAVITY_PROVIDER && harness.id !== ANTIGRAVITY_ENGINE_ID) {
       return NextResponse.json({ error: OMP_ANTIGRAVITY_REFUSAL, code: "provider_unavailable" }, { status: 400 });
     }
     if (localOnly === true && harness.id !== "omp") {
@@ -230,11 +230,11 @@ export async function POST(req: Request) {
           // A sidecar write failure costs a sidebar row, never the session.
         }
       }
-      // A per-chat engine takes the picked model and thinking level before the
-      // first prompt. Claude Code and Codex keep today's behaviour (neither is
-      // applied). An engine that offers no selector answers "unsupported",
-      // which leaves it on its own default.
-      if (harness.perChat) {
+      // A chat on a per-chat engine that is NOT the active engine takes the
+      // picked model and thinking level before the first prompt. The active
+      // engine keeps today's behaviour (neither is applied). An engine that
+      // offers no selector answers "unsupported", which leaves it on its own default.
+      if (harness.perChat && harness.id !== getHarness().id) {
         if (modelId) await sendOptional(session, { type: "set_model", provider: provider || harness.id, modelId });
         if (thinkingLevel) await sendOptional(session, { type: "set_thinking_level", level: thinkingLevel });
       }

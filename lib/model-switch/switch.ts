@@ -31,7 +31,7 @@
  * replaced so the change can be reverted.
  */
 
-import { engineForSession, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "../harness/session-engine";
+import { ANTIGRAVITY_ENGINE_ID, engineForSession, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "../harness/session-engine";
 import type { EngineEvent, EngineSession } from "../harness/types";
 import { INTERACTIVE_ONLY_CODE, interactiveOnlyRefusal } from "../interactive-only";
 import { invalidateModelsCache } from "../models-cache";
@@ -297,7 +297,7 @@ function announceSwitch(plan: Plan): void {
 async function applyNow(plan: Plan, applies: SwitchApplies): Promise<SwitchResult> {
   const { session, model, level, modelChanges, previous } = plan;
   const requested = stateOf(model, level);
-  if (model.provider === OMP_ANTIGRAVITY_PROVIDER && !engineForSession(session.sessionId).perChat) {
+  if (model.provider === OMP_ANTIGRAVITY_PROVIDER && engineForSession(session.sessionId).id !== ANTIGRAVITY_ENGINE_ID) {
     return refused("provider_unavailable", OMP_ANTIGRAVITY_REFUSAL, previous, requested);
   }
   announceSwitch(plan);

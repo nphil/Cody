@@ -4,7 +4,10 @@ import { AcpEngineSession, type AcpMcpServer } from "./acp-session";
 import { displayMcpAcpServer } from "../display/engine-tools";
 import { getEngineVersion, resolveEngineBin } from "./engine-bin";
 import { claudeProviderLogins } from "./claude-login";
-import type { EngineSession, EngineSessionOptions, HarnessAdapter } from "./types";
+import { createPerChatModelCache, probeAcpModels } from "./per-chat-models";
+import type { PerChatAdmin } from "./per-chat";
+import { installNpmPerChatEngine, isCodyInstalledBinary, removeNpmPerChatEngine, trackSignIn } from "./per-chat-npm";
+import type { EngineSession, EngineSessionOptions, HarnessAdapter, PerChatEngine } from "./types";
 
 /**
  * Claude Code as a Cody engine, driven over the Agent Client Protocol.
@@ -117,10 +120,40 @@ export function createClaudeSession(options: EngineSessionOptions): EngineSessio
       toolNameMetaPath: ["claudeCode", "toolName"],
       mcpServers: claudeMcpServers,
       setupHint: "Run `claude` in a Cody terminal to sign in, or set ANTHROPIC_API_KEY on the container.",
+      // Remembered for the new-chat picker when this engine runs beside omp.
+      onConfigOptions: claudeModels.record,
     },
     options,
   );
 }
+
+const claudeModels = createPerChatModelCache("cody-claude-models.json");
+const claudeSignIn = trackSignIn(claudeProviderLogins);
+
+/**
+ * Claude Code beside the active engine (it can still BE the active engine).
+ * Not interactive-only: scheduled messages, send_to_chat and recovery work for
+ * its chats as they do for omp's. Install, update and removal are the same npm
+ * install the app-wide engine card runs.
+ */
+const perChat: PerChatEngine & PerChatAdmin = {
+  interactiveOnly: false,
+  appWide: true,
+  loginProviderId: "claude",
+  install: (onProgress) => installNpmPerChatEngine(claudeHarness, onProgress),
+  signInStatus: claudeSignIn.signInStatus,
+  cachedModels: () => (claudeHarness.resolveBinary() ? claudeModels.read() : []),
+  refreshModels: () => probeAcpModels({
+    name: "Claude Code",
+    bin: claudeHarness.resolveBinary(),
+    args: [],
+    env: claudeEngineEnv(),
+    notInstalledMessage: "Claude Code is not installed. Install it in Settings → System.",
+    record: claudeModels.record,
+  }),
+  remove: () => removeNpmPerChatEngine(claudeHarness),
+  canRemove: () => isCodyInstalledBinary(claudeHarness),
+};
 
 export const claudeHarness: HarnessAdapter = {
   id: "claude",
@@ -222,7 +255,8 @@ export const claudeHarness: HarnessAdapter = {
   // `claude auth login/status/logout` in a pseudo-terminal
   // (lib/harness/claude-login.ts) — a Claude Pro/Max subscription, or an
   // Anthropic Console account billed by API usage.
-  providerLogins: claudeProviderLogins,
+  providerLogins: claudeSignIn.logins,
   getSessionsDir: () => path.join(homedir(), ".claude", "projects"),
   createSession: (options) => createClaudeSession(options),
+  perChat,
 };
