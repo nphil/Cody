@@ -34,6 +34,7 @@ import {
   applyServerDelivery,
   beginAttempt,
   blockWaiting,
+  holdUnproven,
   classifyDeliveryOutcome,
   type DeliveryOutcome,
   createClientMessageId,
@@ -92,6 +93,9 @@ import {
   type AgentModelSwitch,
 } from "@/hooks/agent-model-switch";
 import { newSessionSpawnPlan } from "@/hooks/session-preset-state";
+import { engineFlagFor, isInteractiveOnlyChat, noteNewChatEngine, noteSessionEngine, useSessionEngine } from "@/hooks/useSessionEngine";
+import { commitHandoff, currentHandoffFrom, removeHandoff } from "@/hooks/useHandoff";
+import { engineIdOfProvider, handoffFromToSend } from "@/lib/engine-capabilities";
 import {
   classifyFallbackReason,
   fallbackAttributionForRole,
@@ -165,6 +169,14 @@ export type { SubagentInfo } from "@/lib/subagent-types";
 
 /** One server transcript answer: the tail window (or, on a legacy full response, every message). One type with the cache so a cached and a fresh page cannot drift. */
 export type SessionData = CachedSessionData;
+
+/** The first message of a chat that carries an earlier chat along ("Continue in a new chat"): it rides the create request itself, the only place the server merges the earlier chat in. */
+interface NewChatFirstPrompt {
+  message: string;
+  images?: { type: "image"; data: string; mimeType: string }[];
+  clientMessageId: string;
+  handoffFrom: string;
+}
 
 /** Pacing of the live-only backlog's tail re-read (thresholds: `liveOnlyUnderPressure`). */
 const LIVE_ONLY_REHYDRATE_MIN_GAP_MS = 2_000;
@@ -1353,6 +1365,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // composer must read the right one — showing the empty global list under an
   // ACP engine is the "No models" bug wearing a different hat.
   const [modelCatalogSource, setModelCatalogSource] = useState<"global" | "session">("global");
+  // A chat on a per-chat engine (Antigravity) keeps its models on the session whichever engine the page runs: /api/models answers for the page's engine, never for this chat.
+  const chatOnPerChatEngine = useSessionEngine(session?.id ?? null, session?.engine).isSecondary;
   const [sessionModels, setSessionModels] = useState<{ list: ModelEntry[]; selectable: boolean }>(
     () => ({ list: [], selectable: false }),
   );
@@ -1745,7 +1759,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // that refusal is stale: it goes out again instead of waiting for a pick.
   const modelRecoveredAtRef = useRef(0);
   const handledPromptResultErrorsRef = useRef<Set<string>>(new Set());
-  const refreshOutboxLedgerRef = useRef<((sid: string) => void) | null>(null);
+  const refreshOutboxLedgerRef = useRef<((sid: string, attempt?: number) => void) | null>(null);
   const eventCoalescerRef = useRef<MessageUpdateCoalescer | null>(null);
   if (eventCoalescerRef.current === null) {
     eventCoalescerRef.current = createMessageUpdateCoalescer((event) => {
@@ -1946,19 +1960,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // CURRENT run, and seeding it with every subagent the session ever ran is
   // what bloated long conversations to 20+ stale chips. Past runs stay
   // reachable through each task call's in-message summary (TaskResultPanel).
-  const refreshSubagentUsage = useCallback(async (sid: string) => {
+  const refreshSubagentUsage = useCallback(async (sid: string, fresh = false) => {
     // Engines with no subagent vocabulary have nothing to sum, and this
     // fired on EVERY loadSession — a request that could only answer empty.
     if (opts.subagentsCapable === false) return;
     const generation = subagentRosterGenerationRef.current;
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/subagents`);
+      // `fresh` makes the server wait for the rescan instead of answering with the
+      // chat's previous total, so the one follow-up below always lands the new one.
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/subagents${fresh ? "?fresh=1" : ""}`);
       if (!res.ok) return;
-      const data = await res.json() as { subagentUsage?: UsageTotals | null };
+      const data = await res.json() as { subagentUsage?: UsageTotals | null; stale?: boolean };
       // Fence AFTER the awaited json: the session or roster generation may
       // have changed while the response was in flight.
       if (sessionIdRef.current !== sid || subagentRosterGenerationRef.current !== generation) return;
       setSubagentUsage(data.subagentUsage ?? null);
+      // The server answered with the previous total while it rescans: read once
+      // more, waiting for the scan, so a finished chat's corrected total shows.
+      if (data.stale && !fresh) void refreshSubagentUsage(sid, true);
     } catch {
       // Best effort; the headline just misses child usage until the next call.
     }
@@ -2339,6 +2358,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as SessionData;
       if (sessionIdRef.current !== sid) return null;
+      noteSessionEngine(sid, (d as { engine?: unknown }).engine);
       // A terminal reload for a finished run must not overwrite the messages
       // of a run that started while this fetch was in flight (it would delete
       // the new run's optimistic user bubble).
@@ -2703,7 +2723,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     });
   }, [isNew, newSessionCwd, onSessionCreated]);
 
-  const ensureNewSession = useCallback(async () => {
+  /** A chat not yet created whose first message will carry an earlier chat in (the composer chip is still attached). */
+  const handoffHeld = useCallback((): boolean => (
+    isNew && !sessionIdRef.current && handoffFromToSend(currentHandoffFrom(newSessionCwd)?.chip ?? null) !== null
+  ), [isNew, newSessionCwd]);
+
+  const ensureNewSession = useCallback(async (firstPrompt?: NewChatFirstPrompt) => {
       if (sessionIdRef.current) return sessionIdRef.current;
       if (!isNew || !newSessionCwd) return sessionIdRef.current;
       if (ensuringNewSessionRef.current) return ensuringNewSessionRef.current;
@@ -2721,16 +2746,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         });
         if (selectedModel && spawn.sendModel) setPendingModel(selectedModel);
         const toolNames = getToolNamesForPreset(toolPreset);
+        // A pick from a per-chat engine's group (Antigravity) names that engine
+        // instead of a provider; the server applies model and level before the first prompt.
+        const pickedEngineId = engineIdOfProvider(selectedModel?.provider);
         const res = await fetch("/api/agent/new", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             cwd: newSessionCwd,
-            type: "ensure_session",
+            type: firstPrompt ? "prompt" : "ensure_session",
+            ...(firstPrompt ? { message: firstPrompt.message, ...(firstPrompt.images ? { images: firstPrompt.images } : {}), clientMessageId: firstPrompt.clientMessageId, handoffFrom: firstPrompt.handoffFrom } : {}),
             ...(sessionKind ? { kind: sessionKind } : {}),
             ...(sessionKind === "sidebar" && contextSessionId ? { contextSessionId } : {}),
             toolNames,
-            ...(selectedModel && spawn.sendModel ? { provider: selectedModel.provider, modelId: selectedModel.modelId } : {}),
+            ...(pickedEngineId && selectedModel ? { engine: pickedEngineId, modelId: selectedModel.modelId } : {}),
+            ...(!pickedEngineId && selectedModel && spawn.sendModel ? { provider: selectedModel.provider, modelId: selectedModel.modelId } : {}),
             ...(thinkingLevel !== "auto" && spawn.sendThinkingLevel ? { thinkingLevel } : {}),
             ...(newSessionLocalOnlyRef.current ? { localOnly: true } : {}),
             ...(opts.newSessionPresetId !== undefined && spawn.sendPresetId ? { presetId: opts.newSessionPresetId } : {}),
@@ -2746,6 +2776,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         const result = await res.json() as { sessionId: string };
         const realId = result.sessionId;
+        if (pickedEngineId) void noteNewChatEngine(realId, pickedEngineId);
+        if (firstPrompt) commitHandoff(realId);
         sessionIdRef.current = realId;
         ++compactionGenerationRef.current;
         dispatchCompactionStatus({ type: "reset", sessionId: realId });
@@ -2775,7 +2807,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       if (!sid) {
         newSessionLocalOnlyRef.current = true;
-        const created = await ensureNewSession();
+        // An earlier chat is attached: the chat is created by the first message, which carries it, and that request already asks for Local-only routing.
+        const created = handoffHeld() ? true : await ensureNewSession();
         if (!created) throw new Error("Could not create a Local-only session.");
         setLocalOnly((current) => ({ ...current, active: true, pending: false }));
         return true;
@@ -2799,10 +2832,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       newSessionLocalOnlyRef.current = false;
       return false;
     }
-  }, [ensureNewSession, localOnly.active, localOnly.pending, localOnly.supported, refreshLiveModelState]);
+  }, [ensureNewSession, handoffHeld, localOnly.active, localOnly.pending, localOnly.supported, refreshLiveModelState]);
 
   const loadSlashCommands = useCallback(async () => {
-    const sid = sessionIdRef.current ?? await ensureNewSession();
+    const sid = sessionIdRef.current ?? (handoffHeld() ? null : await ensureNewSession());
     if (!sid) {
       setSlashCommands([]);
       return [] as SlashCommandInfo[];
@@ -2822,7 +2855,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       setSlashCommandsLoading(false);
     }
-  }, [ensureNewSession]);
+  }, [ensureNewSession, handoffHeld]);
 
   // Reconnect actions captured after their definitions (host-tool and URI
   // registrations are per-wrapper and are not persisted by omp, and the
@@ -3934,6 +3967,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [agentRunning]);
 
   const applyOutboxDelivery = useCallback((sid: string, id: string, status: ServerDeliveryStatus, error?: string, held?: boolean) => {
+    // Still in flight on the server: nothing to record, and a retry timer must not be cancelled or fired by it.
+    if (status === "pending") return;
     const entries = mutatePersistedOutbox(sid, (current) => applyServerDelivery(current, id, status, error, held));
     if (sessionIdRef.current === sid) setOutbox(entries);
     const timer = outboxTimersRef.current.get(id);
@@ -3999,7 +4034,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice]);
 
-  const refreshOutboxLedger = useCallback((sid: string) => {
+  const refreshOutboxLedger = useCallback((sid: string, attempt = 0) => {
     const candidates = readPersistedOutbox(sid).filter((entry) => entry.status !== "delivered" && !(entry.status === "failed" && entry.failureOrigin === "server"));
     if (candidates.length === 0) return;
     void getPromptDeliveryLedger(sid, candidates.map((entry) => entry.id)).then((deliveries) => {
@@ -4023,6 +4058,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       });
       if (sessionIdRef.current === sid) setOutbox(updated);
       setResumeLedger({ sessionId: sid, unknownIds });
+      // Still in flight on the server: look again shortly (for about two minutes), neither resending nor offering Retry meanwhile.
+      if (deliveries.some((delivery) => delivery.status === "pending") && attempt < 60) {
+        setTimeout(() => { if (sessionIdRef.current === sid) refreshOutboxLedgerRef.current?.(sid, attempt + 1); }, 2_000);
+      }
     }).catch(() => {
       // Keep persisted state intact; the next reconnect or session resume retries the lookup.
     });
@@ -5049,6 +5088,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         outboxTimersRef.current.set(entryId, setTimeout(() => { void deliverOutboxEntry(sid, entryId); }, delay));
         return;
       }
+      // An interactive-only send the server has taken but not yet answered for: its ledger decides, nothing is posted again.
+      if (resolved.interactiveOnly && resolved.status === "sending" && resolved.nextRetryAt === null && !resolved.blocked) {
+        refreshOutboxLedgerRef.current?.(sid);
+        return;
+      }
       if (resolved.blocked) {
         outboxOptimisticRunIdRef.current.delete(entryId);
         // The person picked a model while this attempt was still out, so the
@@ -5143,7 +5187,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // falls through to the prompt path verbatim. The hook has no props path to
     // the capability set, so it reads the same memoized `/api/info` snapshot.
     const isBashCommand = !images?.length && trimmedMessage.startsWith("!")
-      && await engineSupports("chatExtras");
+      && await engineFlagFor(sessionIdRef.current ?? session?.id, newSessionModel?.provider, session?.engine, "chatExtras");
     if (isBashCommand) {
       // Shelling out mid-turn would race the active turn for the same child;
       // a send to a RUNNING session belongs to the outbox path below.
@@ -5154,12 +5198,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       await executeBashRef.current?.(bashCmd, isExcluded);
       return true;
     }
+    // An interactive-only engine (Antigravity) has no follow-up queue: a message sent mid-turn is always a steer.
+    const interactiveOnly = await isInteractiveOnlyChat(sessionIdRef.current ?? session?.id, newSessionModel?.provider, session?.engine);
     // Take a place in the send line NOW, in Enter order: a new chat's first
     // message is slow (it creates the chat), and a quick follow-up must not
     // overtake it. Every path below either hands the slot to its delivery
     // or releases it.
     const slot = takeSendSlot();
-    const behavior: OutboxEntry["behavior"] = behaviorOverride ?? (getSubmitDuringRunBehavior() === "queue" ? "followUp" : "steer");
+    const behavior: OutboxEntry["behavior"] = !interactiveOnly ? (behaviorOverride ?? (getSubmitDuringRunBehavior() === "queue" ? "followUp" : "steer")) : "steer";
     const outboxImages = images?.map((img) => ({ data: img.data, mimeType: img.mimeType, ...(img.name ? { name: img.name } : {}) })) ?? [];
 
     // A brand-new (unspawned) chat spawns through /api/agent/new — unrelated
@@ -5204,9 +5250,35 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         let sentSessionId: string | null = null;
         const selectedModel = newSessionModel;
         const existingSid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-        const sid = existingSid ?? await ensureNewSession();
+        // "Continue in a new chat": the first message creates the chat itself, so the server can merge the earlier chat in.
+        const pendingHandoff = handoffFromToSend(currentHandoffFrom(newSessionCwd)?.chip ?? null);
+        const handoffFrom = existingSid ? null : pendingHandoff;
+        if (existingSid && pendingHandoff) {
+          // The chat was created before this message (something needed a live chat first), and the server only merges an earlier chat into the creating message: say so rather than drop it silently.
+          removeHandoff();
+          addNotice({ type: "info", message: translate("agentSession.handoffNotAttached") });
+        }
+        const handoffPrompt: NewChatFirstPrompt | null = handoffFrom
+          ? {
+            message: trimmedMessage,
+            ...(outboxImages.length ? { images: outboxImages.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType })) } : {}),
+            clientMessageId: globalThis.crypto.randomUUID(),
+            handoffFrom,
+          }
+          : null;
+        const sid = existingSid ?? await ensureNewSession(handoffPrompt ?? undefined);
 
-        if (sid) {
+        if (sid && handoffPrompt && !existingSid) {
+          // The create request already carried the message; only the live stream is left to join.
+          sentSessionId = sid;
+          promoteNewSession(1, message);
+          try {
+            await ensureEventsConnected(sid);
+          } finally {
+            slot.release();
+          }
+          void refreshSubagentRoster(sid);
+        } else if (sid) {
           sentSessionId = sid;
           // omp assigns the real id before the first prompt finishes. Promote
           // now so the sidebar can show this active session during streaming.
@@ -5222,7 +5294,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               }
             }
           }
-          const entry = createOutboxEntry({ sessionId: sid, text: trimmedMessage, images: outboxImages, behavior });
+          const entry = createOutboxEntry({ sessionId: sid, text: trimmedMessage, images: outboxImages, behavior, interactiveOnly });
           outboxLiveIdsRef.current.add(entry.id);
           const nextOutbox = mutatePersistedOutbox(sid, (entries) => [...entries, entry]);
           if (sessionIdRef.current === sid) setOutbox(nextOutbox);
@@ -5260,7 +5332,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       slot.release();
       return false;
     }
-    const entry = createOutboxEntry({ sessionId: sid, text: trimmedMessage, images: outboxImages, behavior });
+    const entry = createOutboxEntry({ sessionId: sid, text: trimmedMessage, images: outboxImages, behavior, interactiveOnly });
     outboxLiveIdsRef.current.add(entry.id);
 
     const wasIdle = !agentRunningRef.current;
@@ -5309,7 +5381,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (!wasIdle) void refreshSubagentRoster(sid);
       });
     return true;
-  }, [isNew, newSessionCwd, newSessionModel, session, thinkingLevel, ensureNewSession, promoteNewSession, waitForPromptSettlement, rollBackFailedSend, refreshSubagentRoster, deliverOutboxEntry, returnToLive, setMessages]);
+  }, [isNew, newSessionCwd, newSessionModel, session, thinkingLevel, addNotice, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, rollBackFailedSend, refreshSubagentRoster, deliverOutboxEntry, returnToLive, setMessages]);
 
   /** Abort the running agent and send the message as a fresh prompt
    * (abort_and_prompt). Only valid mid-run; the old turn's agent_end is
@@ -5568,7 +5640,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return true;
     }
 
-    const name = (modelCatalogSource === "session"
+    const name = ((modelCatalogSource === "session" || chatOnPerChatEngine)
       ? sessionModels.list.find((entry) => entry.provider === provider && entry.id === modelId)?.name
       : modelNames[provider + ":" + modelId]) ?? modelId;
     const now = Date.now();
@@ -5588,7 +5660,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     writeModelSwitchPending(pending);
     if (agentRunningRef.current && assistantProviderCallRef.current) return true;
     return dispatchPendingModelSwitch();
-  }, [dispatchPendingModelSwitch, isNew, leaveLocalOnlyFor, liveModelMeta, modelCatalogSource, modelNames, sessionModels.list, setNewSessionModel, updateSessionControlScope, writeModelSwitchPending]);
+  }, [dispatchPendingModelSwitch, isNew, leaveLocalOnlyFor, liveModelMeta, modelCatalogSource, chatOnPerChatEngine, modelNames, sessionModels.list, setNewSessionModel, updateSessionControlScope, writeModelSwitchPending]);
 
   // An unspawned session delegates the default choice to the engine's role
   // plan. A spawned one answers false: the picker then resolves Smart to the
@@ -5875,10 +5947,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!text.startsWith("/")) return { handled: false };
     const match = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
     if (!match) return { handled: false };
+    // An interactive-only engine (Antigravity) gets exactly what the person typed: Cody never writes a prompt on their behalf there, so `/review` or `/goal` are not expanded and nothing is started for them.
+    if (await isInteractiveOnlyChat(sessionIdRef.current ?? session?.id, newSessionModel?.provider, session?.engine)) return { handled: false };
 
     const [, commandName, rawArgs = ""] = match;
     const args = rawArgs.trim();
-    const sid = sessionIdRef.current ?? await ensureNewSession();
+    // A chat still waiting for its first message keeps waiting while an earlier chat is attached: creating it now would leave that message nowhere to carry the earlier chat.
+    const sid = sessionIdRef.current ?? (handoffHeld() ? null : await ensureNewSession());
     const complete = (result: BuiltinSlashCommandResult): BuiltinSlashCommandResult => {
       if (!result.handled) return result;
       if (result.error) {
@@ -5992,8 +6067,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             if (heldStatus === "active" || heldStatus === "paused" || heldStatus === "budget-limited") {
               return complete({ handled: true, error: translate("goal.alreadyActive") });
             }
-            if (!sid) return complete({ handled: true, error: translate("goal.startFailed") });
+            if (!sid && !handoffHeld()) return complete({ handled: true, error: translate("goal.startFailed") });
             try {
+              // No chat yet (an earlier chat is attached): the web-hosted goal below is sent as the first message.
+              if (!sid) throw new Error("no chat yet");
               const created = await sendAgentCommand<{ goal?: unknown; state?: unknown } | null>(sid, {
                 type: "goal",
                 op: "create",
@@ -6008,7 +6085,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               await handleSend(parsed.value.objective, undefined, "steer");
               return { handled: true };
             } catch (error) {
-              if (!isUnsupportedCommandError(error)) {
+              if (sid && !isUnsupportedCommandError(error)) {
                 const message = error instanceof Error ? error.message : String(error);
                 const known = goalErrorKey(message);
                 return complete({ handled: true, error: known ? translate(known) : message });
@@ -6054,7 +6131,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setIsCompacting(false);
       }
     }
-  }, [addNotice, ensureNewSession, handleSend, isCompacting, loadModels, loadSession, loadSlashCommands, promoteNewSession, onSessionStatsPanelOpen]);
+  }, [addNotice, ensureNewSession, handoffHeld, newSessionModel?.provider, session?.engine, session?.id, handleSend, isCompacting, loadModels, loadSession, loadSlashCommands, promoteNewSession, onSessionStatsPanelOpen]);
 
   /** Pause, resume or drop the engine's goal. The answer is the engine's own new
    *  state; the `goal_updated` frame that precedes it says the same, and both
@@ -6126,6 +6203,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sessionIdRef.current !== sid) return;
       const delivery = deliveries.find((candidate) => candidate.clientMessageId === id);
       ledgerStatus = delivery?.status ?? "unknown";
+      if (ledgerStatus === "pending") {
+        // Still being delivered: a second post could duplicate it.
+        addNotice({ type: "info", message: translate("agentSession.deliveryPending") });
+        return;
+      }
       if (ledgerStatus !== "unknown") {
         applyOutboxDelivery(sid, id, ledgerStatus, delivery?.error);
         if (ledgerStatus !== "failed") return;
@@ -6666,8 +6748,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       reconcileTranscriptDeliveries(current, messages, unknownIds));
     if (sessionIdRef.current === sid) setOutbox(reconciled);
 
+    // An interactive-only chat is never re-posted by a reload: what neither the ledger nor the transcript can show as delivered stays a failed row with a manual Retry.
+    const unproven = reconciled.filter((entry) => entry.interactiveOnly === true && unknownIds.has(entry.id) && entry.status !== "delivered");
+    if (unproven.length > 0) {
+      const held = mutatePersistedOutbox(sid, (current) => holdUnproven(current, new Set(unproven.map((entry) => entry.id)), translate("agentSession.deliveryUnproven")));
+      if (sessionIdRef.current === sid) setOutbox(held);
+    }
     const toRetry = reconciled
       .filter((entry) => unknownIds.has(entry.id)
+        && entry.interactiveOnly !== true
         && entry.status !== "delivered"
         && !(entry.status === "failed" && entry.failureOrigin === "server"))
       .flatMap((entry) => reviveForResume([entry]));
@@ -6908,17 +6997,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // What the composer must show. A session-scoped engine's models arrive on
   // get_state, not from /api/models, and its `modelNames` map is built here so
   // a name resolves the same way for every engine.
-  const effectiveModelList = modelCatalogSource === "session" ? sessionModels.list : modelList;
+  const sessionScopedCatalog = modelCatalogSource === "session" || chatOnPerChatEngine;
+  const effectiveModelList = sessionScopedCatalog ? sessionModels.list : modelList;
   const effectiveModelNames = useMemo(() => (
-    modelCatalogSource === "session"
+    sessionScopedCatalog
       ? Object.fromEntries(sessionModels.list.map((entry) => [`${entry.provider}:${entry.id}`, entry.name]))
       : modelNames
-  ), [modelCatalogSource, sessionModels.list, modelNames]);
+  ), [sessionScopedCatalog, sessionModels.list, modelNames]);
   /** Whether THIS session can change model at all. A global registry means
    * the engine's own set_model surface (gated by chatExtras upstream); a
    * session-scoped engine decides per session, because whether an ACP agent
    * publishes a selector depends on the account it opened with. */
-  const modelSelectable = modelCatalogSource === "session" ? sessionModels.selectable : null;
+  const modelSelectable = sessionScopedCatalog ? sessionModels.selectable : null;
 
   return {
     // State

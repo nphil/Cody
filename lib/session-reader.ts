@@ -435,6 +435,8 @@ interface SessionParseCacheEntry {
   size: number;
   mtimeMs: number;
   parsed: CursoredSessionLoad;
+  /** Results built from this exact parse (see memoizeForHistoryPage). They live and die with the slot: a grown or rewritten file makes a new slot, so nothing here is ever stale. */
+  derived?: Map<string, { value: unknown; weight: number }>;
 }
 
 /** One memory budget for every parsed session the server keeps, across chats
@@ -443,9 +445,12 @@ interface SessionParseCacheEntry {
  * blob resolution added), plus a fixed charge per entry (see
  * SESSION_ENTRY_OVERHEAD_BYTES). The heap behind a parse is a small
  * multiple of that (about 2-3x for JSON-shaped text), so this holds the parses
- * to a few hundred MB of heap however many long chats are open. A session
- * bigger than the whole budget is parsed again on every read, not kept. */
-export const SESSION_PARSE_CACHE_BYTES = 128 * 1024 * 1024;
+ * to about 1-1.5 GB of heap however many long chats are open. The budget must
+ * hold the long chats a person moves between TOGETHER: at 128 MiB the longest
+ * chat alone (134 MB pruned) filled it, so every switch between two long chats
+ * parsed 1-3 s on the one thread. A session bigger than the whole budget is
+ * parsed again on every read, not kept. */
+export const SESSION_PARSE_CACHE_BYTES = 512 * 1024 * 1024;
 /** What one parsed entry costs beyond its text: the objects, keys and strings a JSON row becomes. A short row (a bare tool result, a status line) is about 100 bytes of file and about 700 of heap, so counting the text alone would let millions of them far exceed the estimate. */
 const SESSION_ENTRY_OVERHEAD_BYTES = 256;
 
@@ -567,6 +572,57 @@ export function loadSessionFileCached(filePath: string, options: LoadSessionOpti
  * immutable, as there. */
 export function loadSessionForHistoryPage(filePath: string): LoadedSession {
   return loadThroughParseCache(HISTORY_GROUP, `${HISTORY_GROUP}\u0000${filePath}`, filePath, HISTORY_PAGE_LOAD);
+}
+
+/** Most results one parse keeps: the tail plus a few branches a reader hopped to. */
+const MAX_DERIVED_PER_PARSE = 4;
+/** What a built page result costs beyond the objects it shares with the parse. */
+export const HISTORY_PAGE_PARTS_BASE_BYTES = 64 * 1024;
+export const HISTORY_PAGE_PARTS_MESSAGE_BYTES = 1024;
+
+/**
+ * `build()`'s result for a history-page parse, kept with that parse. Building a
+ * page's tree, branch context and usage walks every entry (80-180 ms on the
+ * 50 MB-250 MB chats, on the one thread) and the answer only changes when the
+ * file does, so a second switch, a reload or a branch hop on an unchanged file
+ * reuses it. The result is stored in the parse's own cache slot and charged to
+ * the shared parse budget (`weight`, in the same units as a parse); an append
+ * or rewrite replaces the slot, which drops it. `loaded` must be the value
+ * `loadSessionForHistoryPage(filePath)` just returned: when that parse is no
+ * longer the cached one the result is built and not kept. The result is shared
+ * between requests, so callers must not mutate it.
+ */
+export function memoizeForHistoryPage<T>(
+  filePath: string,
+  loaded: LoadedSession,
+  name: string,
+  build: () => T,
+  weigh: (value: T) => number,
+): T {
+  const cache = parseCache();
+  const key = `${HISTORY_GROUP}\u0000${filePath}`;
+  const slot = cache.get(key);
+  if (!slot || slot.parsed.loaded !== loaded) return build();
+  const hit = slot.derived?.get(name);
+  if (hit) {
+    // Refresh recency inside the slot.
+    slot.derived!.delete(name);
+    slot.derived!.set(name, hit);
+    return hit.value as T;
+  }
+  const value = build();
+  const weight = weigh(value);
+  const derived = (slot.derived ??= new Map());
+  derived.set(name, { value, weight });
+  while (derived.size > MAX_DERIVED_PER_PARSE) {
+    const oldest = derived.keys().next().value;
+    if (oldest === undefined) break;
+    derived.delete(oldest);
+  }
+  let derivedWeight = 0;
+  for (const entry of derived.values()) derivedWeight += entry.weight;
+  cache.reweigh(key, slot.parsed.heldChars + SESSION_ENTRY_OVERHEAD_BYTES * slot.parsed.loaded.entries.length + derivedWeight);
+  return value;
 }
 
 /** A message as it sits in the session file, named the way the stream and the

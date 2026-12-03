@@ -3,6 +3,7 @@ import { agentCommandErrorResponse, resolveSessionPathOr404 } from "@/lib/api-ut
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { getRpcSession, resolveSpawnCwd, startRpcSession } from "@/lib/rpc-manager";
 import { isSidebarSessionPath, readSessionHeader } from "@/lib/session-reader";
+import { OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "@/lib/harness/session-engine";
 import { isRecord } from "@/lib/type-guards";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,10 @@ export async function POST(
     const modelId = isRecord(body) && typeof body.modelId === "string" ? body.modelId.trim() : "";
     if (!provider || !modelId) {
       return NextResponse.json({ error: "provider and modelId are required", code: "model_required" }, { status: 400 });
+    }
+
+    if (provider === OMP_ANTIGRAVITY_PROVIDER) {
+      return NextResponse.json({ error: OMP_ANTIGRAVITY_REFUSAL, code: "provider_unavailable" }, { status: 400 });
     }
 
     if (getRpcSession(id)?.isAlive()) return NextResponse.json({ success: true, data: { provider, modelId, alreadyRunning: true } });

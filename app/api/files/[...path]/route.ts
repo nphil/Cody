@@ -26,6 +26,7 @@ import {
   parseUploadConflictStrategy,
   validateUploadFileNames,
 } from "@/lib/file-upload";
+import { handoffDir } from "@/lib/handoff/store";
 import { createZipStream, ZIP_MAX_BYTES, type ZipEntry } from "@/lib/zip";
 import { parseFormDataWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 
@@ -81,6 +82,22 @@ function filePathFromSegments(segments: string[]): string {
   return "/" + joined.replace(/^\/+/, "");
 }
 
+/** Handoff transcripts are for the server's own prompt build, never for the file browser. */
+function isHandoffPath(target: string): boolean {
+  const dir = path.resolve(handoffDir());
+  const resolved = path.resolve(target);
+  if (resolved === dir || resolved.startsWith(dir + path.sep)) return true;
+  try {
+    const real = fs.realpathSync(resolved);
+    const realDir = fs.existsSync(dir) ? fs.realpathSync(dir) : dir;
+    return real === realDir || real.startsWith(realDir + path.sep);
+  } catch {
+    return false;
+  }
+}
+
+const HANDOFF_DENIED = () => NextResponse.json({ error: "Access denied", code: "access_denied" }, { status: 403 });
+
 function parseFileRequestType(value: string): FileRequestType | null {
   return FILE_REQUEST_TYPE_SET.has(value) ? (value as FileRequestType) : null;
 }
@@ -89,6 +106,7 @@ async function getUploadDirectory(segments: string[]): Promise<
   { directory: string } | { response: NextResponse }
 > {
   const directory = filePathFromSegments(segments);
+  if (isHandoffPath(directory)) return { response: HANDOFF_DENIED() };
   const allowedRoots = await getAllowedFileRoots();
   if (!isFilePathAllowed(directory, allowedRoots)) {
     return { response: NextResponse.json({ error: "Access denied", code: "access_denied" }, { status: 403 }) };
@@ -492,6 +510,7 @@ export async function GET(
       return NextResponse.json({ error: "Invalid file request type", code: "invalid_request_type" }, { status: 400 });
     }
     const sessionId = request.nextUrl.searchParams.get("sessionId");
+    if (isHandoffPath(filePath)) return HANDOFF_DENIED();
 
     const allowedRoots = await getAllowedFileRoots();
     const allowedByRoot = isFilePathAllowed(filePath, allowedRoots);

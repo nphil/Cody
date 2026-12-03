@@ -22,7 +22,7 @@ const { RUN_ON_WORKER_TOOL } = await jiti.import("../lib/workers/definition.ts")
  * stand-in for Cody's device endpoint, so what an engine can discover and what
  * reaches the server is observed rather than read from source.
  */
-async function withBridge(run, { scheduled = true, messaging = true, modelSwitch = true, workers = true } = {}) {
+async function withBridge(run, { scheduled = true, messaging = true, modelSwitch = true, workers = true, allowlist = null } = {}) {
   const calls = [];
   const events = [];
   const paths = [];
@@ -77,6 +77,7 @@ async function withBridge(run, { scheduled = true, messaging = true, modelSwitch
       ...(workers ? { CODY_WORKERS_ENDPOINT: `http://127.0.0.1:${port}/workers` } : {}),
       CODY_DISPLAY_CAPABILITY: "capability-token",
       CODY_DISPLAY_SESSION_ID: "session-1",
+      ...(allowlist ? { CODY_DISPLAY_TOOL_ALLOWLIST: allowlist } : {}),
     },
     stderr: "pipe",
   });
@@ -451,4 +452,16 @@ test("an engine started without a workers endpoint is told so plainly instead of
     assert.match(result.content[0].text, /worker capability is unavailable/);
     assert.equal(calls.length, 0);
   }, { workers: false });
+});
+
+test("CODY_DISPLAY_TOOL_ALLOWLIST limits the bridge to the named tools, and without it every tool is offered", async () => {
+  const allowlist = "open_preview,shared_browser,list_sessions,session_status,read_session,run_on_worker";
+  await withBridge(async ({ client }) => {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), allowlist.split(",").sort());
+  }, { allowlist });
+  await withBridge(async ({ client }) => {
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    for (const name of ["schedule_message", "send_to_chat", "switch_model", "device_list"]) assert.ok(names.includes(name), `${name} stays offered by default`);
+  });
 });

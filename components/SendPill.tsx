@@ -41,9 +41,11 @@ export interface SendPillProps {
   onScheduleModelChange: (model: ScheduledModelChoice | null) => void;
   onSend: () => void;
   onSchedule: (choice: ScheduleChoice) => void;
+  /** The chat's engine takes no scheduled messages (interactive-only): the pill is Send alone, no ▾, no menu. */
+  schedulingOff?: boolean;
 }
 
-export function SendPill({ isMobile, ready, sendDisabled, block, quota, models, scheduleModel, onScheduleModelChange, onSend, onSchedule }: SendPillProps) {
+export function SendPill({ isMobile, ready, sendDisabled, block, quota, models, scheduleModel, onScheduleModelChange, onSend, onSchedule, schedulingOff = false }: SendPillProps) {
   const { t } = useI18n();
   const coarsePointer = useIsCoarsePointer();
   const [anchor, setAnchor] = useState<AnchorRect | null>(null);
@@ -53,9 +55,10 @@ export function SendPill({ isMobile, ready, sendDisabled, block, quota, models, 
   const open = anchor !== null;
 
   const openMenu = useCallback(() => {
+    if (schedulingOff) return;
     const rect = pillRef.current?.getBoundingClientRect();
     if (rect) setAnchor({ top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom });
-  }, []);
+  }, [schedulingOff]);
 
   const closeMenu = useCallback((returnFocus: boolean) => {
     setAnchor(null);
@@ -92,6 +95,7 @@ export function SendPill({ isMobile, ready, sendDisabled, block, quota, models, 
         data-ready={ready ? "true" : "false"}
         onContextMenu={(event) => {
           // A right-click, and the long press Android turns into one: this menu instead of the browser's.
+          if (schedulingOff) return;
           event.preventDefault();
           openMenu();
         }}
@@ -149,7 +153,7 @@ export function SendPill({ isMobile, ready, sendDisabled, block, quota, models, 
           </svg>
           {!isMobile && t("chatInput.send")}
         </button>
-        <button
+        {!schedulingOff && <button
           ref={zoneRef}
           type="button"
           className="send-pill__zone"
@@ -175,7 +179,7 @@ export function SendPill({ isMobile, ready, sendDisabled, block, quota, models, 
           }}
         >
           <ChevronDown size={isMobile ? 14 : 12} strokeWidth={2.4} aria-hidden="true" />
-        </button>
+        </button>}
       </div>
       {anchor && (
         <ScheduleMenu

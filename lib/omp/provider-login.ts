@@ -19,6 +19,7 @@
 import { homedir } from "os";
 import type { ProviderLoginAccount, ProviderLoginList, ProviderLoginSurface, ProviderLoginUi } from "../harness/types";
 import { listOmpCredentials, removeOmpCredential, removeOmpProvider, type OmpCredentialRemoval, type OmpCredentialRow, type OmpCredentialsSnapshot } from "../harness/omp-credentials";
+import { claudeCreditsSlot } from "../claude-credits";
 import { invalidateModelsCache } from "../models-cache";
 import { getUsageSnapshot } from "../usage/cache";
 import { isSignedOutCause } from "../usage/credential-health";
@@ -73,11 +74,17 @@ export const TERMINAL_ONLY_CODE = "terminal_only";
  * supported in RPC mode..."). */
 const RPC_REFUSAL = /requires (?:interactive prompts|secret input)[^]*?not supported in RPC mode/i;
 
+/** What the Providers row and a refused sign-in say for omp's own `antigravity-cli` provider. */
+export const ANTIGRAVITY_VIA_OMP_NOTE = "Not available: Google's terms don't allow Antigravity sign-in through omp. Use Antigravity chats instead.";
+
 /** A refused sign-in, in words a person can act on. `code` is `terminal_only`. */
 export class TerminalOnlyLoginError extends Error {
   readonly code = TERMINAL_ONLY_CODE;
   constructor(providerId: string) {
-    super(`Cody cannot sign you in to "${providerId}": omp asks a question here that Cody cannot pass on. Open a terminal on the server, run omp, type /login and choose this provider.`);
+    // Google's terms do not allow Antigravity sign-in through omp at all, so for it the answer is not "use the terminal".
+    super(providerId === "antigravity-cli"
+      ? ANTIGRAVITY_VIA_OMP_NOTE
+      : `Cody cannot sign you in to "${providerId}": omp asks a question here that Cody cannot pass on. Open a terminal on the server, run omp, type /login and choose this provider.`);
     this.name = "TerminalOnlyLoginError";
   }
 }
@@ -220,10 +227,13 @@ export function createOmpProviderLogins(overrides: OmpProviderLoginDeps = {}): P
       // A stored credential whose provider the roster does not list at all (the Gemini CLI and
       // Antigravity sign-ins an older omp saved, absent from the roster since 19.2.1) would be invisible
       // and could never be removed. List it as what it is: a connected account with a Remove button.
+      // Cody's own Claude API credits keys (`anthropic-api`, `anthropic-api-2`, …) are never in omp's
+      // roster on purpose: they belong to the Anthropic row's "API credits (backup)" section, and a
+      // Remove here would silently break the backup chain.
       const rostered = new Set(providers.map((provider) => provider.id));
       const stored = credentials ?? [];
       const stranded = [...new Set(stored.map((row) => row.provider))]
-        .filter((providerId) => !rostered.has(providerId))
+        .filter((providerId) => !rostered.has(providerId) && claudeCreditsSlot(providerId) === null)
         .map((providerId) => {
           const accounts = buildProviderAccounts(stored, usageAccounts, providerId, providerId);
           return {

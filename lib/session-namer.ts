@@ -1,4 +1,4 @@
-import { getHarness } from "./harness";
+import { engineForSession } from "./harness/session-engine";
 import { runOneShotModel } from "./model-plan/one-shot";
 import { getOneShotAgentDir } from "./omp/isolated-agent-dir";
 import { readModelRoles } from "./omp/model-roles";
@@ -201,7 +201,7 @@ export async function generateSessionName(firstMessage: string | undefined, sess
   const message = firstMessage?.trim();
   if (!message || message === "(no messages)") return null;
 
-  const harness = getHarness();
+  const harness = engineForSession(sessionId);
   // Print mode (`-p --mode=json`) is the rpc dialect's CLI, not a universal
   // one. An ACP engine has no equivalent Cody can drive, and guessing an argv
   // for one would spawn it with flags it never declared — so those sessions

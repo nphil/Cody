@@ -1204,7 +1204,7 @@ export function AppShell() {
         onSelectSession={handleSelectSession}
         onNewSession={() => handleNewSession(`palette-${Date.now()}`, activeCwd ?? "")}
         currentModel={null}
-        onDuplicateSession={forkAvailable && selectedSession?.path ? () => { void handleDuplicateSession(selectedSession); } : undefined}
+        onDuplicateSession={forkAvailable && selectedSession?.path && !selectedSession.engine ? () => { void handleDuplicateSession(selectedSession); } : undefined}
         onOpenStatistics={() => router.push("/statistics")}
       />
       <SessionSidebar
@@ -1990,6 +1990,7 @@ export function AppShell() {
               onSessionNamed={handleSessionNamed}
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
+              onOpenNewChat={(cwd) => handleNewSession(`handoff-${Date.now()}`, cwd)}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
               onBranchDataChange={handleBranchDataChange}

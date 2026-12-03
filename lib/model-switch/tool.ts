@@ -1,4 +1,4 @@
-import { getHarness } from "../harness";
+import { engineForSession } from "../harness/session-engine";
 import { isRecognizedThinkingSuffix } from "../model-plan/derive";
 import {
   resolveSessionArgument,
@@ -187,7 +187,7 @@ async function run(args: SessionToolArgs, ctx: SessionToolContext): Promise<stri
     if (sessionArg) {
       return "scope \"everywhere\" changes the default for every new chat, so it cannot be combined with `session`. Drop `session`, or use scope \"chat\" to change one chat.";
     }
-    if (getHarness().id !== "omp") {
+    if (engineForSession(ctx.defaultSessionId ?? "").id !== "omp") {
       return "scope \"everywhere\" is not available for this engine: only omp has default-model settings to change. Use scope \"chat\".";
     }
     if (!modelQuery) {

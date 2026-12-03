@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/http";
 import { requireCapability } from "@/lib/engine-guard";
 import { getHarness } from "@/lib/harness";
+import { resolveAuthEngine } from "@/lib/harness/per-chat-auth";
 import { settleProviderChange } from "@/lib/provider-state";
 
 export const dynamic = "force-dynamic";
@@ -41,9 +42,14 @@ export async function POST(
   // administrator's act, like saving or clearing a key.
   const auth = requireAdmin(req);
   if ("response" in auth) return auth.response;
-  const gate = requireCapability("providerLogin", "Provider sign-out");
-  if ("response" in gate) return gate.response;
-  const engine = getHarness();
+  // `?engine=<id>` acts on a per-chat engine (Antigravity) instead of the active engine.
+  const choice = resolveAuthEngine(req);
+  if ("response" in choice) return choice.response;
+  if (!choice.perChat) {
+    const gate = requireCapability("providerLogin", "Provider sign-out");
+    if ("response" in gate) return gate.response;
+  }
+  const engine = choice.perChat ?? getHarness();
   const surface = engine.providerLogins;
 
   let accountId: string | undefined;
@@ -97,7 +103,9 @@ export async function POST(
   }
   try {
     const outcome = await surface.logout(provider);
-    const settled = await settleProviderChange({ engineId: engine.id, removedProviders: [provider] });
+    const settled = choice.perChat
+      ? await settleProviderChange({ engineId: engine.id, removedProviders: [provider], restart: false })
+      : await settleProviderChange({ engineId: engine.id, removedProviders: [provider] });
     return NextResponse.json({ ok: true, provider, ...(outcome ? { removed: outcome.removed, ...(outcome.count !== undefined ? { count: outcome.count } : {}) } : {}), ...settled });
   } catch (error) {
     return NextResponse.json(

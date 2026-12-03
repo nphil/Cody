@@ -13,6 +13,7 @@ import { showEngineCrashToast } from "./engine-crash-toast";
 import { toast } from "./ui/toast";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useForkAvailable } from "@/hooks/useForkChat";
+import { useListedEngineName } from "@/hooks/useSessionEngine";
 import { usePageWake } from "@/hooks/usePageWake";
 import { useStoredFlag, useStoredIdSet } from "@/hooks/useStoredPref";
 import { clearLastOpenSession, setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
@@ -2799,9 +2800,11 @@ const SessionItem = memo(function SessionItem({
   // Archive moves an omp .jsonl and its sibling artifacts with omp's own gc
   // layout; the route refuses under any other engine while Delete, one item
   // below it in the same menu, dispatches per engine and keeps working.
-  const canArchive = useContext(ActiveEngineContext)?.id === OMP_ENGINE_ID;
+  // A chat on a per-chat engine (Antigravity) is none of omp's files: no archive, no copy.
+  const listedEngineName = useListedEngineName(session.engine);
+  const canArchive = useContext(ActiveEngineContext)?.id === OMP_ENGINE_ID && listedEngineName === null;
   const duplicateSession = useContext(DuplicateSessionContext);
-  const canDuplicate = useForkAvailable(useContext(ActiveEngineContext)?.id) && duplicateSession !== null;
+  const canDuplicate = useForkAvailable(useContext(ActiveEngineContext)?.id) && listedEngineName === null && duplicateSession !== null;
   const [hovered, setHovered] = useState(false);
   const [focusWithin, setFocusWithin] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -2967,6 +2970,7 @@ const SessionItem = memo(function SessionItem({
               )}
             </span>
           </button>
+          {listedEngineName !== null && <span data-testid="session-engine-badge" style={{ flexShrink: 0, padding: "0 5px", borderRadius: 999, border: "1px solid var(--border)", color: "var(--text-dim)", fontSize: 9.5, fontWeight: 600, lineHeight: "15px" }}>{listedEngineName}</span>}
           {session.worktreeBranch && <span title={t("sessionSidebar.worktreeTitle", { path: session.cwd })} style={{ display: "flex", alignItems: "center", gap: 3, maxWidth: 56, minWidth: 0, overflow: "hidden", color: "var(--text-dim)", fontSize: 10, flexShrink: 1 }}><GitBranch size={10} strokeWidth={2.4} aria-hidden="true" /><span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{session.worktreeBranch}</span></span>}
           {isAwaitingInput && <NeedsYouSessionIndicator size={13} />}
           {!isAwaitingInput && isRunning && <RunningSessionIndicator size={12} />}

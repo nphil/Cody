@@ -8,6 +8,7 @@ import { acquireSession, isSessionUnavailableError } from "../session-acquire";
 import { getSessionEntries, resolveSessionPath } from "../session-reader";
 import { ownerTimeZone } from "../time-zone-prefs";
 import { isRecord } from "../type-guards";
+import { interactiveOnlyRefusal } from "../interactive-only";
 import { ScheduledDeliveryError } from "./errors";
 import { clientMessageIdFor, type StoredItem } from "./store";
 import type { HandedOverCheck, ScheduledDeliveryResult, ScheduledHandOver, ScheduledModelChoice } from "./types";
@@ -190,6 +191,8 @@ async function putChatOnModel(sessionId: string, model: ScheduledModelChoice, se
  */
 export async function deliverScheduledMessage(item: StoredItem): Promise<ScheduledDeliveryResult> {
   try {
+    const refused = interactiveOnlyRefusal(item.sessionId);
+    if (refused) throw new ScheduledDeliveryError(refused, false);
     if (item.attempts > 0 && await alreadyDelivered(item)) return "delivered";
     const refusal = checkDiskForNewTurn();
     if (refusal) throw new ScheduledDeliveryError(refusal.message, true);
@@ -233,6 +236,8 @@ export async function checkHandedOver(item: StoredItem): Promise<HandedOverCheck
       return { state: "done" };
     case "queued":
     case "sending":
+    // An ACP engine (Claude Code, Codex) has the message but no output yet: in flight, never re-sent or failed.
+    case "pending":
       return { state: "waiting" };
     case "withdrawn":
       return { state: "withdrawn" };

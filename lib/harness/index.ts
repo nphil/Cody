@@ -1,4 +1,5 @@
 import { readEnv } from "../env";
+import { antigravityHarness } from "./antigravity";
 import { claudeHarness } from "./claude";
 import { codexHarness } from "./codex";
 import { ompHarness } from "./omp";
@@ -35,6 +36,7 @@ const ADAPTERS: Record<string, HarnessAdapter> = {
   [piHarness.id]: piHarness,
   [claudeHarness.id]: claudeHarness,
   [codexHarness.id]: codexHarness,
+  [antigravityHarness.id]: antigravityHarness,
 };
 
 export function listHarnesses(): HarnessAdapter[] {
@@ -58,12 +60,18 @@ export function getHarness(): HarnessAdapter {
   const persisted = readEngineState().activeEngine;
   if (persisted) {
     const adapter = ADAPTERS[persisted];
-    if (adapter) return adapter;
+    // A per-chat engine (Antigravity) never becomes the app-wide engine: its
+    // guards (installed, kill switch, interactive-only) live in session-engine.
+    if (adapter && !adapter.perChat) return adapter;
   }
   const requested = (readEnv("HARNESS") ?? ompHarness.id).trim().toLowerCase();
   const adapter = ADAPTERS[requested];
   if (!adapter) {
     const known = Object.keys(ADAPTERS).join(", ");
+    throw new Error(`Unknown CODY_HARNESS "${requested}" (known harnesses: ${known})`);
+  }
+  if (adapter.perChat) {
+    const known = Object.values(ADAPTERS).filter((candidate) => !candidate.perChat).map((candidate) => candidate.id).join(", ");
     throw new Error(`Unknown CODY_HARNESS "${requested}" (known harnesses: ${known})`);
   }
   return adapter;
@@ -80,6 +88,9 @@ export function selectHarness(id: string): HarnessAdapter {
   if (!adapter) {
     const known = Object.keys(ADAPTERS).join(", ");
     throw new Error(`Unknown engine "${id}" (known engines: ${known})`);
+  }
+  if (adapter.perChat) {
+    throw new Error(`${adapter.displayName} runs per chat beside the active engine and cannot be the app-wide engine`);
   }
   writeEngineState({ activeEngine: adapter.id, onboarded: true });
   return adapter;

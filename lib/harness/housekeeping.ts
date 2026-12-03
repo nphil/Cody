@@ -2,6 +2,7 @@ import { runDiskJanitor, type JanitorReport, type JanitorTrigger } from "../disk
 import type { DiskAreaId } from "../disk/status";
 import { pruneUsageCache } from "../disk/usage";
 import { formatBytes } from "../format-bytes";
+import { pruneHandoffFiles } from "../handoff/store";
 import { checkEngineDbIfDue, watchEngineCrashesForDbCheck } from "../omp/engine-db";
 import { sweepOmpTempFiles } from "../omp/temp-files";
 import { pruneQuotaHistory } from "../usage/quota-history";
@@ -29,6 +30,8 @@ export interface HousekeepingJobs {
   ompTemp: () => Promise<{ removed: number; bytes: number }>;
   /** Health check (and safe repair) of omp's own database; does nothing until six hours have passed since the last one. */
   engineDb?: () => Promise<void>;
+  /** Removes handoff transcripts (lib/handoff) older than 14 days. */
+  handoffs?: () => Promise<{ removed: number; bytes: number }>;
 }
 
 const DEFAULT_JOBS: HousekeepingJobs = {
@@ -39,6 +42,7 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   },
   ompTemp: () => sweepOmpTempFiles(),
   engineDb: () => checkEngineDbIfDue(),
+  handoffs: () => pruneHandoffFiles(),
 };
 
 const AREA_LABELS: Record<DiskAreaId, string> = { tmp: "temp disk", data: "data disk" };
@@ -87,6 +91,14 @@ async function runOnce(trigger: JanitorTrigger, jobs: HousekeepingJobs): Promise
     }
   } catch (error) {
     console.warn(`[Cody] housekeeping failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const pruned = await jobs.handoffs?.();
+    if (pruned && pruned.removed > 0) {
+      console.log(`[Cody] housekeeping: removed ${pruned.removed} old chat handoff file(s), ${(pruned.bytes / 1_048_576).toFixed(1)} MB`);
+    }
+  } catch (error) {
+    console.warn(`[Cody] handoff cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
     await jobs.engineDb?.();

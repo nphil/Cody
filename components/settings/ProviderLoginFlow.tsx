@@ -55,7 +55,7 @@ type LoginFlowState =
   | { phase: "connecting" }
   | { phase: "auth"; url: string; instructions: string | null; token: string }
   | { phase: "device_code"; userCode: string; verificationUri: string; intervalSeconds: number | null; expiresInSeconds: number | null }
-  | { phase: "prompt"; message: string; placeholder: string | null; token: string }
+  | { phase: "prompt"; message: string; placeholder: string | null; token: string; /** The sign-in link an earlier `auth` frame carried (Antigravity sends the link, then asks for the code): kept so it stays readable. */ url: string | null; instructions: string | null }
   | { phase: "select"; message: string; options: { id: string; label: string }[]; token: string }
   | { phase: "progress"; message: string }
   | { phase: "success" }
@@ -117,7 +117,9 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
  * cutting the SSE off mid sign-in. Outside the shell (the setup wizard)
  * there is no context and nothing to register with.
  */
-export function ProviderLoginFlow({ provider, onChanged, autoStart = false, compact = false }: { provider: ProviderLoginRow; onChanged: () => void; autoStart?: boolean; compact?: boolean }) {
+export function ProviderLoginFlow({ provider, onChanged, autoStart = false, compact = false, engine }: { provider: ProviderLoginRow; onChanged: () => void; autoStart?: boolean; compact?: boolean; engine?: string }) {
+  // `?engine=<id>` signs in to a per-chat engine (Antigravity) instead of the active engine.
+  const loginUrl = `/api/auth/login/${encodeURIComponent(provider.id)}${engine ? `?engine=${encodeURIComponent(engine)}` : ""}`;
   const { t, tn } = useI18n();
   const [loginState, setLoginState] = useState<LoginFlowState>({ phase: "idle" });
   const [inputValue, setInputValue] = useState("");
@@ -157,7 +159,7 @@ export function ProviderLoginFlow({ provider, onChanged, autoStart = false, comp
     setLoginState({ phase: "connecting" });
     setInputValue("");
 
-    const es = new EventSource(`/api/auth/login/${encodeURIComponent(provider.id)}`);
+    const es = new EventSource(loginUrl);
     eventSourceRef.current = es;
 
     es.onmessage = (e) => {
@@ -186,7 +188,10 @@ export function ProviderLoginFlow({ provider, onChanged, autoStart = false, comp
         });
         if (isSafeExternalUrl(data.verificationUri)) window.open(data.verificationUri, "_blank", "noopener,noreferrer");
       } else if (data.type === "prompt_request") {
-        setLoginState({ phase: "prompt", message: data.message!, placeholder: data.placeholder ?? null, token: data.token! });
+        setLoginState((prev) => {
+          const carried = prev.phase === "auth" || prev.phase === "prompt" ? prev : null;
+          return { phase: "prompt", message: data.message!, placeholder: data.placeholder ?? null, token: data.token!, url: carried?.url ?? null, instructions: carried?.instructions ?? null };
+        });
       } else if (data.type === "select_request") {
         setLoginState({ phase: "select", message: data.message!, options: data.options ?? [], token: data.token! });
       } else if (data.type === "progress") {
@@ -208,7 +213,7 @@ export function ProviderLoginFlow({ provider, onChanged, autoStart = false, comp
       es.close();
       setLoginState((prev) => prev.phase === "success" ? prev : { phase: "error", message: t("modelsConfig.connectionLost") });
     };
-  }, [provider.id, onChanged, t]);
+  }, [loginUrl, onChanged, t, provider.name]);
 
   const handleLogout = useCallback(async () => {
     const answer = await postLogout(provider.id);
@@ -239,7 +244,7 @@ export function ProviderLoginFlow({ provider, onChanged, autoStart = false, comp
     if (!code.trim() && !allowEmpty) return;
     setLoginState({ phase: "progress", message: t("modelsConfig.verifying") });
     try {
-      const res = await fetch(`/api/auth/login/${encodeURIComponent(provider.id)}`, {
+      const res = await fetch(loginUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, code: code.trim() }),
@@ -254,12 +259,12 @@ export function ProviderLoginFlow({ provider, onChanged, autoStart = false, comp
     } catch (e) {
       setLoginState({ phase: "error", message: e instanceof Error ? e.message : t("modelsConfig.networkError") });
     }
-  }, [provider.id, t]);
+  }, [loginUrl, t]);
 
   const submitSelection = useCallback(async (token: string, value: string) => {
     setLoginState({ phase: "progress", message: t("modelsConfig.continuing") });
     try {
-      const res = await fetch(`/api/auth/login/${encodeURIComponent(provider.id)}`, {
+      const res = await fetch(loginUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, code: value }),
@@ -271,7 +276,7 @@ export function ProviderLoginFlow({ provider, onChanged, autoStart = false, comp
     } catch (e) {
       setLoginState({ phase: "error", message: e instanceof Error ? e.message : t("modelsConfig.networkError") });
     }
-  }, [provider.id, t]);
+  }, [loginUrl, t]);
 
   // `handleLogin` is re-created whenever the parent passes a new `onChanged`,
   // so the start effect reads it through a ref and depends on `autoStart`
@@ -339,10 +344,10 @@ export function ProviderLoginFlow({ provider, onChanged, autoStart = false, comp
                 ? t("modelsConfig.completeSignIn")
                 : loginState.message}
             </p>
-            {loginState.phase === "auth" && loginState.instructions && (
+            {loginState.instructions && (
               <p style={{ margin: 0, fontSize: 11, color: "var(--text-muted)", lineHeight: 1.5 }}>{loginState.instructions}</p>
             )}
-            {loginState.phase === "auth" && (
+            {loginState.url && (
               <p style={{ margin: 0, fontSize: 11, color: "var(--text-dim)", lineHeight: 1.5 }}>
                 <a href={loginState.url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", wordBreak: "break-all" }}>
                   {t("modelsConfig.browserNotOpened")}

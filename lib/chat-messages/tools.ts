@@ -1,4 +1,5 @@
 import { getEngineSession } from "../harness/engine-sessions";
+import { interactiveOnlyRefusal } from "../interactive-only";
 import { clipChars, singleLine } from "../notifications/compose";
 import { listAllSessions } from "../session-reader";
 import {
@@ -97,6 +98,8 @@ async function sendToChat(args: SessionToolArgs, ctx: SessionToolContext): Promi
     const chat = await resolveSessionArgument(query, ctx);
     if ("text" in chat) return chat.text;
     if (chat.id === sender) return "That is this chat. To message it later, use schedule_message.";
+    const interactiveOnly = interactiveOnlyRefusal(chat.id);
+    if (interactiveOnly) return interactiveOnly;
     const allowance = sendAllowance(sender);
     if (!allowance.allowed) {
       return `This chat has already sent ${CHAT_MESSAGE_LIMITS.perSender} messages in the last ${CHAT_MESSAGE_LIMITS.windowMs / 60_000} minutes, the most it may: two agents answering each other would never stop. Try again in about ${Math.ceil(allowance.retryInMs / 60_000)} min; if a person has to see this, say so in your reply to the user.`;

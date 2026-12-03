@@ -4,6 +4,7 @@ import { requireAdmin } from "@/lib/auth/http";
 import { requireCapability } from "@/lib/engine-guard";
 import { settleProviderChange } from "@/lib/provider-state";
 import { getHarness } from "@/lib/harness";
+import { resolveAuthEngine } from "@/lib/harness/per-chat-auth";
 import { createLoginValueChannel } from "@/lib/harness/login-channel";
 import type { ProviderLoginUi } from "@/lib/harness/types";
 
@@ -82,9 +83,14 @@ export async function GET(
   const { provider } = await params;
   const auth = requireAdmin(req);
   if ("response" in auth) return auth.response;
-  const gate = requireCapability("providerLogin", "Provider sign-in");
-  if ("response" in gate) return gate.response;
-  const engine = getHarness();
+  // `?engine=<id>` signs in to a per-chat engine (Antigravity) instead of the active engine.
+  const choice = resolveAuthEngine(req);
+  if ("response" in choice) return choice.response;
+  if (!choice.perChat) {
+    const gate = requireCapability("providerLogin", "Provider sign-in");
+    if ("response" in gate) return gate.response;
+  }
+  const engine = choice.perChat ?? getHarness();
   const surface = engine.providerLogins;
   if (!surface) {
     return NextResponse.json(
@@ -171,7 +177,8 @@ export async function GET(
         // restart idle chat engines. Chats that were already running read their
         // model list at start, and only the process that did the sign-in
         // refreshes its own, so without the restart they would keep the old one.
-        await settleProviderChange({ engineId: engine.id });
+        if (choice.perChat) await settleProviderChange({ engineId: engine.id, restart: false });
+        else await settleProviderChange({ engineId: engine.id });
         send({ type: "success" });
       } catch (error) {
         if (req.signal.aborted) {

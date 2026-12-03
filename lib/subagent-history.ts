@@ -8,7 +8,7 @@
 
 import { closeSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "fs";
 import type { Dirent, Stats } from "fs";
-import { basename, dirname, join } from "path";
+import { basename, dirname, join, sep } from "path";
 import { entryToUiMessage, isDeferrableToolResultImage } from "./session-reader";
 import { parseJsonlLenient, readBlobRefSync } from "./omp/session-files";
 import type { SubagentTranscriptPage } from "./subagent-types";
@@ -559,10 +559,15 @@ export interface SubagentTranscriptUsage extends UsageTotals {
 /** A child's own children land in `<parent-dir>/<child-id>/`, so the walk
  *  covers a few generations of orchestration without being unbounded. */
 const MAX_SUBAGENT_USAGE_DEPTH = 4;
-/** Transcripts tracked for incremental re-scanning (one entry per file). */
-const MAX_USAGE_SCAN_CACHE_ENTRIES = 1024;
+/** Transcripts tracked for incremental re-scanning (one entry per file). An
+ *  entry is a size, an mtime, an offset and six totals (about 200 bytes), so
+ *  this bounds the cache near 1.6 MB. It must clear the helper count of several
+ *  long chats together: a chat holds hundreds of transcripts (683 in the
+ *  longest measured), and a cap below the working set evicts the next chat's
+ *  files, so every switch between two long chats re-read hundreds of MB. */
+export const MAX_USAGE_SCAN_CACHE_ENTRIES = 8192;
 
-interface TranscriptUsageScan {
+export interface TranscriptUsageScan {
   size: number;
   mtimeMs: number;
   /** Byte offset just past the last complete line already accounted for. */
@@ -574,12 +579,43 @@ declare global {
   var __ompSubagentUsageCache: Map<string, TranscriptUsageScan> | undefined;
 }
 
+let usageCacheRevision = 0;
+
+/** Counts every change to the scan cache, so a persister can tell whether there is anything new to write. */
+export function transcriptUsageCacheRevision(): number {
+  return usageCacheRevision;
+}
+
 // Transcripts are append-only, so a re-scan reads only what was appended since
 // the last one. Without this, every roster refresh during an orchestration
 // would re-parse every child transcript from byte zero.
 function getTranscriptUsageCache(): Map<string, TranscriptUsageScan> {
   if (!globalThis.__ompSubagentUsageCache) globalThis.__ompSubagentUsageCache = new Map();
   return globalThis.__ompSubagentUsageCache;
+}
+
+/** The scan cache as `[path, scan]` pairs, oldest first (for lib/subagent-usage-store.ts). */
+export function snapshotTranscriptUsageCache(): Array<[string, TranscriptUsageScan]> {
+  return [...getTranscriptUsageCache()];
+}
+
+/** Add scans read back from disk, never overriding what this process already scanned. Newest-last order is kept, and the cap still holds. */
+export function seedTranscriptUsageCache(entries: Array<[string, TranscriptUsageScan]>): void {
+  const cache = getTranscriptUsageCache();
+  const fresh = new Map<string, TranscriptUsageScan>();
+  for (const [path, scan] of entries) if (!cache.has(path)) fresh.set(path, scan);
+  if (fresh.size === 0) return;
+  // Persisted entries are older than anything scanned in this process.
+  const live = [...cache];
+  cache.clear();
+  for (const [path, scan] of fresh) cache.set(path, scan);
+  for (const [path, scan] of live) cache.set(path, scan);
+  while (cache.size > MAX_USAGE_SCAN_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  usageCacheRevision += 1;
 }
 
 /** Bytes held in memory at once while accounting for a transcript. The dialog's
@@ -589,14 +625,20 @@ function getTranscriptUsageCache(): Map<string, TranscriptUsageScan> {
  *  the very under-count this accounting exists to remove. */
 const USAGE_SCAN_WINDOW_BYTES = 4 * 1024 * 1024;
 
+// The scans below are generators that yield between units of work (one window
+// of a transcript, one transcript). The sync entry point runs them straight
+// through; the async one (sumSubagentTranscriptUsageAsync) hands the thread
+// back between units, so a cold scan of hundreds of MB no longer freezes every
+// other request while it runs.
+
 /** Account for every COMPLETE line in `[from, to)`, one bounded window at a
  *  time. A transcript being appended to right now ends mid-line; that line is
  *  left for the next scan instead of being parsed half-written. */
-function scanTranscriptRange(
+function* scanTranscriptRange(
   filePath: string,
   from: number,
   to: number,
-): { totals: UsageTotals; consumed: number } {
+): Generator<void, { totals: UsageTotals; consumed: number }> {
   if (to <= from) return { totals: emptyUsageTotals(), consumed: 0 };
   let totals = emptyUsageTotals();
   let consumed = 0;
@@ -624,6 +666,7 @@ function scanTranscriptRange(
         .filter((message): message is AgentMessage => message !== null);
       totals = addUsageTotals(totals, aggregateMessageUsage(messages), aggregateModelUsage(entries));
       consumed += lastNewline + 1;
+      yield;
     }
   } finally {
     closeSync(fd);
@@ -631,7 +674,7 @@ function scanTranscriptRange(
   return { totals, consumed };
 }
 
-function transcriptUsage(filePath: string): UsageTotals | null {
+function* transcriptUsage(filePath: string): Generator<void, UsageTotals | null> {
   let stat: Stats;
   try {
     stat = statSync(filePath);
@@ -653,10 +696,11 @@ function transcriptUsage(filePath: string): UsageTotals | null {
   const from = resume ? resume.offset : 0;
   // No size cap here on purpose: accounting reads a sliding window, so a
   // transcript larger than the dialog can display still contributes its tokens.
-  const scan = scanTranscriptRange(filePath, from, stat.size);
+  const scan = yield* scanTranscriptRange(filePath, from, stat.size);
   const totals = resume ? addUsageTotals(resume.totals, scan.totals) : scan.totals;
   cache.delete(filePath);
   cache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, offset: from + scan.consumed, totals });
+  usageCacheRevision += 1;
   while (cache.size > MAX_USAGE_SCAN_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
@@ -665,25 +709,23 @@ function transcriptUsage(filePath: string): UsageTotals | null {
   return totals;
 }
 
-/**
- * Sum the usage every subagent transcript in a parent session's sibling
- * artifacts dir recorded — the only place those tokens exist, and the half of
- * an orchestrated session's account that the session walk skips.
- *
- * Deliberately NOT sourced from the parent's `task` toolResult rollups: those
- * are display values for these very events, so adding them double-counts.
- */
-export function sumSubagentTranscriptUsage(sessionFilePath: string): SubagentTranscriptUsage {
+function* sumTranscripts(sessionFilePath: string): Generator<void, SubagentTranscriptUsage> {
   let combined = emptyUsageTotals();
   let transcripts = 0;
-  const pending: Array<{ dir: string; depth: number }> = [{ dir: siblingDirForSession(sessionFilePath), depth: 0 }];
+  const root = siblingDirForSession(sessionFilePath);
+  const seen = new Set<string>();
+  let walkedEverything = true;
+  const pending: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
   while (pending.length > 0) {
     const next = pending.pop();
     if (!next) break;
     let dirents: Dirent[];
     try {
       dirents = readdirSync(next.dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      // A session that never ran a helper has no artifacts dir; any other
+      // failure means this walk did not see every file.
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") walkedEverything = false;
       continue;
     }
     for (const dirent of dirents) {
@@ -695,13 +737,79 @@ export function sumSubagentTranscriptUsage(sessionFilePath: string): SubagentTra
         continue;
       }
       if (!dirent.isFile() || !dirent.name.endsWith(".jsonl")) continue;
-      const totals = transcriptUsage(join(next.dir, dirent.name));
+      const file = join(next.dir, dirent.name);
+      const totals = yield* transcriptUsage(file);
       if (!totals) continue;
+      seen.add(file);
       transcripts += 1;
       combined = addUsageTotals(combined, totals);
+      yield;
     }
   }
+  if (walkedEverything) pruneUsageScansUnder(root, seen);
   return { ...combined, transcripts };
+}
+
+/** Forget scans of files under `root` that the walk no longer found (a helper
+ *  transcript that was deleted), so the cache and what is persisted from it
+ *  follow the session's real files instead of growing with every one ever seen. */
+function pruneUsageScansUnder(root: string, seen: ReadonlySet<string>): void {
+  const cache = getTranscriptUsageCache();
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  let removed = false;
+  for (const path of [...cache.keys()]) {
+    if (path.startsWith(prefix) && !seen.has(path)) {
+      cache.delete(path);
+      removed = true;
+    }
+  }
+  if (removed) usageCacheRevision += 1;
+}
+
+/**
+ * Sum the usage every subagent transcript in a parent session's sibling
+ * artifacts dir recorded — the only place those tokens exist, and the half of
+ * an orchestrated session's account that the session walk skips.
+ *
+ * Deliberately NOT sourced from the parent's `task` toolResult rollups: those
+ * are display values for these very events, so adding them double-counts.
+ *
+ * Synchronous: it holds the thread until every transcript is read. A request
+ * handler uses sumSubagentTranscriptUsageAsync instead.
+ */
+export function sumSubagentTranscriptUsage(sessionFilePath: string): SubagentTranscriptUsage {
+  const steps = sumTranscripts(sessionFilePath);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** Longest the async scan keeps the thread before handing it back. */
+const USAGE_SCAN_SLICE_MS = 8;
+
+/** Same result as sumSubagentTranscriptUsage, but hands the thread back to the
+ *  event loop every few milliseconds, so other requests are served while a big
+ *  cold scan runs (`sliceMs`: how long it may keep the thread; tests pass 0). */
+export async function sumSubagentTranscriptUsageAsync(
+  sessionFilePath: string,
+  sliceMs: number = USAGE_SCAN_SLICE_MS,
+): Promise<SubagentTranscriptUsage> {
+  const steps = sumTranscripts(sessionFilePath);
+  let sliceStart = performance.now();
+  try {
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+      if (performance.now() - sliceStart >= sliceMs) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        sliceStart = performance.now();
+      }
+    }
+  } finally {
+    // Closes the transcript being read if the loop left through an error.
+    steps.return(undefined as never);
+  }
 }
 
 /** Cap on completion bytes materialized for the dialog (final outputs are small). */

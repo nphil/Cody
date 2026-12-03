@@ -3,7 +3,7 @@ import { jsonError, requireUserOrOpenInstance } from "../auth/http";
 import { canAccessSession } from "../auth/session-owners";
 import type { UserRecord } from "../auth/users";
 import { RequestBodyTooLargeError } from "../bounded-form-data";
-import { getHarness } from "../harness";
+import { engineForSession } from "../harness/session-engine";
 import { getEngineSession } from "../harness/engine-sessions";
 import { getRpcSession } from "../rpc-manager";
 import { isSidebarSessionPath, resolveSessionPath } from "../session-reader";
@@ -28,7 +28,7 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 async function chatExists(sessionId: string): Promise<boolean> {
   if (getRpcSession(sessionId)?.isAlive()) return true;
-  const harness = getHarness();
+  const harness = engineForSession(sessionId);
   // A turn-based engine owns its transcript: the chat is known by its index row.
   if (harness.createSession) return getEngineSession(sessionId)?.engine === harness.id;
   const filePath = await resolveSessionPath(sessionId);

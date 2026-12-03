@@ -31,8 +31,9 @@
  * replaced so the change can be reverted.
  */
 
-import { getHarness } from "../harness";
+import { engineForSession, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "../harness/session-engine";
 import type { EngineEvent, EngineSession } from "../harness/types";
+import { INTERACTIVE_ONLY_CODE, interactiveOnlyRefusal } from "../interactive-only";
 import { invalidateModelsCache } from "../models-cache";
 import { readModelRoles, writeModelRoles } from "../omp/model-roles";
 import { getRpcSession, restartIdleRpcSessions } from "../rpc-manager";
@@ -248,10 +249,12 @@ async function liveOrAcquire(sessionId: string, timeZone: string | undefined): P
 
 /** Open a chat's engine and read what it can run. A failure answers as a refusal, never a throw. */
 export async function openChat(sessionId: string, opts: OpenChatOptions = {}): Promise<OpenChatResult> {
+  const interactiveOnly = interactiveOnlyRefusal(sessionId);
+  if (interactiveOnly) return { ok: false, result: refused(INTERACTIVE_ONLY_CODE, interactiveOnly, null, null) };
   try {
     const session = opts.session ?? await liveOrAcquire(sessionId, opts.timeZone);
     await session.waitUntilReady();
-    const fallbackEfforts = getHarness().id === "omp" ? undefined : RPC_DIALECT_EFFORTS;
+    const fallbackEfforts = engineForSession(sessionId).id === "omp" ? undefined : RPC_DIALECT_EFFORTS;
     return { ok: true, chat: { session, catalog: await readChatCatalog(session, fallbackEfforts) } };
   } catch (error) {
     if (isSessionUnavailableError(error)) {
@@ -294,6 +297,9 @@ function announceSwitch(plan: Plan): void {
 async function applyNow(plan: Plan, applies: SwitchApplies): Promise<SwitchResult> {
   const { session, model, level, modelChanges, previous } = plan;
   const requested = stateOf(model, level);
+  if (model.provider === OMP_ANTIGRAVITY_PROVIDER && !engineForSession(session.sessionId).perChat) {
+    return refused("provider_unavailable", OMP_ANTIGRAVITY_REFUSAL, previous, requested);
+  }
   announceSwitch(plan);
 
   if (modelChanges) {

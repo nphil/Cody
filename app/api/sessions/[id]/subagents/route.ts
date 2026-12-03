@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { resolveSessionPathOr404 } from "@/lib/api-utils";
-import { sumSubagentTranscriptUsage } from "@/lib/subagent-history";
+import { readSubagentUsage } from "@/lib/subagent-usage-service";
 import { getRpcSession } from "@/lib/rpc-manager";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +17,11 @@ export const dynamic = "force-dynamic";
  * (get_subagents), and this route never parses the parent file. It runs on
  * every session switch, and a parse of a running chat's file blocked the
  * whole server for seconds.
+ *
+ * The transcript scan itself runs in slices (lib/subagent-usage-service.ts), so
+ * it never holds the server. `stale: true` marks a total that is the chat's
+ * previous one because the rescan was still running; a client may ignore it
+ * (the next read has the new total) and an older client never looks at it.
  */
 export async function GET(
   req: Request,
@@ -35,7 +40,10 @@ export async function GET(
       }
       return resolved.response;
     }
-    return NextResponse.json({ subagentUsage: sumSubagentTranscriptUsage(resolved.filePath) });
+    // `?fresh=1`, sent by the client's one follow-up read after a stale answer, waits for the scan.
+    const fresh = new URL(req.url).searchParams.has("fresh");
+    const { usage, stale } = await readSubagentUsage(resolved.filePath, fresh ? Number.POSITIVE_INFINITY : undefined);
+    return NextResponse.json({ subagentUsage: usage, ...(stale ? { stale: true } : {}) });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : String(error) },

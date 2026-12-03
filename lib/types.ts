@@ -497,6 +497,8 @@ export interface SessionInfo {
   messageCount: number;
   firstMessage: string;
   parentSessionId?: string; // set if this session was forked from another
+  /** Per-chat engine this chat runs on (e.g. "antigravity"); absent = the active engine. */
+  engine?: string;
   /** Id of the session this one carries on from in a new file (header `continuationOf`:
    *  omp 18.13.2+ moves a chat to a sibling file when it cannot keep writing the first).
    *  The sidebar list hides the earlier copy once this one has taken over; see

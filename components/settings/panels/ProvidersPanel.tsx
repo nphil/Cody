@@ -9,6 +9,7 @@
  */
 import type { SearchEntry } from "../search-index";
 import { SaveStatusCorner } from "../SaveStatus";
+import { PerChatSignIn } from "../providers/PerChatSignIn";
 import { ProviderDirectory } from "../providers/ProviderDirectory";
 import { PROVIDERS_PANEL_ID } from "../providers/ProviderDetail";
 
@@ -40,6 +41,7 @@ export function ProvidersPanel() {
     <div style={{ padding: 20, display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
       <SaveStatusCorner panelId={PROVIDERS_PANEL_ID} />
       <ProviderDirectory />
+      <PerChatSignIn />
     </div>
   );
 }

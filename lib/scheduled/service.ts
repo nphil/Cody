@@ -1,6 +1,7 @@
 import { getSessionOwner } from "../auth/session-owners";
 import type { UserRecord } from "../auth/users";
-import { getHarness } from "../harness";
+import { engineForSession, isInteractiveOnlySession } from "../harness/session-engine";
+import { INTERACTIVE_ONLY_CODE, interactiveOnlyRefusal } from "../interactive-only";
 import { isRecord } from "../type-guards";
 import { ScheduledError } from "./errors";
 import { planQuotaForChat, readModelRef } from "./quota";
@@ -97,11 +98,13 @@ export interface ScheduleActor {
 
 export interface ServiceDeps {
   now: () => number;
-  engineId: () => string;
+  engineId: (sessionId: string) => string;
+  /** Whether the chat takes only typed messages; defaults to the session engine index. */
+  interactiveOnly?: (sessionId: string) => boolean;
   planQuota: typeof planQuotaForChat;
 }
 
-const DEFAULT_DEPS: ServiceDeps = { now: Date.now, engineId: () => getHarness().id, planQuota: planQuotaForChat };
+const DEFAULT_DEPS: ServiceDeps = { now: Date.now, engineId: (sessionId) => engineForSession(sessionId).id, planQuota: planQuotaForChat };
 
 function checkMessage(value: unknown): string {
   if (typeof value !== "string" || value.trim() === "") throw new ScheduledError("message_required", MESSAGES.message_required);
@@ -152,7 +155,7 @@ async function resolveWhen(
   if (!quota) return { mode: "at", dueAt: checkTime(when.at, reading, now) };
 
   const model = chosen ? { provider: chosen.provider, modelId: chosen.modelId } : readModelRef(when.chatModel);
-  const plan = await deps.planQuota(sessionId, deps.engineId(), model, now);
+  const plan = await deps.planQuota(sessionId, deps.engineId(sessionId), model, now);
   if (!plan.ok) throw new ScheduledError(plan.code, MESSAGES[plan.code]);
   const { target } = plan;
   if (target.resetsAt === null) {
@@ -183,6 +186,8 @@ export async function createScheduled(
   by: ScheduleActor,
   deps: ServiceDeps = DEFAULT_DEPS,
 ): Promise<ScheduledItemView> {
+  const refused = interactiveOnlyRefusal(sessionId, deps.interactiveOnly ?? isInteractiveOnlySession);
+  if (refused) throw new ScheduledError(INTERACTIVE_ONLY_CODE, refused, 409);
   const message = checkMessage(input.message);
   const chosen = readModelChoice(input.model);
   const when = await resolveWhen(sessionId, input, chosen, reading, deps);

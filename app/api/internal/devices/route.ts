@@ -6,6 +6,7 @@ import { DEVICE_OPERATION_TOOLS } from "@/lib/devices/operation-tools";
 import { DEVICE_TOOLS } from "@/lib/devices/tools";
 import { DEVICE_WIRELESS_TOOLS } from "@/lib/devices/wireless-tools";
 import { getRpcSession } from "@/lib/rpc-manager";
+import { interactiveOnlyRouteResponse } from "@/lib/interactive-only";
 import { isRecord } from "@/lib/type-guards";
 
 export const dynamic = "force-dynamic";
@@ -50,6 +51,8 @@ export async function POST(request: Request) {
   if (body.sessionId !== capability.sid) {
     return invalidResponse("Session does not match the session capability", 403);
   }
+  const interactiveOnly = interactiveOnlyRouteResponse(capability.sid);
+  if (interactiveOnly) return interactiveOnly;
   if (typeof body.tool !== "string" || !body.tool) {
     return invalidResponse("tool is required");
   }

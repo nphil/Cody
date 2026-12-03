@@ -21,14 +21,17 @@ import {
   listSupersededCopies,
   loadSessionFileCached,
   loadSessionForHistoryPage,
+  memoizeForHistoryPage,
+  HISTORY_PAGE_PARTS_BASE_BYTES,
+  HISTORY_PAGE_PARTS_MESSAGE_BYTES,
   readSessionHeader,
 } from "@/lib/session-reader";
-import { apiErrorResponse, historyCursorGone, resolveEngineSessionOr404, resolveSessionPathOr404 } from "@/lib/api-utils";
+import { apiErrorResponse, historyCursorGone, engineInfo, resolveEngineSessionOr404, resolveSessionPathOr404, type SessionEngineInfo } from "@/lib/api-utils";
 import { sessionPathKey } from "@/lib/session-path";
 import { getRpcSession, removeDeletedSessionScratch } from "@/lib/rpc-manager";
 import { forgetSession } from "@/lib/auth/session-owners";
 import { forgetWirelessSession } from "@/lib/devices/wireless-service";
-import { getHarness } from "@/lib/harness";
+import { engineForSession } from "@/lib/harness/session-engine";
 import { removeEngineSession, upsertEngineSession, type EngineSessionRow } from "@/lib/harness/engine-sessions";
 import { forgetSessionLocalRouting } from "@/lib/local-model-routing";
 import { forgetSessionPreset } from "@/lib/model-presets/overlay";
@@ -167,6 +170,7 @@ async function engineSessionResponse(
   row: EngineSessionRow,
   includeState: boolean,
   page: HistoryPageRequest | null,
+  engine: SessionEngineInfo,
 ): Promise<NextResponse> {
   const { messages, alive } = await readEngineMessages(id);
 
@@ -221,6 +225,7 @@ async function engineSessionResponse(
     context,
     ...(page ? { historyStats: computeHistoryStats(messages) } : {}),
     ...(agent ? { agent } : {}),
+    engine,
   });
 }
 
@@ -239,10 +244,11 @@ export async function GET(
     }
     const page = parsedPage.page;
 
-    if (getHarness().createSession) {
+    const sessionEngine = engineForSession(id);
+    if (sessionEngine.createSession) {
       const engine = resolveEngineSessionOr404(id, req);
       if ("response" in engine) return engine.response;
-      return await engineSessionResponse(id, engine.row, searchParams.has("includeState"), page);
+      return await engineSessionResponse(id, engine.row, searchParams.has("includeState"), page, engineInfo(sessionEngine));
     }
 
     const resolved = await resolveSessionPathOr404(id, req);
@@ -256,12 +262,13 @@ export async function GET(
     // A page the client asks for with deferMedia reads the history-page parse:
     // the same entries minus the engine-only fields no page carries, which keeps
     // a 150 MB chat inside the parse cache (lib/session-reader.ts).
-    const { header, entries, error: loadError } = page && deferToolResultImages
+    const loadedSession = page && deferToolResultImages
       ? loadSessionForHistoryPage(filePath)
       : loadSessionFileCached(filePath, {
         resolveBlobs: true,
         skipToolResultImages: deferToolResultImages,
       });
+    const { header, entries, error: loadError } = loadedSession;
     if (loadError === "too_large") {
       return NextResponse.json(
         { error: "Session file is too large to open in Cody", code: "session_file_too_large" },
@@ -271,19 +278,38 @@ export async function GET(
     if (!header) {
       return NextResponse.json({ error: "Session file is missing or malformed", code: "session_file_malformed" }, { status: 404 });
     }
-    const leafId = resolveSessionLeafId(entries);
-    const projectedTree = projectTreeForResponse(buildSessionTree(entries));
-    const tree = page ? slimTreeForPage(projectedTree, leafId) : projectedTree;
-    const context = buildSessionContext(entries, leafId, {
-      deferThinking,
-      deferToolResultImages,
-      // Only a paged response may stub oversized blocks: the page client
-      // fetches them on demand (/detail?entryId=...); a legacy
-      // consumer would render the stub as the whole text.
-      ...(page ? { deferOversizedBlocks: true } : {}),
-      toolResultImageUrl: (entryId, index) =>
-        `/api/sessions/${encodeURIComponent(id)}/media?entryId=${encodeURIComponent(entryId)}&index=${index}`,
-    });
+    // Everything below that walks the whole chat (80-180 ms on a long one, on
+    // the one thread). A paged read keeps the result with the parse it came
+    // from, so the next read of an unchanged file only slices the page; an
+    // append replaces the parse and with it this result (memoizeForHistoryPage).
+    const buildParts = () => {
+      const leafId = resolveSessionLeafId(entries);
+      const projectedTree = projectTreeForResponse(buildSessionTree(entries));
+      const tree = page ? slimTreeForPage(projectedTree, leafId) : projectedTree;
+      const context = buildSessionContext(entries, leafId, {
+        deferThinking,
+        deferToolResultImages,
+        // Only a paged response may stub oversized blocks: the page client
+        // fetches them on demand (/detail?entryId=...); a legacy
+        // consumer would render the stub as the whole text.
+        ...(page ? { deferOversizedBlocks: true } : {}),
+        toolResultImageUrl: (entryId, index) =>
+          `/api/sessions/${encodeURIComponent(id)}/media?entryId=${encodeURIComponent(entryId)}&index=${index}`,
+      });
+      // omp's billed calls that are not transcript messages (late responses,
+      // discarded turns, cache refreshes, helper calls) sit on no branch of the
+      // chat, so the client cannot sum them from `context.messages`.
+      return { leafId, tree, context, modelUsage: aggregateModelUsage(entries) };
+    };
+    const { leafId, tree, context, modelUsage } = page && deferToolResultImages
+      ? memoizeForHistoryPage(
+        filePath,
+        loadedSession,
+        `page:${id}:${deferThinking ? 1 : 0}`,
+        buildParts,
+        (parts) => HISTORY_PAGE_PARTS_BASE_BYTES + HISTORY_PAGE_PARTS_MESSAGE_BYTES * parts.context.messages.length,
+      )
+      : buildParts();
 
     let modified = header.timestamp ?? new Date().toISOString();
     try { modified = statSync(filePath).mtime.toISOString(); } catch { /* use header timestamp */ }
@@ -332,11 +358,6 @@ export async function GET(
     // engine keeps that in memory), so the keeper's own record supplies it —
     // otherwise every reload would show those tasks unfinished again.
     const planOverlay = readPlanOverlay(header.id);
-    // omp's billed calls that are not transcript messages (late responses,
-    // discarded turns, cache refreshes, helper calls) sit on no branch of the
-    // chat, so the client cannot sum them from `context.messages`. Left out
-    // when there are none, so an ordinary chat's payload does not change.
-    const modelUsage = aggregateModelUsage(entries);
     const fullContext = withCrashRows(id, { ...context, todoPhases: applyPlanOverlay(context.todoPhases, planOverlay) });
     let responseContext: typeof fullContext & Partial<HistoryPageFields> = fullContext;
     if (page) {
@@ -354,8 +375,11 @@ export async function GET(
       // The whole branch's totals, because `context.messages` is only a window.
       ...(page ? { historyStats: computeHistoryStats(fullContext.messages) } : {}),
       ...(planOverlay ? { planOverlay } : {}),
+      // Left out when there is no unattributed usage, so an ordinary chat's
+      // payload does not change.
       ...(usageTokenTotal(modelUsage) > 0 || modelUsage.cost > 0 ? { modelUsage } : {}),
       ...(agent ? { agent } : {}),
+      engine: engineInfo(sessionEngine),
     });
   } catch (error) {
     return apiErrorResponse(error);
@@ -376,7 +400,7 @@ export async function PATCH(
     // Non-omp engines own their transcript but not their label: the title lives
     // in Cody's index, so a rename is a sidecar write (set_session_name is an
     // omp-protocol command those engines answer "unsupported").
-    if (getHarness().createSession) {
+    if (engineForSession(id).createSession) {
       const engine = resolveEngineSessionOr404(id, req);
       if ("response" in engine) return engine.response;
       upsertEngineSession(id, { engine: engine.row.engine, title: name.trim() });
@@ -419,7 +443,7 @@ export async function DELETE(
     // Non-omp engine: Cody deletes its own bookkeeping (index row, ownership)
     // and stops the live session. The engine's native transcript is its own
     // format and is deliberately left untouched.
-    if (getHarness().createSession) {
+    if (engineForSession(id).createSession) {
       const engine = resolveEngineSessionOr404(id, req);
       if ("response" in engine) return engine.response;
       await getRpcSession(id)?.destroyAndWait?.("the chat was deleted");

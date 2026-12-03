@@ -2,7 +2,7 @@ import { readSessionHeader, resolveSessionPath, isSidebarSessionPath } from "@/l
 import { getRpcSession, resolveSpawnCwd, startRpcSession, unrestorableModelOf } from "@/lib/rpc-manager";
 import { getRequestUser } from "@/lib/auth/guard";
 import { canAccessSession } from "@/lib/auth/session-owners";
-import { getHarness } from "@/lib/harness";
+import { engineForSession } from "@/lib/harness/session-engine";
 import { getEngineSession } from "@/lib/harness/engine-sessions";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +29,7 @@ export async function GET(
   const alive = existing?.isAlive() ? existing : undefined;
   // A non-omp engine keeps its transcript privately: the index row is what
   // proves the session exists, and it carries the cwd to resume it in.
-  const harness = getHarness();
+  const harness = engineForSession(id);
   const engineMode = typeof harness.createSession === "function";
   let filePath = "";
   let engineCwd = "";

@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { createCheckpoint } from "@/lib/checkpoints";
 import { readSessionHeader, isSidebarSessionPath } from "@/lib/session-reader";
-import { agentCommandErrorResponse, getStateBounded, resolveEngineSessionOr404, resolveSessionPathOr404 } from "@/lib/api-utils";
-import { alignSessionTimeZone, startRpcSession, getRpcSession, resolveSpawnCwd } from "@/lib/rpc-manager";
+import { OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL, perChatEngines } from "@/lib/harness/session-engine";
+import { engineInfo, agentCommandErrorResponse, getStateBounded, resolveEngineSessionOr404, resolveSessionPathOr404 } from "@/lib/api-utils";
+import { alignSessionTimeZone, startRpcSession, getRpcSession, getSessionEngine, resolveSpawnCwd } from "@/lib/rpc-manager";
 import type { EngineSession } from "@/lib/harness/types";
 import { RpcCommandError } from "@/lib/omp/rpc-process";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
@@ -11,7 +12,7 @@ import { isMessageCommandType } from "@/lib/time-zone";
 import { zoneForMessage } from "@/lib/time-zone-prefs";
 import { checkDiskForNewTurn, commandStartsNewWork } from "@/lib/disk/gate";
 
-import { getHarness } from "@/lib/harness";
+import { engineForSession } from "@/lib/harness/session-engine";
 
 /** The browser never sends a prompt over PROMPT_FRAME_BUDGET_BYTES (900 KiB,
  * lib/image-compress.ts — images are compressed to fit it), so a legal body
@@ -98,6 +99,10 @@ export async function POST(
       return NextResponse.json({ error: "command type is required", code: "command_type_required" }, { status: 400 });
     }
 
+    if (body.type === "set_model" && body.provider === OMP_ANTIGRAVITY_PROVIDER && !engineForSession(id).perChat) {
+      return NextResponse.json({ error: OMP_ANTIGRAVITY_REFUSAL, code: "provider_unavailable" }, { status: 400 });
+    }
+
     // A message carries the zone of the browser it was typed in, read when it
     // was sent. It is resolved here against the person's own choice and their
     // last-seen device, then handed on as `timeZone`: whatever the client sent
@@ -145,7 +150,7 @@ export async function POST(
 
     // Non-omp engines own their transcripts; the session is known by its index
     // row (cwd included), never by a file Cody can resolve.
-    if (getHarness().createSession) {
+    if (engineForSession(id).createSession) {
       const engine = resolveEngineSessionOr404(id, req);
       if ("response" in engine) return engine.response;
       const engineCwd = resolveSpawnCwd(engine.row.cwd);
@@ -190,10 +195,14 @@ export async function GET(
 
     const session = getRpcSession(id);
     if (!session || !session.isAlive()) {
-      return NextResponse.json({ running: false });
+      // Nothing is resolved unless a per-chat engine is installed (a cached,
+      // free check): without one the answer is what it always was.
+      return NextResponse.json(perChatEngines().length > 0 ? { running: false, engine: engineInfo(engineForSession(id)) } : { running: false });
     }
 
-    return NextResponse.json(await getStateBounded(session));
+    // The adapter the session was started on; a session from before that was
+    // recorded resolves it the ordinary way.
+    return NextResponse.json({ ...(await getStateBounded(session)), engine: engineInfo(getSessionEngine(session) ?? engineForSession(id)) });
   } catch (error) {
     return commandErrorResponse(error);
   }

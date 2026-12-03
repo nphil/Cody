@@ -3,6 +3,7 @@ import { publishEngineCrash, type EngineCrashEvent } from "../engine-crash-event
 import { recordEngineCrash } from "../engine-crash-log";
 import { readEnv } from "../env";
 import type { EngineEvent, EngineSession } from "../harness/types";
+import { interactiveOnlyRefusal } from "../interactive-only";
 import { buildBody, buildTitle } from "../notifications/compose";
 import { sendNotification, type NotificationDraft } from "../notifications/dispatch";
 import { ownerTimeZone } from "../time-zone-prefs";
@@ -332,7 +333,7 @@ export interface BurnWatchOptions {
 
 function watchIn(state: BurnGuardState, session: EngineSession, options: BurnWatchOptions): void {
   if (options.kind === "sidebar" || typeof session.observeEvents !== "function") return;
-  if (state.watched.has(session)) return;
+  if (state.watched.has(session) || (session.sessionId && interactiveOnlyRefusal(session.sessionId))) return;
   state.watched.add(session);
   const watch = new BurnWatch(state, session);
   watch.unobserve = session.observeEvents((event) => watch.handle(event));

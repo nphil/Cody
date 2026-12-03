@@ -52,6 +52,10 @@ export interface OutboxEntry {
    *  not a failure and not a retry — it waits, untouched, for the person to pick
    *  a model (releaseBlocked), then goes out under the same id. */
   blocked?: boolean;
+  /** Sent to an interactive-only chat (Antigravity): nothing here may repost it
+   *  on its own. An attempt whose outcome is unknown stops as a failed row with a
+   *  manual Retry instead of a timer, and a reload settles it by lookup only. */
+  interactiveOnly?: boolean;
 }
 
 /** Whitespace outside a submitted message is not significant in a transcript. */
@@ -76,6 +80,7 @@ export function createOutboxEntry(input: {
   behavior: OutboxBehavior;
   id?: string;
   now?: number;
+  interactiveOnly?: boolean;
 }): OutboxEntry {
   const now = input.now ?? Date.now();
   return {
@@ -89,6 +94,7 @@ export function createOutboxEntry(input: {
     nextRetryAt: null,
     retryingSince: now,
     createdAt: now,
+    ...(input.interactiveOnly ? { interactiveOnly: true } : {}),
   };
 }
 
@@ -192,10 +198,13 @@ export function applyOutcome(
     if (entry.id !== id || entry.status === "delivered" || entry.status === "failed" || entry.status === "queued" || entry.status === "started") return entry;
     switch (outcome.kind) {
       case "pending":
+        // The server is still working on it: wait for its ledger, never resend and never call it lost.
+        if (entry.interactiveOnly) return { ...entry, nextRetryAt: null };
         return shouldGiveUpRetrying(entry, now)
           ? { ...entry, status: "failed", failureOrigin: "client", nextRetryAt: null, error: entry.error }
           : { ...entry, nextRetryAt: now + backoffDelayMs(entry.attempt) };
       case "retry":
+        if (entry.interactiveOnly) return { ...entry, status: "failed", failureOrigin: "client", nextRetryAt: null, error: outcome.detail ?? entry.error };
         return shouldGiveUpRetrying(entry, now)
           ? { ...entry, status: "failed", failureOrigin: "client", nextRetryAt: null, error: outcome.detail ?? entry.error }
           : { ...entry, nextRetryAt: now + backoffDelayMs(entry.attempt), error: outcome.detail ?? entry.error };
@@ -246,7 +255,8 @@ export function idsNeedingResumeCheck(
   return unknownIds.filter((id) => !(liveIds.has(id) && byId.get(id)?.status === "sending"));
 }
 
-export type ServerDeliveryStatus = "queued" | "started" | "delivered" | "failed" | "withdrawn";
+/** `pending`: the engine has not yet answered whether it took the message. Still in flight: wait, never offer Retry, never resend. */
+export type ServerDeliveryStatus = "queued" | "started" | "delivered" | "failed" | "withdrawn" | "pending";
 
 /** Apply a ledger transition by id. A late acknowledgement can never undo a
  *  delivery proof or move an accepted entry back to an earlier state.
@@ -260,6 +270,7 @@ export function applyServerDelivery(
   held?: boolean,
 ): OutboxEntry[] {
   if (status === "withdrawn") return entries.filter((entry) => entry.id !== id);
+  if (status === "pending") return entries as OutboxEntry[];
   const rank: Record<OutboxStatus, number> = { sending: 0, queued: 1, started: 2, delivered: 3, failed: 3 };
   return entries.map((entry): OutboxEntry => {
     if (entry.id !== id || entry.status === "delivered") return entry;
@@ -402,6 +413,8 @@ export function reconcileTranscriptDeliveries(
     for (const entry of ordered) {
       if (!canResolve(entry) || entry.createdAt > message.timestamp) continue;
       const target = normalizeOutboxText(entry.text);
+      // An interactive-only entry is proved by its own exact text alone: another message that merely contains it, or a later unrelated one, proves nothing.
+      if (entry.interactiveOnly && message.text !== target) continue;
       const occurrences = boundaryOccurrences(message.text, target);
       const used = usedOccurrences.get(target) ?? 0;
       if (occurrences > used && entry.images.length === message.imageCount) {
@@ -414,6 +427,7 @@ export function reconcileTranscriptDeliveries(
     // Slash commands can become expanded prompts in the saved transcript. The
     // first user message after the command is therefore the only safe fallback.
     const slash = !matchedText && ordered.find((entry) => canResolve(entry)
+      && !entry.interactiveOnly
       && entry.createdAt <= message.timestamp
       && entry.text.trimStart().startsWith("/")
       && entry.images.length === message.imageCount);
@@ -436,6 +450,13 @@ export function restoreForEdit(entries: readonly OutboxEntry[], id: string): { e
  * Unknown entries get a fresh give-up budget for an immediate resume attempt,
  * without trusting stale backoff clocks. Server-reported failures stay failed;
  * client-side give-ups are guesses and are re-armed. */
+/** Entries for an interactive-only chat whose delivery could not be proved: left as failed rows for the person's own Retry, never revived for an automatic resend. */
+export function holdUnproven(entries: readonly OutboxEntry[], ids: ReadonlySet<string>, detail?: string): OutboxEntry[] {
+  return entries.map((entry) => (ids.has(entry.id) && entry.status !== "delivered" && !(entry.status === "failed" && entry.failureOrigin === "server")
+    ? { ...entry, status: "failed" as const, failureOrigin: "client" as const, nextRetryAt: null, blocked: undefined, ...(detail ? { error: detail } : {}) }
+    : entry));
+}
+
 export function reviveForResume(entries: readonly OutboxEntry[], now: number = Date.now()): OutboxEntry[] {
   return entries
     .filter((entry) => entry.status !== "delivered")
@@ -479,7 +500,8 @@ function isOutboxEntry(value: unknown): value is OutboxEntry {
     && (value.error === undefined || typeof value.error === "string")
     && (value.failureOrigin === undefined || value.failureOrigin === "client" || value.failureOrigin === "server")
     && (value.held === undefined || typeof value.held === "boolean")
-    && (value.blocked === undefined || typeof value.blocked === "boolean");
+    && (value.blocked === undefined || typeof value.blocked === "boolean")
+    && (value.interactiveOnly === undefined || typeof value.interactiveOnly === "boolean");
 }
 
 export function serializeOutboxEntries(entries: readonly OutboxEntry[]): string {

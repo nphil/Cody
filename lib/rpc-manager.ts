@@ -12,6 +12,7 @@ import { isLoopbackHost } from "./display/ladder";
 import { ForgeError } from "./forge/client";
 import { FORGE_HOST_TOOL, runForgeTool } from "./forge/tool";
 import { getHarness } from "./harness";
+import { engineForSession, OMP_ANTIGRAVITY_PROVIDER } from "./harness/session-engine";
 import type { EngineSession, EngineSessionOptions, HarnessAdapter, RpcUiSpawn } from "./harness/types";
 import { validateAgentImages } from "./image-attachments";
 import { inSendOrder, matchRestoredQueue, parseQueueRestore, readRestoredImages, type QueueRestore, type QueueRow, type ReturnedMessage, type StopRestoreOutcome } from "./queue-restore";
@@ -5047,6 +5048,12 @@ async function startEngineSession(
   return { session: created, realSessionId };
 }
 
+/** The engine each live session was started on, so a request that already holds the session need not resolve it again. */
+const engineOfSession = new WeakMap<EngineSession, HarnessAdapter>();
+export function getSessionEngine(session: EngineSession): HarnessAdapter | undefined {
+  return engineOfSession.get(session);
+}
+
 /**
  * Get or create the omp RPC process for the given session.
  * For a new session (`sessionFile === ""`), omp generates its own id.
@@ -5071,7 +5078,14 @@ export async function startRpcSession(
    * which uses the session owner's. `restoreModel` is the recovery for a chat
    * whose saved model is gone (`model_unrestorable`): this one spawn resumes
    * with `--model`, and the choice is then written into the session. */
-  spawn?: { timeZone?: string; restoreModel?: { provider: string; modelId: string } },
+  spawn?: {
+    timeZone?: string;
+    restoreModel?: { provider: string; modelId: string };
+    /** The engine this chat runs on. Omitted: the engine that already owns the
+     * chat (`engineForSession`), which for every chat without a per-chat row is
+     * the active one. A NEW per-chat chat has no row yet, so it passes it. */
+    engine?: HarnessAdapter;
+  },
 ): Promise<{ session: EngineSession; realSessionId: string }> {
   const registry = getRegistry();
   const locks = getLocks();
@@ -5093,20 +5107,25 @@ export async function startRpcSession(
   const inflight = locks.get(sessionId);
   if (inflight) return inflight;
 
-  const harness = getHarness();
+  const harness = spawn?.engine ?? engineForSession(engineSessionId || sessionId);
   const launchedFor = harness.id;
+  // omp's own Antigravity provider is never launched into or written to a chat
+  // by recovery: a resume whose saved pick is it starts with no model pick.
+  const restoreModel = spawn?.restoreModel?.provider === OMP_ANTIGRAVITY_PROVIDER ? undefined : spawn?.restoreModel;
   const createEngineSession = harness.createSession?.bind(harness);
 
   const starting = (async () => {
     const timeZone = normalizeTimeZone(spawn?.timeZone) ?? ownerTimeZone(createEngineSession ? (engineSessionId || sessionId) : sessionId);
     if (createEngineSession) {
-      return startEngineSession(createEngineSession, engineSessionId ?? sessionId, cwd, timeZone, sessionId);
+      const started = await startEngineSession(createEngineSession, engineSessionId ?? sessionId, cwd, timeZone, sessionId);
+      engineOfSession.set(started.session, harness);
+      return started;
     }
     const initialResolution = profileTarget ? resolveLocalModelPromptProfile(profileTarget) : undefined;
     const initialProfile = initialResolution ? materializeLocalModelProfile(initialResolution) : undefined;
     const launchProfile = launchWithSessionOverlays(initialProfile, sessionId);
     const holder: { wrapper?: AgentSessionWrapper; renamed: boolean } = { renamed: false };
-    const launch = buildEngineRpcLaunch(harness, { cwd, sessionFile, toolNames, advisor, profile: launchProfile, kind, restoreModel: spawn?.restoreModel });
+    const launch = buildEngineRpcLaunch(harness, { cwd, sessionFile, toolNames, advisor, profile: launchProfile, kind, restoreModel });
     // Main chats only: a sidebar chat has no tools to leave files with. Made
     // once the launch is built, so an engine that is not installed leaves no
     // stray dir behind.
@@ -5154,8 +5173,8 @@ export async function startRpcSession(
       // model_change for it, so the next restart (an idle child, a settings
       // change) would hit the same missing model. set_model records it in the
       // session, after which every later spawn resumes normally.
-      if (spawn?.restoreModel && sessionFile) {
-        await created.send({ type: "set_model", provider: spawn.restoreModel.provider, modelId: spawn.restoreModel.modelId });
+      if (restoreModel && sessionFile) {
+        await created.send({ type: "set_model", provider: restoreModel.provider, modelId: restoreModel.modelId });
       }
       if (!profileTarget) await created.synchronizeLocalModelProfile();
     } catch (error) {
@@ -5238,6 +5257,7 @@ export async function startRpcSession(
       noteScratchAlias(oldId, newId);
     });
     registry.set(realSessionId, created);
+    engineOfSession.set(created, harness);
     observeSessionForNotifications(created, { kind });
     // Only omp's tool deadlines are known (lib/run-recovery/judge.ts); another engine's tools of the same name are not held to them.
     superviseRun(created, { kind, judgesTools: harness.id === "omp" });
