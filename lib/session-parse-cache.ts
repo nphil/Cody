@@ -70,6 +70,15 @@ export class WeightedLru<V> {
     return true;
   }
 
+  /** Change what the entry under `key` weighs (it grew or shrank in place), then evict others, least recently used first, until the budget holds again. */
+  reweigh(key: string, weight: number): void {
+    const slot = this.slots.get(key);
+    if (!slot) return;
+    this.total += weight - slot.weight;
+    slot.weight = weight;
+    while (this.total > this.budget && this.evictOldest(key));
+  }
+
   /** Drop the least recently used entry (of `group`, when given) other than `keep`. */
   private evictOldest(keep: string, group?: string): boolean {
     for (const [key, slot] of this.slots) {

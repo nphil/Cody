@@ -1,6 +1,7 @@
-import { getHarness } from "./harness";
 import { getEngineSession } from "./harness/engine-sessions";
+import { engineForSession } from "./harness/session-engine";
 import type { EngineSession } from "./harness/types";
+import { interactiveOnlyRefusal } from "./interactive-only";
 import { alignSessionTimeZone, getRpcSession, resolveSpawnCwd, startRpcSession } from "./rpc-manager";
 import { isSidebarSessionPath, readSessionHeader, resolveSessionPath } from "./session-reader";
 
@@ -41,10 +42,13 @@ export function isSessionUnavailableError(error: unknown): error is SessionUnava
 }
 
 export async function acquireSession(sessionId: string, timeZone: string): Promise<EngineSession> {
+  // Every caller works without a person typing (schedules, chat messages, recovery, model switches): a chat that takes only typed messages is never started or reached for them.
+  const refused = interactiveOnlyRefusal(sessionId);
+  if (refused) throw Object.assign(new Error(refused), { name: "InteractiveOnlyError", code: "interactive_only" });
   const existing = getRpcSession(sessionId);
   if (existing?.isAlive()) return alignSessionTimeZone(existing, timeZone);
 
-  const harness = getHarness();
+  const harness = engineForSession(sessionId);
   // A non-omp engine owns its transcript; the session is known by its index row.
   if (harness.createSession) {
     const row = getEngineSession(sessionId);

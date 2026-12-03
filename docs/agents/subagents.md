@@ -48,6 +48,11 @@
   `subagentUsage` (`refreshSubagentUsage`) and never parses the parent file
   (its old roster payload had no reader and cost a second full parse of a
   running chat's file on every switch: 1.4–2 s on a 185 MB session).
+  The transcript scan runs in slices (`lib/subagent-usage-service.ts`), joins a
+  scan already running for the chat, and answers a chat it served before with
+  its previous total plus `stale: true` if the rescan outlasts 250 ms; the
+  per-file scan cache (8,192 files) is persisted as `cody-subagent-usage.json`
+  in the agent dir and pruned of deleted transcripts.
 - **Running helpers are replayed on attach** (`lib/subagent-live-frames.ts`):
   the session wrapper keeps the newest `subagent_lifecycle` and
   `subagent_progress` frame of every helper it saw start and not finish, and

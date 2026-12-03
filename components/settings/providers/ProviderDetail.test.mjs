@@ -85,9 +85,10 @@ test("no accounts and signed out renders Sign in with no accounts list", () => {
   assert.doesNotMatch(html, /In use|Standby|Limited|Disabled/);
 });
 
-test("a terminal-only sign-in swaps the Sign in button for a note pointing at the omp terminal", () => {
+test("a terminal-only sign-in swaps the Sign in button for the not-available note", () => {
   const html = renderCard({ method: { state: "available", loginId: "antigravity-cli", name: "Antigravity CLI", accounts: undefined, terminalOnly: true } });
-  assert.match(html, /Sign in from the omp terminal: type \/login/);
+  assert.match(html, /Not available: Google(&#x27;|')s terms don(&#x27;|')t allow Antigravity sign-in through omp\. Use Antigravity chats instead\./);
+  assert.doesNotMatch(html, /\/login/);
   assert.doesNotMatch(html, /Sign in<\/button>|>Sign in</);
   // The flow below it carries the flag too, so no stray button or auto-start can reach the engine.
   assert.equal(loginRowOf(row(), method({ terminalOnly: true })).terminalOnly, true);

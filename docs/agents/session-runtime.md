@@ -80,13 +80,20 @@ Sections in this file:
   lines are parsed. An unterminated last line is parsed again next time.
   Legacy (pre-v3) files get no cursor and are always parsed whole.
   All parses of the three caches share ONE size budget
-  (`SESSION_PARSE_CACHE_BYTES`, 128 MiB of characters held: the lines kept plus
+  (`SESSION_PARSE_CACHE_BYTES`, 512 MiB of characters held: the lines kept plus
   the base64 that blob resolution inlined plus 256 per entry, so millions of
   short rows count for their heap; about 2-3x that in heap;
   `lib/session-parse-cache.ts`), least recently used out first, with count caps
   (32 raw / 8 resolved / 8 history) inside it. A session bigger than the whole
   budget is parsed on every read and not kept. A file that must be parsed in
   full drops its stale parse first, so the two never coexist.
+  The built page parts (tree, branch context, usage; `memoizeForHistoryPage` in
+  `lib/session-reader.ts`) are kept in the parse's own slot and charged to the
+  same 512 MiB budget (64 KiB plus 1 KiB per message), so a second switch or
+  reload of an unchanged file skips the 80-180 ms rebuild; an append drops them.
+  The page's whole-branch results (tree, branch context, model usage) are kept in
+  the history parse's own slot (`memoizeForHistoryPage`), charged to the same
+  budget and dropped with it when the file grows or is rewritten.
   **The history-page parse** (`loadSessionForHistoryPage`) is the third cache,
   read by `GET /api/sessions/[id]` and `/context` when the request has
   `page=1` and `deferMedia` (the page client always sends both), and by the

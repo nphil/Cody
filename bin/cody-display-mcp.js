@@ -162,6 +162,12 @@ async function main() {
   }
 
   const server = new McpServer({ name: "cody-display", version: "1.0.0" });
+  // CODY_DISPLAY_TOOL_ALLOWLIST (comma-separated tool names) limits what is registered; unset = every tool.
+  const allowed = process.env.CODY_DISPLAY_TOOL_ALLOWLIST ? new Set(process.env.CODY_DISPLAY_TOOL_ALLOWLIST.split(",").map((name) => name.trim()).filter(Boolean)) : null;
+  if (allowed) {
+    const register = server.registerTool.bind(server);
+    server.registerTool = (name, ...rest) => (allowed.has(name) ? register(name, ...rest) : undefined);
+  }
   server.registerTool("open_preview", {
     title: "Open Cody Preview",
     description: "Open or refresh a running local web UI in Cody's Preview panel. Call this after starting or restarting a dev server and whenever the URL changes. The URL must use localhost or 127.0.0.1.",

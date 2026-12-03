@@ -1,6 +1,7 @@
 import type { NextResponse } from "next/server";
 import { jsonError } from "./auth/http";
 import { getHarness } from "./harness";
+import { engineForSession } from "./harness/session-engine";
 import type { HarnessAdapter, HarnessCapabilities } from "./harness/types";
 
 /**
@@ -50,5 +51,36 @@ export function requireCapability(
   if (active.capabilities[flag]) return { harness: active };
   return {
     response: jsonError(`${active.displayName} does not support ${surface}.`, 400, "unsupported"),
+  };
+}
+
+/** `requireEngine` for a surface that answers about ONE chat: judged against
+ * the engine that runs that chat (per-chat engines included), not the active one. */
+export function requireEngineForSession(
+  sessionId: string,
+  id: string,
+  surface: string,
+): { harness: HarnessAdapter } | { response: NextResponse } {
+  const engine = engineForSession(sessionId);
+  if (engine.id === id) return { harness: engine };
+  return {
+    response: jsonError(
+      `${surface} belongs to the ${id} engine, and this chat runs on ${engine.displayName}. Cody will not answer it with another engine's data.`,
+      400,
+      "unsupported",
+    ),
+  };
+}
+
+/** `requireCapability` for a surface that answers about ONE chat. */
+export function requireCapabilityForSession(
+  sessionId: string,
+  flag: keyof HarnessCapabilities,
+  surface: string,
+): { harness: HarnessAdapter } | { response: NextResponse } {
+  const engine = engineForSession(sessionId);
+  if (engine.capabilities[flag]) return { harness: engine };
+  return {
+    response: jsonError(`${engine.displayName} does not support ${surface}.`, 400, "unsupported"),
   };
 }

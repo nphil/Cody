@@ -1,4 +1,4 @@
-import { getHarness } from "../harness";
+import { engineForSession } from "../harness/session-engine";
 import { runOneShotModel } from "../model-plan/one-shot";
 import { getOneShotAgentDir } from "../omp/isolated-agent-dir";
 import { readModelRoles } from "../omp/model-roles";
@@ -155,8 +155,8 @@ export type PlanKeeperEngineState =
  * no equivalent Cody could drive. Those instances hide the feature rather
  * than render it broken.
  */
-export function planKeeperEngine(): PlanKeeperEngineState {
-  const harness = getHarness();
+export function planKeeperEngine(sessionId = ""): PlanKeeperEngineState {
+  const harness = engineForSession(sessionId);
   if (!harness.rpcUi) {
     return { status: "unsupported", reason: `${harness.displayName} cannot run a one-off model call, so the plan keeper is unavailable on it.` };
   }
@@ -692,10 +692,10 @@ export class PlanKeeper {
   }
 
   private async callModel(systemPrompt: string, prompt: string): Promise<string | null> {
-    const harnessId = getHarness().id;
+    const harnessId = engineForSession(this.hooks.sessionId).id;
     let runner = this.runnerOverride;
     if (!runner) {
-      const engine = planKeeperEngine();
+      const engine = planKeeperEngine(this.hooks.sessionId);
       if (engine.status !== "ready") return null;
       runner = engineRunner(engine.bin, ownerTimeZone(this.hooks.sessionId), this.hooks.sessionId);
     }

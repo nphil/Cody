@@ -3,6 +3,8 @@ import { resolveSessionPath } from "./session-reader";
 import { getRequestUser } from "./auth/guard";
 import { canAccessSession } from "./auth/session-owners";
 import { getHarness } from "./harness";
+import { perChatEngineOf } from "./harness/session-engine";
+import type { HarnessAdapter, HarnessCapabilities } from "./harness/types";
 import { getEngineSession, type EngineSessionRow } from "./harness/engine-sessions";
 import type { EngineSession } from "./harness/types";
 import { EngineCommandError } from "./harness/errors";
@@ -48,10 +50,30 @@ export function resolveEngineSessionOr404(
   // that created a session can resume it, and letting the id through would
   // hand an old claude session to codex (or the reverse) after a switch. The
   // row survives untouched, so switching back restores the session.
-  if (!row || row.engine !== getHarness().id || !canAccessSession(id, getRequestUser(request))) {
+  // A per-chat engine's row (Antigravity) is addressable whatever engine is
+  // active; every other row only while its own engine is.
+  const addressable = row && (row.engine === getHarness().id || perChatEngineOf(id)?.id === row.engine);
+  if (!row || !addressable || !canAccessSession(id, getRequestUser(request))) {
     return { response: NextResponse.json(SESSION_NOT_FOUND, { status: 404 }) };
   }
   return { row };
+}
+
+/** The `engine` block state and detail responses carry for EVERY chat (omp too). */
+export interface SessionEngineInfo {
+  id: string;
+  name: string;
+  interactiveOnly: boolean;
+  capabilities: HarnessCapabilities;
+}
+
+export function engineInfo(adapter: HarnessAdapter): SessionEngineInfo {
+  return {
+    id: adapter.id,
+    name: adapter.displayName,
+    interactiveOnly: adapter.perChat?.interactiveOnly === true,
+    capabilities: adapter.capabilities,
+  };
 }
 
 /** Uniform JSON error body used by most API routes. */

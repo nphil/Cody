@@ -171,6 +171,8 @@ app/api/
   ../statistics/page.tsx  Statistics page
   disk/route.ts  GET disk meters; POST clean, PUT (admin)
   engine-db/route.ts  GET status / POST check|repair of omp's agent.db (admin, omp only)
+  engines/per-chat/route.ts  GET/POST per-chat engines (Antigravity): status, install, update, refresh_models (admin)
+  handoff/route.ts  GET ?from= condensed transcript seed for "continue on another model"
   claude-credits/route.ts  GET/PUT/DELETE Claude backup keys (omp, admin)
 lib/
   omp/  shared omp foundations: paths, CLI probe, RpcProcess, marketplace.ts, plugin-cli.ts, isolated-agent-dir.ts, homelabber-base.ts, cody-launch-defaults.ts (+ .yml layers), gc-strip.ts (omp gc --strip), services.ts (omp ps), foreign-config.ts (omp 19.3 dropped foreign-config import: `readsForeignConfig(version)`)
@@ -209,6 +211,9 @@ lib/
   workers/  `run_on_worker`: definition.ts (the words the agent reads), access.ts (omp agents' token), tool.ts (parser + runOnWorker), run.ts (one job), scheduler.ts (FIFO queue), placement.ts, health.ts (check + monitor), facts.ts, files.ts, tarball.ts, transfer.ts, execute.ts, remote.ts (incl. same-path `JOB_WRAPPER`), shell.ts (the ssh seam), output.ts, progress.ts, local.ts, format.ts, live.ts, types.ts; no `@/`; tests use local-shell.mjs
   live-tool-output.ts  live tail of a running tool: server slim + throttle (`ToolUpdateThrottle`, in rpc-manager) and the page store (`LiveToolOutputStore`); browser-safe, no `@/`. UI: hooks/useLiveToolOutput.ts, components/LiveToolTail.tsx, components/ElapsedClock.tsx
   engine-guard.ts  requireEngine()/requireCapability(): omp-only routes 400
+  interactive-only.ts  409 `interactive_only` refusal for server-originated prompts into Antigravity chats
+  subagent-usage-service.ts  async /subagents usage scan: slices, shared in-flight scan, stale total, persisted `cody-subagent-usage.json`
+  handoff/  index.ts `prepareHandoff`/`handoffPromptParts`; store.ts `cody-handoffs/` files, 14-day pruner
   file-access.ts  allowed file roots for /api/files and worktrees
   distill/  Distill server half
     config.ts  cody-distill.json: fallback chain
@@ -222,6 +227,9 @@ lib/
     provider-catalog.ts  provider → env-var catalogue; providersForEngine()
     provider-keys.ts  Cody provider credentials store; engineChildEnv()
     cli-login.ts  runCliLogin(): engine login in node-pty
+    session-engine.ts  `engineForSession`/`engineForNewChat`: per-chat engine beside the active one
+    per-chat.ts  per-chat adapter lookup and Settings facts; per-chat-auth.ts  `?engine=` auth-route dispatch
+    antigravity.ts  Antigravity `agy acp` adapter; antigravity-install.ts  manifest/sha512 installer; antigravity-login.ts  `agy acp --login` pty + `agy usage --json`
     claude-login.ts  `claude auth` login/status/logout
     codex-login.ts  `codex login` device auth/status/logout
     omp-credentials.ts  omp credentials via bin/cody-omp-credentials.mjs; lib/omp/provider-login.ts
@@ -374,6 +382,7 @@ components/
   SettingsTabs.tsx  shared types/constants only
   SettingsConfig.tsx  entry to settings/SettingsShell
   settings/EngineDbSection.tsx  System "Engine database" card (/api/engine-db)
+  settings/PerChatEngines.tsx  Settings > Engines per-chat rows (per-chat-engines.ts data, per-chat-changed.ts refresh); providers/PerChatSignIn.tsx  Antigravity sign-in
   settings/  Settings dialog ("Settings shell")
     registry.ts  SETTINGS_SECTIONS hub table
     shell-context.tsx  useSettingsShell/useSettingsOpener
@@ -414,6 +423,7 @@ hooks/
   useConfigWriter.ts  sole writer of omp config.yml; useNativeSettings
   useSchemaIndex.ts  indexed engine settings schema; Behavior + search
   useSettingsNewKeys.ts  "New" badge seen/changed reporters
+  useSessionEngine.ts  capabilities of a chat's own engine; useHandoff.ts  handoff seed fetch; useHelperLimitConfig.test.mjs  helper limit chip config
   useModelCatalog.ts  Settings Models row shape
   useLocalAiScan.ts  client for /api/local-ai
   useSettingsHistory.ts  phone settings stack in browser history
@@ -478,6 +488,14 @@ Details: docs/agents/accounts-auth.md
 - `verifiedVersion` (`lib/harness/omp.ts`) is the newest engine version audited end to end; npm `latest` moves first (19.0.0 did), so the roster says "Ahead of Cody" until someone runs the real binary and bumps it.
 Details: docs/agents/engines.md
 
+### Per-chat engines: Antigravity (`lib/harness/session-engine.ts`)
+- A chat's engine is `engineForSession(id)`; without a per-chat row it MUST equal `getHarness()`. Never add `getHarness()` to a per-session path.
+- Google's terms (consumer login): only a person typing in an interactive client may drive `agy acp`. argv is exactly `agy acp`, no `_meta`/system prompt, never read agy's token file, never use omp's `antigravity-cli` provider.
+- No server-originated prompt (scheduled, send_to_chat, recovery, burn guard, plan keeper, session-acquire, model-switch) into an interactive-only chat: `lib/interactive-only.ts`, 409 `interactive_only`.
+- Bridge tools for Antigravity are the allow-list in `lib/display/engine-tools.ts`; an outbox row is never auto-resent; slash text is literal.
+- Not installed or `CODY_SECONDARY_ENGINES=0` means zero per-request work. Tests use the stub (`CODY_AGY_BIN`), never the real `agy` on Nitin's login.
+- Details: docs/agents/engines.md
+
 ## Settings shell (`components/settings/`)
 - `registry.ts` `SETTINGS_SECTIONS` is the source of truth; gate visibility only in `getVisibleSections`/`getVisibleSubViews`, never in a panel.
 - Never open a second `Dialog` in a hub — use `Drawer.tsx`/`Directory.tsx`/`DangerZone.tsx` (breaks Escape/focus).
@@ -534,7 +552,7 @@ Details: docs/agents/session-runtime.md
 - omp 19.2.0 (minor), audited on the real binary (docs/agents/session-runtime.md "omp 19.2.0", settings.md "Settings in omp 19.2.0"): `ask` no longer refuses an answer that breaks `required` / `pattern` / `min` / `max` (flags it and sends on), so `askFormEnforcesRules(version)` in `lib/ask-walk.ts` (false from 19.2) gates the rule check in `lib/ask-form.ts` and the form view; fixtures `lib/fixtures/omp-19.{1,2}.0-ask-form-cases.json` are both replayed. `--no-tools` is strict and cannot sit next to `--extension` (a usage error), so `buildEngineRpcLaunch` drops Cody's extensions from a `--no-tools` launch on 19.2+. 19.2 imports in-package modules by relative path, which the schema loader stubs: when a settings row loses options or a key looks removed after an update, add the module to `SETTINGS_DATA_MODULES` in `lib/omp/package-source.ts`. `task.crossInstance` now defaults on (a prompt sentence about `agent://peers` that rpc-ui never serves), so `cody-launch-defaults-cross-instance.yml` is a fifth launch layer. Static prompt text grew about +3,060 bytes (~765 tokens) per main-chat request after that layer, with no setting for it.
 - omp 19.3.0 / 19.4.0 (two minors), audited on the real 19.4.0 binary beside 19.2.1 (docs/agents/session-runtime.md "omp 19.3.0 / 19.4.0", settings.md "Settings in omp 19.4.0"; `verifiedVersion` was 19.4.0 then, 19.4.1 now): the main chat's request grew about +853 tokens (+3,413 bytes) and a `task` helper's shrank about -279 (its `task` tool is gone: `task.maxRecursionDepth` now defaults to 1, so helpers cannot start helpers; Cody leaves the config alone and the setting has a `SETTING_NOTES` entry); no setting removes the new text and no launch layer was added. System prompts and command templates are Jinja-style, but Cody's `--system-prompt` texts go in as data under `{{customPrompt}}`: never put `{{`, `{%` or `{#` in a SYSTEM.md or command template expecting it to stay literal. 19.3 removed foreign-config import (`~/.claude`, `~/.codex`, `.github/skills`, GEMINI.md): Cody mirrors that by engine version in `lib/omp/foreign-config.ts` (`readsForeignConfig`, used by `lib/skills-service.ts`, `lib/omp/mcp-config.ts`, `lib/omp/settings-values.ts`; `installedOmpVersion()` in `package-source.ts`). Every new omp hidden `display:false` custom type needs a `HIDDEN_CUSTOM_TYPES` entry (19.4 added `mcp-instructions-notice` and `python-memory-notice`; fixture `lib/fixtures/omp-19.4.0-session-entries.json`). Settings: 485 keys (+20/-6), loader unchanged, `composer.providerIcon` is terminal-only. bash/eval `cwd` and RPC `logout.disconnect` do not touch Cody. The auth store moves to schema v9 on the first 19.4 open (a 19.2.1 binary still runs on it).
 - omp 19.4.1 (patch), audited on the real 19.4.1 binary beside 19.4.0 (docs/agents/session-runtime.md "omp 19.4.1", settings.md "Settings in omp 19.4.1"; `verifiedVersion` is now 19.4.1): +154 tokens on both the main chat and a helper (static text), loader unchanged (487 keys; `toolInterceptor.enabled` and `ssh.multiplexing` are shown). rpc sessions now join the agent mesh, and with `task.crossInstance` on, an rpc-ui child spawns the omp daemon: `lib/omp/cody-launch-defaults-cross-instance.yml` stays, and `isTerminalOnlySetting(key, engineVersion)` is false for that key from 19.4.1. A new visible (not hidden) `session-move` entry comes from `/move`; fixture `lib/fixtures/omp-19.4.1-session-entries.json`. The `task` result attributes and spawn-event fields were already in 19.4.0.
-- omp 19.4.0 providers (docs/agents/engines.md "omp 19.4.0: providers and Google models"): the sign-in roster no longer lists the Gemini CLI and Antigravity sign-ins (`antigravity-cli` replaced them and stays terminal-only; `google` is a Gemini API-key sign-in over RPC reading `GEMINI_API_KEY` only), and 19.4.0 rejects the WHOLE models.yml if any entry names `api: google-gemini-cli` (`CHAT_API_REMOVED_IN` in `lib/model-kinds.ts`, probed by `lib/model-kinds.test.mjs`, enforced by `validateModelsConfig(config, engineVersion)`). Stored credentials for providers the roster no longer lists show as removable "no longer offered by omp" rows. Moonshot reads only `MOONSHOT_API_KEY`; `KIMI_API_KEY` is Kimi Code's. Vendored `antigravity` mark; Gemma and `refuseless`/`verda` have none.
+- omp 19.4.0 providers (docs/agents/engines.md "omp 19.4.0: providers and Google models"): the sign-in roster no longer lists the Gemini CLI and Antigravity sign-ins (`antigravity-cli` replaced them; omp's route is refused for chats since 0.83.0, Antigravity is its own per-chat engine; `google` is a Gemini API-key sign-in over RPC reading `GEMINI_API_KEY` only), and 19.4.0 rejects the WHOLE models.yml if any entry names `api: google-gemini-cli` (`CHAT_API_REMOVED_IN` in `lib/model-kinds.ts`, probed by `lib/model-kinds.test.mjs`, enforced by `validateModelsConfig(config, engineVersion)`). Stored credentials for providers the roster no longer lists show as removable "no longer offered by omp" rows. Moonshot reads only `MOONSHOT_API_KEY`; `KIMI_API_KEY` is Kimi Code's. Vendored `antigravity` mark; Gemma and `refuseless`/`verda` have none.
 - Retired sign-ins stay billable as plan logins for old transcripts: `RETIRED_SUBSCRIPTION_IDS` in `lib/statistics/billing.ts` (`google` and `google-vertex` pay per use, `antigravity-cli` subscription); `antigravity-cli` turns cost $0 ("included") and read as "Price unknown" in Statistics, a known low gap.
 - A `wait` call in flight gets the six-hour silence bound in `lib/run-recovery/supervisor.ts` (`waitInFlight`): omp 19.4 stretches an idle `wait` to 30 minutes and `wait.idleTimeout` `1h`/`none` can be silent longer, with no frame in between. `lib/openrouter/key.ts` reads `agent.db` with SQL and cannot read a credential omp sealed with `auth.encrypt` (OS-vault machines only; this host has none).
 - Ask decks (omp 19.4): `parseHtmlForm(html, decks)` / `askFormHasDecks(version)` (true from 19.4.0); answers are booleans and a skipped card is omitted; fixtures `lib/fixtures/omp-19.{4.0,2.1}-ask-*.json` are recorded by `lib/omp/fixtures/ask-forms/record.mjs`, and `lib/omp/ask-forms.test.mjs` replays every case on the real `CODY_OMP_BIN`. Details: docs/agents/approvals.md.
@@ -805,7 +823,7 @@ Details: docs/agents/distill.md
 ### Subagent integration (`lib/subagent-types.ts`, `lib/subagent-history.ts`)
 - Subscribe to lifecycle+progress, NEVER "events" (`SUBAGENT_SUBSCRIPTION_LEVEL`) — 5.3 GB in 5 min froze sessions (check `/tmp/omp-rpc-output-*`).
 - Roster is run-scoped; never seed it from the parent file's task history (20+ stale chips). `GET /api/sessions/<id>/subagents` is usage-only (`subagentUsage`) and never parses the parent file; the live roster is `get_subagents`, read as soon as the event stream opens.
-- Session-file parses (`loadSessionFileCached`, `getSessionEntries`) are append-aware: a grown file parses only its new lines (`extendLoadedSession`); never add a full uncached `loadSessionFile` to a per-switch or per-image route. All three caches share one size budget (`SESSION_PARSE_CACHE_BYTES`, `lib/session-parse-cache.ts`): a new cache of parsed sessions goes through `loadThroughParseCache`, never its own `Map` capped by entry count. Page routes (`page=1`+`deferMedia`, detail, media) read `loadSessionForHistoryPage`, the pruned parse; a field the page reads from an entry must survive `pruneEntryForHistoryPage`.
+- Session-file parses (`loadSessionFileCached`, `getSessionEntries`) are append-aware: a grown file parses only its new lines (`extendLoadedSession`); never add a full uncached `loadSessionFile` to a per-switch or per-image route. All three caches share one 512 MB budget (`SESSION_PARSE_CACHE_BYTES`, `lib/session-parse-cache.ts`), and the memoized page parts (`memoizeForHistoryPage`) are charged to it too: a new cache of parsed sessions goes through `loadThroughParseCache`, never its own `Map` capped by entry count. Page routes (`page=1`+`deferMedia`, detail, media) read `loadSessionForHistoryPage`, the pruned parse; a field the page reads from an entry must survive `pruneEntryForHistoryPage`.
 - Replay frames are bounded by size (`lib/live-message-frames.ts`): a finished message the session file already holds is dropped from memory and re-read from the file on attach (`readPersistedMessage`); never keep a raw `message_end` frame per run without that budget.
 - A page attaches to a live chat from `/state?fast=1` (the wrapper's run phase, no `get_state`) in parallel with the transcript; its stream (`?replay=1`) gets the running helpers (`liveSubagentFrames`) and the run's last finished messages (`liveMessageFrames`, deduped and kept over the transcript landing by lib/attach-replay.ts). Never gate the stream or the helper panel on `get_state`/`get_subagents` again: a busy engine answers them seconds late.
 - Transcript route reads only needed bytes (`readSubagentTranscriptPage`), never the whole 14–21 MB file.

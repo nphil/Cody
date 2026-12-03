@@ -5,6 +5,7 @@ import { getRunningRpcSessionIds } from "@/lib/rpc-manager";
 import { getRequestUser } from "@/lib/auth/guard";
 import { filterSessionsForUser } from "@/lib/auth/session-owners";
 import { getHarness } from "@/lib/harness";
+import { perChatEngines } from "@/lib/harness/session-engine";
 import { listEngineSessions } from "@/lib/harness/engine-sessions";
 import type { SessionInfo } from "@/lib/types";
 
@@ -28,8 +29,9 @@ const SESSION_LIST_HEADERS = {
  * count, branch parentage, the exact first message — degrade to zero/undefined
  * rather than being guessed; the index title stands in as the label.
  */
-function listActiveEngineSessions(engineId: string): SessionInfo[] {
+function listActiveEngineSessions(engineId: string, tagEngine = false): Array<SessionInfo & { engine?: string }> {
   return listEngineSessions(engineId).map((row) => ({
+    ...(tagEngine ? { engine: engineId } : {}),
     path: "",
     id: row.sessionId,
     cwd: row.cwd,
@@ -47,10 +49,15 @@ export async function GET(req: Request) {
     // Ownership filter: each account sees its own sessions plus unowned ones
     // (pre-account history and terminal-created sessions stay visible to all).
     const harness = getHarness();
-    const sessions = filterSessionsForUser(
-      harness.createSession ? listActiveEngineSessions(harness.id) : collapseContinuedSessions(await listAllSessions()),
-      getRequestUser(req),
-    );
+    let listed: Array<SessionInfo & { engine?: string }> = harness.createSession
+      ? listActiveEngineSessions(harness.id)
+      : collapseContinuedSessions(await listAllSessions());
+    // Per-chat engines (Antigravity) run beside the active engine, whichever
+    // it is: their chats merge into the list, each row naming its engine
+    // (absent = the active one). Empty, and free, when none is installed.
+    const extra = perChatEngines().flatMap((adapter) => listActiveEngineSessions(adapter.id, true));
+    if (extra.length > 0) listed = [...listed, ...extra].sort((a, b) => b.modified.localeCompare(a.modified));
+    const sessions = filterSessionsForUser(listed, getRequestUser(req));
     const visible = new Set(sessions.map((session) => session.id));
     const runningSessionIds = getRunningRpcSessionIds().filter((id) => visible.has(id));
     const body = { sessions, runningSessionIds };

@@ -341,7 +341,7 @@ function InstallProgress({ line }: { line: string }): ReactElement {
 /** The search jump contract for a row that is not a NativeSetting card: the
  * shell sets the highlight id, the row scrolls itself into view and wears
  * the outline while it matches. */
-function useSearchAnchor(id: string): { ref: (element: HTMLElement | null) => void; highlighted: boolean } {
+export function useSearchAnchor(id: string): { ref: (element: HTMLElement | null) => void; highlighted: boolean } {
   const highlightId = useContext(SettingsHighlightContext);
   const elementRef = useRef<HTMLElement | null>(null);
   const highlighted = highlightId !== null && highlightId === id;

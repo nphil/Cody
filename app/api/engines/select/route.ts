@@ -38,6 +38,10 @@ export async function POST(request: Request) {
   const adapter = id ? getHarnessById(id) : undefined;
   if (!adapter) return jsonError(`Unknown engine "${id}"`, 400, "unknown_engine");
 
+  if (adapter.perChat) {
+    return jsonError(`${adapter.displayName} runs per chat beside your main engine and cannot be the app-wide engine.`, 400, "per_chat_engine");
+  }
+
   // Re-selecting the engine that is already active is the onboarding
   // "decide later" path: nothing changes, the choice is just persisted. It
   // must work even before the engine is installed — the image ships no

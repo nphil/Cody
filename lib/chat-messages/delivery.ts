@@ -2,6 +2,7 @@ import { createCheckpoint } from "../checkpoints";
 import { checkDiskForNewTurn, commandStartsNewWork } from "../disk/gate";
 import { EngineCommandError } from "../harness/errors";
 import type { EngineSession } from "../harness/types";
+import { interactiveOnlyRefusal } from "../interactive-only";
 import { clipChars, singleLine } from "../notifications/compose";
 import { getRpcSession, unrestorableModelOf } from "../rpc-manager";
 import { acquireSession, isSessionUnavailableError } from "../session-acquire";
@@ -46,6 +47,8 @@ export function streamingBehaviorOf(urgency: ChatMessageUrgency): "steer" | "fol
  * is refused while a disk is nearly full. Null when the send may go ahead.
  */
 export function deliveryRefusal(toSessionId: string, urgency: ChatMessageUrgency): string | null {
+  const interactiveOnly = interactiveOnlyRefusal(toSessionId);
+  if (interactiveOnly) return interactiveOnly;
   const live = getRpcSession(toSessionId);
   const running = live?.isAlive() === true && live.isRunning();
   if (!commandStartsNewWork({ type: "prompt", streamingBehavior: streamingBehaviorOf(urgency) }, running)) return null;

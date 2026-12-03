@@ -719,4 +719,35 @@ export interface HarnessAdapter {
    * sign-ins and Cody's keys alone.
    */
   providerDirectory?(): ProviderDirectoryInfo;
+  /**
+   * A SECOND engine that runs single chats beside the active one (omp stays
+   * active; only chats started on this engine use it). Never selectable as the
+   * app-wide engine. See lib/harness/session-engine.ts.
+   */
+  readonly perChat?: PerChatEngine;
+}
+
+/** What a per-chat engine adds to HarnessAdapter (lib/harness/session-engine.ts). */
+export interface PerChatEngine {
+  /**
+   * Only a person may send prompts: Cody refuses every server-originated prompt
+   * (scheduled messages, send_to_chat, run recovery, burn guard, plan keeper,
+   * session-acquire) and offers the chat no tool that would create one. Google's
+   * Antigravity terms require this for a consumer login.
+   */
+  readonly interactiveOnly: boolean;
+  /** Install/update outside npm (a verified binary download). */
+  install(onProgress?: (line: string) => void): Promise<{ version: string }>;
+  /** Sign-in state of the engine's own account, never a secret. */
+  signInStatus(): Promise<{ signedIn: boolean; account?: string | null }>;
+  /** Model rows for the new-chat picker, from the engine's last real session (cached). */
+  cachedModels(): readonly PerChatModel[];
+}
+
+export interface PerChatModel {
+  /** The engine's own model value ("gemini-4-neon"). */
+  id: string;
+  name: string;
+  /** Thinking levels the engine offers for it (empty when none). */
+  thinkingLevels: readonly string[];
 }

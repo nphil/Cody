@@ -19,7 +19,9 @@ export async function GET(request: Request) {
   const resolved = requireUser(request);
   if ("response" in resolved) return resolved.response;
 
-  const adapters = listHarnesses();
+  // Per-chat engines (Antigravity) run single chats beside the active engine;
+  // they are never an app-wide choice, so the picker never lists them.
+  const adapters = listHarnesses().filter((adapter) => !adapter.perChat);
   const toolsDir = getToolsDir();
   // Version probes shell out to each binary; run them together so the picker
   // is not serialized behind three CLI startups.

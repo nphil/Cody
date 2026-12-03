@@ -90,3 +90,12 @@ export function displayMcpAcpServer(sessionId: string, engineLabel = "Cody"): {
     ],
   };
 }
+
+/** Tools an interactive-only engine (Antigravity) may use: nothing that schedules, messages or switches chats, or drives devices. */
+export const INTERACTIVE_BRIDGE_TOOLS = ["open_preview", "shared_browser", "list_sessions", "session_status", "read_session", "run_on_worker"] as const;
+
+/** The ACP bridge descriptor limited to INTERACTIVE_BRIDGE_TOOLS via the bridge's allow-list env var. */
+export function interactiveBridgeServers(sessionId: string): readonly ReturnType<typeof displayMcpAcpServer>[] {
+  const server = displayMcpAcpServer(sessionId);
+  return [{ ...server, env: [...server.env, { name: "CODY_DISPLAY_TOOL_ALLOWLIST", value: INTERACTIVE_BRIDGE_TOOLS.join(",") }] }];
+}

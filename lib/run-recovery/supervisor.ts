@@ -4,6 +4,7 @@ import type { EngineCrashNotice, EngineCrashRecovery } from "../engine-crash";
 import { readEnv } from "../env";
 import { checkDiskForNewTurn, type DiskGateRefusal } from "../disk/gate";
 import type { EngineEvent, EngineSession } from "../harness/types";
+import { interactiveOnlyRefusal } from "../interactive-only";
 import { sendNotification, type NotificationDraft } from "../notifications/dispatch";
 import { ownerTimeZone } from "../time-zone-prefs";
 import { asString } from "../type-guards";
@@ -629,6 +630,11 @@ async function recoverRun(state: RunRecoveryState, request: RecoveryRequest): Pr
   const { deps } = state;
   const { sessionId, cause, recycle, hint } = request;
   if (!sessionId || state.recovering.has(sessionId)) return "skipped";
+  // A recovery sends a prompt nobody typed: never into a chat that takes only typed messages.
+  if (interactiveOnlyRefusal(sessionId)) {
+    safely(state, "journal", () => journal.endRun(sessionId, deps.now()));
+    return "skipped";
+  }
   // The server is going down: an engine started now would only be killed with it. The entry stays for the next boot.
   if (deps.isShuttingDown()) return "skipped";
   // Still the session Cody was looking at, and still running: anything else means the chat moved on while this waited.
@@ -826,7 +832,7 @@ async function resumeInterrupted(state: RunRecoveryState): Promise<number> {
 
 function superviseIn(state: RunRecoveryState, session: EngineSession, options: SuperviseOptions): void {
   if (options.kind === "sidebar" || typeof session.observeEvents !== "function") return;
-  if (state.supervised.has(session)) return;
+  if (state.supervised.has(session) || (session.sessionId && interactiveOnlyRefusal(session.sessionId))) return;
   state.supervised.add(session);
   const tracker = new RunTracker(state, session, options.judgesTools === true);
   state.trackers.add(tracker);

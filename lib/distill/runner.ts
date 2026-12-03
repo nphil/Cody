@@ -1,4 +1,4 @@
-import { getHarness } from "../harness";
+import { engineForSession } from "../harness/session-engine";
 import { getOneShotAgentDir } from "../omp/isolated-agent-dir";
 import { runOneShotModelStreaming } from "../model-plan/one-shot";
 import { buildDistillPrompt, looksLikeReplyNotDescription, normalizeThinkingSummary, type DistillKind, type DistillVerbosity } from "./prompts";
@@ -69,8 +69,8 @@ export type DistillEngineState =
  * CLI, and an ACP engine has no equivalent Cody could drive. Those instances
  * hide the feature rather than render it broken.
  */
-export function distillEngine(): DistillEngineState {
-  const harness = getHarness();
+export function distillEngine(sessionId = ""): DistillEngineState {
+  const harness = engineForSession(sessionId);
   if (!harness.rpcUi) {
     return {
       status: "unsupported",

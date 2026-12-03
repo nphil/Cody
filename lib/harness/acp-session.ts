@@ -4,11 +4,13 @@ import { randomUUID } from "crypto";
 import { Readable, Writable } from "stream";
 import { ClientApp, ndJsonStream, PROTOCOL_VERSION, type ClientConnection } from "@agentclientprotocol/sdk";
 import type { EngineEvent, EngineSession, EngineSessionOptions, EngineUsage } from "./types";
-import { getEngineSession, upsertEngineSession } from "./engine-sessions";
+import { engineSessionTitle, getEngineSession, upsertEngineSession } from "./engine-sessions";
 import { EngineCommandError } from "./errors";
 import { engineChildEnv } from "./provider-keys";
 import { normalizeTimeZone } from "../time-zone";
 import { validateAgentImages } from "../image-attachments";
+import type { TodoPhase } from "../pi-types";
+import packageJson from "../../package.json";
 
 /**
  * A live chat session driven over the Agent Client Protocol.
@@ -72,6 +74,32 @@ export interface AcpEngineSpec {
    * with no model or credentials yet. Engine-specific wording belongs here,
    * not in this module. */
   readonly setupHint?: string;
+  /**
+   * Opt-in extras, all OFF unless an engine sets them, so an engine that does
+   * not (Claude Code, Codex) behaves exactly as before.
+   *
+   * `clientName`: sent as `clientInfo` at initialize, so the agent is told
+   * honestly which program is driving it.
+   */
+  readonly clientName?: string;
+  /** A `thought_level` select in `configOptions` becomes the thinking selector
+   * in get_state, switched with the `set_thinking_level` command. */
+  readonly thoughtLevelOption?: boolean;
+  /** `plan` updates become the session's todo phases. */
+  readonly planUpdates?: boolean;
+  /** `usage_update` becomes the context gauge (get_state `contextUsage`). */
+  readonly usageUpdates?: boolean;
+  /** `session_info_update` titles rename the session's index row. */
+  readonly titleUpdates?: boolean;
+  /** A `session/prompt` sent while a turn runs steers that turn (the agent's
+   * documented behavior) instead of being refused as busy. */
+  readonly promptSteers?: boolean;
+  /** Plain words shown instead of the raw error when the agent answers
+   * JSON-RPC -32000 "Authentication required". */
+  readonly authRequiredMessage?: string;
+  /** Called with the model and thought-level selectors every time a session
+   * opens or republishes them, so an adapter can cache what the account offers. */
+  readonly onConfigOptions?: (surface: { models: AcpModelSurface | null; thought: AcpModelSurface | null }) => void;
 }
 
 /**
@@ -322,12 +350,31 @@ export function readModelSurface(response: unknown): AcpModelSurface | null {
   return readConfigOptionModels(body.configOptions) ?? readSessionModelState(body.models);
 }
 
+/**
+ * The thought-level (thinking effort) selector out of `configOptions`: the
+ * select whose category or id is `thought_level`. Null when the agent offers
+ * none; never confused with the model or mode selectors.
+ */
+export function readThoughtSurface(raw: unknown): AcpModelSurface | null {
+  if (!Array.isArray(raw)) return null;
+  const option = raw.find((entry): entry is Record<string, unknown> =>
+    Boolean(entry) && typeof entry === "object" && (entry as Record<string, unknown>).type === "select"
+    && ((entry as Record<string, unknown>).category === "thought_level" || (entry as Record<string, unknown>).id === "thought_level"));
+  if (!option || typeof option.id !== "string" || typeof option.currentValue !== "string") return null;
+  const options = readSelectOptions(option.options);
+  if (options.length === 0) return null;
+  return { configId: option.id, current: option.currentValue, options };
+}
+
 /** Grace period between SIGTERM and SIGKILL when tearing a session down. */
 const KILL_GRACE_MS = 3_000;
 /** How much agent stderr is kept to explain a failed start. */
 const STDERR_TAIL_LIMIT = 4_000;
 
-type AcpPromptContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+type AcpPromptContent =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string }
+  | { type: "resource"; resource: { uri: string; mimeType?: string; text: string } };
 
 interface AcpMessage {
   role: "user" | "assistant";
@@ -519,6 +566,29 @@ export function emptyTurnMessage(engineName: string, stopReason: string, setupHi
   }
 }
 
+const ACP_DELIVERY_TTL_MS = 60 * 60 * 1000;
+const ACP_DELIVERY_CAP = 500;
+/** Updates the agent sends without having started on a prompt. */
+const NON_TURN_UPDATES = new Set(["config_option_update", "current_model_update", "current_mode_update", "available_commands_update", "session_info_update"]);
+
+/** How one send learns whether the agent took it: `accept` on the first sign of the turn or the request resolving, `reject` on an explicit error. */
+interface AcpDelivery {
+  accept(): void;
+  reject(message: string): void;
+}
+const NO_DELIVERY: AcpDelivery = { accept() {}, reject() {} };
+
+interface AcpDeliveryEntry {
+  status: "pending" | "delivered" | "failed";
+  error?: string;
+  text: string;
+  imageCount: number;
+  behavior: string;
+  acceptedAt: number;
+  updatedAt: number;
+  outcome: Promise<unknown>;
+}
+
 export class AcpEngineSession implements EngineSession {
   readonly cwd: string;
   readonly timeZone?: string;
@@ -568,6 +638,18 @@ export class AcpEngineSession implements EngineSession {
   private modes: AcpModeSurface | null = null;
   /** Capabilities advertised by this particular ACP server at initialize. */
   private promptCapabilities: AcpPromptCapabilities = { image: false, steering: false };
+  /** The thought-level selector (spec.thoughtLevelOption), when the agent offers one. */
+  private thought: AcpModelSurface | null = null;
+  /** Todo phases from `plan` updates (spec.planUpdates). */
+  private plan: TodoPhase[] = [];
+  /** Context gauge from `usage_update` (spec.usageUpdates). */
+  private contextUsage: { tokens: number; contextWindow: number; percent: number } | null = null;
+  /** `session/prompt` requests not yet answered: more than one while a steering prompt is out. */
+  private promptsInFlight = 0;
+  private deliveries = new Map<string, AcpDeliveryEntry>();
+  private pendingDeliveries = new Set<AcpDelivery>();
+  /** Resolves when the last in-flight prompt of the turn has answered. */
+  private turnSettled: PromiseWithResolvers<void> | null = null;
   /** Recent agent stderr, reported only if the connection fails. */
   private stderrTail = "";
   destroyPromise: Promise<void> | null = null;
@@ -669,7 +751,7 @@ export class AcpEngineSession implements EngineSession {
   async send(command: Record<string, unknown>): Promise<unknown> {
     const type = typeof command.type === "string" ? command.type : "";
     if (!this._alive) throw new EngineCommandError(type, "Session is no longer running", "session_dead");
-    if (!SUPPORTED_COMMANDS.has(type)) {
+    if (!SUPPORTED_COMMANDS.has(type) && !(type === "set_thinking_level" && this.spec.thoughtLevelOption)) {
       throw new EngineCommandError(
         type,
         `"${type}" is not supported by the ${this.spec.name} engine`,
@@ -678,9 +760,9 @@ export class AcpEngineSession implements EngineSession {
     }
     switch (type) {
       case "prompt":
-        return this.prompt(command);
+        return this.deliverOnce(command, (delivery) => this.prompt(command, delivery));
       case "steer":
-        return this.steer(command);
+        return this.deliverOnce(command, (delivery) => this.steer(command, delivery));
       case "abort":
         return this.abort();
       case "respond_permission":
@@ -689,11 +771,95 @@ export class AcpEngineSession implements EngineSession {
         return this.setModel(command);
       case "set_mode":
         return this.setMode(command);
+      case "set_thinking_level":
+        return this.setThinkingLevel(command);
       case "get_state":
         return this.buildState();
       default:
         return { messages: this.messages.map((message) => ({ ...message })) };
     }
+  }
+
+  /**
+   * The delivery contract every Cody engine keeps: a message sent with a
+   * `clientMessageId` reaches the agent at most once. The browser outbox
+   * re-sends any message it has not seen acknowledged, so without this a
+   * resend after the turn became a second user message and a second reply.
+   * A repeat id rejoins the first attempt's outcome; an attempt that failed
+   * is forgotten, so the retry reaches the agent for real. A message is
+   * `delivered` once the agent has accepted it as a prompt or as steering.
+   */
+  private deliverOnce(command: Record<string, unknown>, run: (delivery: AcpDelivery) => Promise<unknown>): Promise<unknown> {
+    const clientMessageId = typeof command.clientMessageId === "string" && command.clientMessageId ? command.clientMessageId : undefined;
+    if (!clientMessageId) return run(NO_DELIVERY);
+    const existing = this.deliveries.get(clientMessageId);
+    if (existing) return existing.outcome;
+    const now = Date.now();
+    const entry: AcpDeliveryEntry = {
+      status: "pending",
+      text: typeof command.message === "string" ? command.message.trim() : "",
+      imageCount: Array.isArray(command.images) ? command.images.length : 0,
+      behavior: typeof command.type === "string" ? command.type : "prompt",
+      acceptedAt: now,
+      updatedAt: now,
+      outcome: Promise.resolve(null),
+    };
+    const settle = (status: "delivered" | "failed", error?: string): void => {
+      // Final once settled: an agent that streamed a reply did take the prompt,
+      // whatever its request later says.
+      if (entry.status !== "pending") return;
+      entry.status = status;
+      entry.updatedAt = Date.now();
+      if (error) entry.error = error;
+      this.pendingDeliveries.delete(delivery);
+      this.emit({ type: "cody_delivery", clientMessageId, status, ...(error ? { error } : {}) });
+    };
+    const delivery: AcpDelivery = {
+      accept: () => settle("delivered"),
+      reject: (message) => settle("failed", message),
+    };
+    entry.outcome = run(delivery).catch((error: unknown) => {
+      // Never reached the agent (not ready, bad attachment): forget it so the retry is a real send.
+      this.pendingDeliveries.delete(delivery);
+      if (this.deliveries.get(clientMessageId) === entry) this.deliveries.delete(clientMessageId);
+      throw error;
+    });
+    this.deliveries.set(clientMessageId, entry);
+    this.pruneDeliveries();
+    return entry.outcome;
+  }
+
+  private pruneDeliveries(): void {
+    const now = Date.now();
+    for (const [id, entry] of this.deliveries) {
+      if (entry.status !== "pending" && entry.updatedAt + ACP_DELIVERY_TTL_MS <= now) this.deliveries.delete(id);
+    }
+    for (const [id, entry] of this.deliveries) {
+      if (this.deliveries.size <= ACP_DELIVERY_CAP) break;
+      if (entry.status !== "pending") this.deliveries.delete(id);
+    }
+  }
+
+  /** What a resuming browser asks (GET /api/agent/<id>?clientMessageId=).
+   * `unknown`: this session never saw the id, so sending it is correct.
+   * `pending`: sent to the agent, not yet accepted or refused: wait, do not
+   * re-send (a re-send is deduped anyway). Then `delivered` or `failed`. */
+  getDeliveryLedger(clientMessageIds: string[]): Array<{ clientMessageId: string; status: string; [key: string]: unknown }> {
+    this.pruneDeliveries();
+    return clientMessageIds.map((clientMessageId) => {
+      const entry = this.deliveries.get(clientMessageId);
+      if (!entry) return { clientMessageId, status: "unknown" };
+      return {
+        clientMessageId,
+        status: entry.status,
+        text: entry.text,
+        imageCount: entry.imageCount,
+        behavior: entry.behavior,
+        acceptedAt: entry.acceptedAt,
+        updatedAt: entry.updatedAt,
+        ...(entry.error ? { error: entry.error } : {}),
+      };
+    });
   }
 
   destroy(): void {
@@ -752,6 +918,10 @@ export class AcpEngineSession implements EngineSession {
         // re-runs it, and the session reports itself dead meanwhile.
         this.readyPromise = null;
         this._alive = false;
+        // Nothing will talk to this agent again, and destroyAndWait() returns
+        // early once the session is dead, so a process left running here
+        // would outlive the chat.
+        this.child?.kill("SIGTERM");
         this.connected.reject(error instanceof Error ? error : new Error(String(error)));
         // A fresh deferred, so a retry is not answered by the failed attempt.
         this.connected = Promise.withResolvers<void>();
@@ -759,9 +929,11 @@ export class AcpEngineSession implements EngineSession {
         // The agent's own stderr is usually the only thing that says WHY —
         // e.g. an ACP extra that was never installed — so it rides along.
         const detail = this.stderrTail.trim();
-        const message = detail
-          ? `${this.spec.name} could not start its ACP server: ${String(error)}\n${detail}`
-          : `${this.spec.name} could not start its ACP server: ${String(error)}`;
+        const auth = this.authFailure(error);
+        const message = auth
+          ?? (detail
+            ? `${this.spec.name} could not start its ACP server: ${String(error)}\n${detail}`
+            : `${this.spec.name} could not start its ACP server: ${String(error)}`);
         this.emit({ type: "notice", level: "error", message });
         throw new Error(message);
       });
@@ -812,6 +984,9 @@ export class AcpEngineSession implements EngineSession {
       // tools, but this transport exists to carry engines that do not. fs and
       // terminals land here when phase 2 wires their handlers.
       clientCapabilities: {},
+      ...(this.spec.clientName
+        ? { clientInfo: { name: this.spec.clientName, title: this.spec.clientName, version: packageJson.version } }
+        : {}),
     });
     const initializedResponse = await initialized;
     this.promptCapabilities = readPromptCapabilities(initializedResponse);
@@ -838,6 +1013,7 @@ export class AcpEngineSession implements EngineSession {
         const loaded = await connection.agent.request("session/load", { sessionId: this.acpSessionId, cwd: this.cwd, mcpServers });
         this.applyModelSurface(readModelSurface(loaded), { announce: false });
         this.modes = readModeSurface(loaded);
+        this.openThoughtSurface(loaded);
         return;
       } catch {
         this.acpSessionId = null;
@@ -851,6 +1027,7 @@ export class AcpEngineSession implements EngineSession {
     // like an engine with no models.
     this.applyModelSurface(readModelSurface(created), { announce: false });
     this.modes = readModeSurface(created);
+    this.openThoughtSurface(created);
     const newId = (created as { sessionId?: unknown }).sessionId;
     if (typeof newId === "string" && newId) {
       this.acpSessionId = newId;
@@ -968,6 +1145,10 @@ export class AcpEngineSession implements EngineSession {
       // dropped one it used to offer; keeping the old list would leave a
       // picker whose entries no longer exist.
       this.applyModelSurface(readConfigOptionModels(frame.configOptions), { announce: true });
+      if (this.spec.thoughtLevelOption) {
+        this.thought = readThoughtSurface(frame.configOptions);
+        this.reportConfigOptions();
+      }
       return;
     }
     if (frame.sessionUpdate === "current_model_update" && typeof frame.modelId === "string" && this.models) {
@@ -1090,6 +1271,9 @@ export class AcpEngineSession implements EngineSession {
         value: chosen.value,
       });
       this.applyModelSurface(readConfigOptionModels((result as { configOptions?: unknown }).configOptions) ?? { ...surface, current: chosen.value }, { announce: true });
+      if (this.spec.thoughtLevelOption) {
+        this.thought = readThoughtSurface((result as { configOptions?: unknown }).configOptions) ?? this.thought;
+      }
     } else {
       // `session/set_model` answers with an empty object; the agent confirms
       // by accepting, and a `current_model_update` may follow.
@@ -1104,12 +1288,94 @@ export class AcpEngineSession implements EngineSession {
     return resolved;
   }
 
+  /** Adopt the thought-level selector of a session/new or session/load response. */
+  private openThoughtSurface(response: unknown): void {
+    if (this.spec.thoughtLevelOption) {
+      this.thought = readThoughtSurface((response as { configOptions?: unknown } | null)?.configOptions);
+    }
+    this.reportConfigOptions();
+  }
+
+  private reportConfigOptions(): void {
+    if (!this.spec.onConfigOptions) return;
+    try {
+      this.spec.onConfigOptions({ models: this.models, thought: this.thought });
+    } catch {
+      // A cache that cannot be written must not cost the session.
+    }
+  }
+
+  /** The plain setup error for an agent that is not signed in, or null for any other failure. */
+  private authFailure(error: unknown): string | null {
+    if (!this.spec.authRequiredMessage) return null;
+    const failure = error as { code?: unknown; message?: unknown } | null;
+    const text = typeof failure?.message === "string" ? failure.message : String(error);
+    return failure?.code === -32000 || /authentication required/i.test(text) ? this.spec.authRequiredMessage : null;
+  }
+
+  private async setThinkingLevel(command: Record<string, unknown>): Promise<{ level: string }> {
+    await this.ensureReady();
+    const surface = this.thought;
+    if (!surface) {
+      throw new EngineCommandError("set_thinking_level", `${this.spec.name} did not offer thinking levels for this session`, "unsupported");
+    }
+    const requested = typeof command.level === "string" ? command.level : "";
+    const chosen = surface.options.find((option) => option.value === requested);
+    if (!chosen) {
+      throw new EngineCommandError("set_thinking_level", `${this.spec.name} does not offer the thinking level "${requested}" for this model`, "invalid_level");
+    }
+    const connection = this.connection;
+    if (!connection || !this.acpSessionId) {
+      throw new EngineCommandError("set_thinking_level", `${this.spec.name} session is not ready`, "session_dead");
+    }
+    const result = await connection.agent.request("session/set_config_option", {
+      sessionId: this.acpSessionId,
+      configId: surface.configId,
+      value: chosen.value,
+    });
+    const republished = (result as { configOptions?: unknown } | null)?.configOptions;
+    this.thought = readThoughtSurface(republished) ?? { ...surface, current: chosen.value };
+    if (republished) this.applyModelSurface(readConfigOptionModels(republished) ?? this.models, { announce: true });
+    this.reportConfigOptions();
+    return { level: this.thought.current };
+  }
+
+  /** `plan`, `usage_update` and `session_info_update`, each behind its spec flag. */
+  private handleExtendedUpdate(update: unknown): void {
+    if (!update || typeof update !== "object") return;
+    const frame = update as Record<string, unknown>;
+    if (frame.sessionUpdate === "plan" && this.spec.planUpdates && Array.isArray(frame.entries)) {
+      const tasks = frame.entries.flatMap((entry): TodoPhase["tasks"] => {
+        const item = entry as { content?: unknown; status?: unknown } | null;
+        if (!item || typeof item.content !== "string" || !item.content) return [];
+        const status = item.status === "completed" || item.status === "in_progress" ? item.status : "pending";
+        return [{ content: item.content, status }];
+      });
+      this.plan = tasks.length > 0 ? [{ name: "Plan", tasks }] : [];
+      this.emit({ type: "todo_auto_update" });
+    } else if (frame.sessionUpdate === "usage_update" && this.spec.usageUpdates) {
+      const used = frame.used;
+      const size = frame.size;
+      if (typeof used === "number" && typeof size === "number" && Number.isFinite(used) && Number.isFinite(size) && size > 0 && used >= 0) {
+        this.contextUsage = { tokens: used, contextWindow: size, percent: (used / size) * 100 };
+      }
+    } else if (frame.sessionUpdate === "session_info_update" && this.spec.titleUpdates) {
+      const title = typeof frame.title === "string" ? engineSessionTitle(frame.title) : "";
+      if (title && getEngineSession(this._sessionId)) upsertEngineSession(this._sessionId, { engine: this.spec.id, title });
+    }
+  }
+
   private handleUpdate(payload: unknown): void {
     if (!payload || typeof payload !== "object") return;
     const direct = payload as { update?: unknown; params?: { update?: unknown } };
     const update = direct.update ?? direct.params?.update;
     if (update === undefined) return;
+    // Turn activity is the agent's first visible sign it took the prompt.
+    if (this.pendingDeliveries.size > 0 && !NON_TURN_UPDATES.has(String((update as { sessionUpdate?: unknown }).sessionUpdate))) {
+      for (const delivery of [...this.pendingDeliveries]) delivery.accept();
+    }
     this.handleModelUpdate(update);
+    this.handleExtendedUpdate(update);
     for (const event of translateSessionUpdate(update, this.stream, { toolNameMetaPath: this.spec.toolNameMetaPath })) {
       this.emit(event);
     }
@@ -1131,13 +1397,14 @@ export class AcpEngineSession implements EngineSession {
 
    * engines return as soon as the turn is launched; this now matches them.
    */
-  private async prompt(command: Record<string, unknown>): Promise<null> {
+  private async prompt(command: Record<string, unknown>, delivery: AcpDelivery): Promise<null | { outcome: string }> {
     await this.ensureReady();
     const connection = this.connection;
     if (!connection || !this.acpSessionId) {
       throw new EngineCommandError("prompt", `${this.spec.name} session is not ready`, "session_dead");
     }
     if (this.turn) {
+      if (this.spec.promptSteers) return this.steerByPrompt(command, "prompt", delivery);
       throw new EngineCommandError(
         "prompt",
         `The ${this.spec.name} engine runs one turn at a time. Wait for the current turn to finish`,
@@ -1146,12 +1413,35 @@ export class AcpEngineSession implements EngineSession {
     }
     const prompt = this.promptContent(command, "prompt");
     this.messages.push({ role: "user", content: prompt });
+    // Only the prompt that opens the turn is accepted by the turn's activity.
+    // A steer is accepted by its own answer: activity from the original
+    // prompt says nothing about whether the agent took the steer.
+    this.pendingDeliveries.add(delivery);
     this.emit({ type: "agent_start" });
     this.emit({ type: "turn_start" });
-    this.turn = this.runTurn(connection, prompt).finally(() => {
+    this.promptsInFlight = 1;
+    this.turnSettled = Promise.withResolvers<void>();
+    this.turn = this.runTurn(connection, prompt, delivery).finally(() => {
       this.turn = null;
     });
     return null;
+  }
+
+  /** The agent steers a turn when it receives another `session/prompt` during it.
+   * The extra request answers like any prompt; the turn ends when all have. */
+  private async steerByPrompt(command: Record<string, unknown>, commandType: "prompt" | "steer", delivery: AcpDelivery): Promise<{ outcome: string }> {
+    const connection = this.connection;
+    if (!connection || !this.acpSessionId) {
+      throw new EngineCommandError(commandType, `${this.spec.name} session is not ready`, "session_dead");
+    }
+    if (!this.turn) {
+      throw new EngineCommandError(commandType, `${this.spec.name} has no active turn to steer`, "session_idle");
+    }
+    const prompt = this.promptContent(command, commandType);
+    this.messages.push({ role: "user", content: prompt });
+    this.promptsInFlight += 1;
+    void this.runTurn(connection, prompt, delivery);
+    return { outcome: "injected" };
   }
   /** Build the exact ACP content array sent on a prompt or steering request.
    * Image bytes are never converted to text or dropped: an agent that did not
@@ -1166,14 +1456,26 @@ export class AcpEngineSession implements EngineSession {
       throw new EngineCommandError(commandType, this.spec.name + " did not advertise image prompt support", "unsupported");
     }
     const text = typeof command.message === "string" ? command.message : "";
-    return [{ type: "text", text }, ...images.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType }))];
+    // Attached files (a handoff's transcript) travel as embedded resources.
+    const resources = Array.isArray(command.resources)
+      ? command.resources.flatMap((entry): AcpPromptContent[] => {
+        const item = entry as { uri?: unknown; mimeType?: unknown; text?: unknown } | null;
+        if (!item || typeof item.uri !== "string" || !item.uri || typeof item.text !== "string") return [];
+        return [{
+          type: "resource",
+          resource: { uri: item.uri, ...(typeof item.mimeType === "string" && item.mimeType ? { mimeType: item.mimeType } : {}), text: item.text },
+        }];
+      })
+      : [];
+    return [{ type: "text", text }, ...images.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType })), ...resources];
   }
 
   /** Inject content into the active ACP turn. This intentionally neither
    * replaces nor settles this.turn: the original session/prompt owns its
    * terminal events, including a pre-empted agent cycle. */
-  private async steer(command: Record<string, unknown>): Promise<unknown> {
+  private async steer(command: Record<string, unknown>, delivery: AcpDelivery): Promise<unknown> {
     await this.ensureReady();
+    if (this.spec.promptSteers) return this.steerByPrompt(command, "steer", delivery);
     if (!this.promptCapabilities.steering) {
       throw new EngineCommandError("steer", this.spec.name + " did not advertise steering support", "unsupported");
     }
@@ -1192,7 +1494,10 @@ export class AcpEngineSession implements EngineSession {
       _meta: { steering: { idleBehavior: "promptRequired" } },
     });
     const outcome = readSteeringOutcome(result);
-    if (outcome === "injected") return result;
+    if (outcome === "injected") {
+      delivery.accept();
+      return result;
+    }
     if (outcome === "startedNewTurn") {
       // A server ignored the idle opt-in and raced the original prompt's
       // completion. It has begun a turn Cody cannot own a prompt response
@@ -1209,15 +1514,30 @@ export class AcpEngineSession implements EngineSession {
 
   /** The detached body of one turn. Never rejects: a failure is reported to
    * the session as events, because by now nobody is awaiting a promise. */
-  private async runTurn(connection: ClientConnection, prompt: AcpPromptContent[]): Promise<void> {
+  private async runTurn(connection: ClientConnection, prompt: AcpPromptContent[], delivery: AcpDelivery): Promise<void> {
+    let counted = false;
+    /** True when this answer is the last one outstanding (always, without steering). */
+    const settle = (): boolean => {
+      if (!counted) {
+        counted = true;
+        this.promptsInFlight -= 1;
+      }
+      return this.promptsInFlight <= 0;
+    };
     try {
       const result = await connection.agent.request("session/prompt", {
         sessionId: this.acpSessionId,
         prompt,
       });
+      delivery.accept();
+      const usage = readPromptUsage((result as { usage?: unknown }).usage);
+      if (!settle()) {
+        if (usage) this.emit({ type: "usage_event", usage });
+        await this.turnSettled?.promise;
+        return;
+      }
       const answered = this.stream.open;
       this.finishTurn();
-      const usage = readPromptUsage((result as { usage?: unknown }).usage);
       if (usage) this.emit({ type: "usage_event", usage });
       const stopReason = (result as { stopReason?: unknown }).stopReason;
       const reason = typeof stopReason === "string" ? stopReason : "end_turn";
@@ -1229,11 +1549,23 @@ export class AcpEngineSession implements EngineSession {
       if (!answered) this.emit({ type: "notice", level: "warning", message: emptyTurnMessage(this.spec.name, reason, this.spec.setupHint) });
       this.emit({ type: "turn_end" });
       this.emit({ type: "agent_end", stopReason: reason });
+      this.turnSettled?.resolve();
     } catch (error) {
+      const last = settle();
+      const auth = this.authFailure(error);
+      const message = auth ?? `${this.spec.name}: ${String(error)}`;
+      // An explicit refusal: the message never ran, so the client may retry it.
+      delivery.reject(message);
+      this.emit({ type: "notice", level: "error", message });
+      if (!last) {
+        // Only the last outstanding request releases the turn.
+        await this.turnSettled?.promise;
+        return;
+      }
       this.finishTurn();
-      this.emit({ type: "notice", level: "error", message: `${this.spec.name}: ${String(error)}` });
       this.emit({ type: "turn_end" });
       this.emit({ type: "agent_end", stopReason: "error" });
+      this.turnSettled?.resolve();
     }
   }
 
@@ -1301,10 +1633,17 @@ export class AcpEngineSession implements EngineSession {
         }))
         : [],
       modelSelectable: this.models !== null,
-      // Input and steering are negotiated with THIS live ACP server at
-      // initialize. Absent capability advertisements are false, never guesses.
       imageSupported: this.promptCapabilities.image,
-      steeringSupported: this.promptCapabilities.steering,
+      steeringSupported: this.promptCapabilities.steering || this.spec.promptSteers === true,
+      ...(this.spec.thoughtLevelOption && this.thought
+        ? {
+          thinkingLevel: this.thought.current,
+          configuredThinkingLevel: this.thought.current,
+          thinkingLevels: this.thought.options.map((option) => option.value),
+        }
+        : {}),
+      ...(this.spec.planUpdates ? { todoPhases: this.plan } : {}),
+      ...(this.spec.usageUpdates ? { contextUsage: this.contextUsage } : {}),
       // The agent's own permission postures, for a composer control that
       // exists only when the agent offers one — nothing here is invented.
       availableModes: this.modes ? this.modes.options.map((option) => ({ ...option })) : [],

@@ -193,7 +193,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false }
   const [collapsed, setCollapsed] = useState(!defaultExpanded);
   const [showAll, setShowAll] = useState(false);
   const runningCount = subagents.filter((subagent) => subagent.source !== "history" && subagent.status === "started").length;
-  const helperConfig = useHelperLimitConfig(subagents.length > 0);
+  const helperConfig = useHelperLimitConfig(subagents.length > 0, runningCount > 0);
 
   // An emptied roster means a new run: the next roster starts truncated again.
   const emptied = subagents.length === 0;

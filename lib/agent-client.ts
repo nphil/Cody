@@ -149,7 +149,7 @@ export async function recoverSessionModel(sessionId: string, provider: string, m
   }
 }
 
-export type PromptDeliveryLedgerStatus = "queued" | "started" | "delivered" | "failed" | "withdrawn" | "unknown";
+export type PromptDeliveryLedgerStatus = "queued" | "started" | "delivered" | "failed" | "withdrawn" | "pending" | "unknown";
 
 export interface PromptDeliveryLedgerItem {
   clientMessageId: string;
@@ -187,7 +187,7 @@ export async function getPromptDeliveryLedger(
       body.code,
     );
   }
-  const validStatuses = new Set<PromptDeliveryLedgerStatus>(["queued", "started", "delivered", "failed", "withdrawn", "unknown"]);
+  const validStatuses = new Set<PromptDeliveryLedgerStatus>(["queued", "started", "delivered", "failed", "withdrawn", "pending", "unknown"]);
   return body.deliveries.map((item) => {
     if (typeof item !== "object" || item === null || typeof (item as { clientMessageId?: unknown }).clientMessageId !== "string"
       || !validStatuses.has((item as { status?: PromptDeliveryLedgerStatus }).status as PromptDeliveryLedgerStatus)) {

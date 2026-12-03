@@ -6,10 +6,10 @@ import type { ScheduledErrorCode } from "./types";
  * a plain English sentence for an agent's tool result.
  */
 export class ScheduledError extends Error {
-  readonly code: ScheduledErrorCode;
+  readonly code: ScheduledErrorCode | "interactive_only";
   readonly status: number;
 
-  constructor(code: ScheduledErrorCode, message: string, status = 400) {
+  constructor(code: ScheduledErrorCode | "interactive_only", message: string, status = 400) {
     super(message);
     this.name = "ScheduledError";
     this.code = code;

@@ -206,7 +206,7 @@ test("the rpc-dialect slash builtins are offered only where the engine answers t
   // compact / reload / name / session / copy are rpc-dialect commands wearing
   // a slash; an ACP engine answers all five "unsupported". The web-native
   // prompt-composing commands need nothing from the engine and stay.
-  assert.match(composerSource, /\[\.\.\.WEB_SLASH_COMMAND_DEFS, \.\.\.\(chatExtras \? RPC_SLASH_COMMAND_DEFS : \[\]\)\]/);
+  assert.match(composerSource, /\[\.\.\.\(literalSlash \? \[\] : WEB_SLASH_COMMAND_DEFS\), \.\.\.\(chatExtras \? RPC_SLASH_COMMAND_DEFS : \[\]\)\]/);
   // The interception set stays complete whatever the engine: a hand-typed
   // /compact must still reach the dispatcher, which answers with the engine's
   // own honest "unsupported" rather than sending prose to the model.
@@ -216,7 +216,7 @@ test("the rpc-dialect slash builtins are offered only where the engine answers t
   );
   // Smart resolves omp's model ROLES; the row follows the models capability,
   // not chatExtras, which pi has and roles it does not.
-  assert.match(composerSource, /\{capabilities\.models && \(\s*<button/);
+  assert.match(composerSource, /\{capabilities\.models && !chatOnSecondary && \(\s*<button/);
 });
 
 test("renders distinct Fast status semantics without conflating metadata and engine state", async () => {

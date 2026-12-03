@@ -26,12 +26,15 @@ import { CHAT_COLUMN_MAX_WIDTH } from "@/lib/chat-layout";
 import { useAgentSession, type AgentPhase, type HistoryLoadStatus, type NoticeItem, type RunningToolInfo, type StreamAlert, type SubagentInfo } from "@/hooks/useAgentSession";
 import { LiveToolOutputContext } from "@/hooks/useLiveToolOutput";
 import { formatToolElapsed } from "@/lib/live-tool-output";
-import { ALL_CAPABILITIES, OMP_ENGINE_ID, type ActiveEngineInfo, type EngineCapabilities } from "./SettingsTabs";
+import { ALL_CAPABILITIES, OMP_ENGINE_ID, normalizeCapabilities, type ActiveEngineInfo, type EngineCapabilities } from "./SettingsTabs";
 import { loadEngineInfo } from "@/lib/engine-capabilities";
 import { useAudio } from "@/hooks/useAudio";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useForkAvailable } from "@/hooks/useForkChat";
+import { useSessionEngine } from "@/hooks/useSessionEngine";
+import { markHandoffPickApplied, useContinuedFrom, useHandoffDraft } from "@/hooks/useHandoff";
+import { engineIdOfProvider } from "@/lib/engine-capabilities";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { hasUnverifiedLadder, resolveAvailableThinkingLevels } from "@/lib/thinking-levels";
@@ -65,6 +68,8 @@ interface Props {
   onSessionNamed?: () => void;
   onSessionCreated?: (session: SessionInfo) => void;
   onSessionForked?: (newSessionId: string) => void;
+  /** Open a new chat in this folder ("Continue in a new chat" in the model picker). */
+  onOpenNewChat?: (cwd: string) => void;
   modelsRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
@@ -824,7 +829,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
     </>
   );
 });
-export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
+export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, onOpenNewChat, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
 /** Memoized: AppShell holds ~60 state values (git badge polls, update checks,
  *  the context-usage tick ChatWindow itself pushes up), and each of those
  *  re-renders would otherwise rebuild this whole tree. */
@@ -833,13 +838,16 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
   // derived from the prop rather than passed as separate props so that every
   // OTHER flag (models, skills, …) is available here too, instead of having
   // to be plumbed one at a time the next time a control needs one.
+  // A chat on a per-chat engine (Antigravity) is governed by that engine's own flags, as its server answer reported them; every other chat by the page's.
+  const chatEngineFlags = useSessionEngine(session?.id ?? null, session?.engine).capabilities;
+  const capabilities = useMemo(() => (chatEngineFlags ? normalizeCapabilities(chatEngineFlags) : pageCapabilities), [chatEngineFlags, pageCapabilities]);
   const chatExtras = capabilities.chatExtras;
   const fastModeCapable = capabilities.fastMode;
   const subagentsCapable = capabilities.subagents;
   // `/btw` side questions are omp's: no other engine has the commands, and an
   // engine with a `/btw` of its own (Claude Code) must receive it untouched.
   const sideQuestionsCapable = engine?.id === OMP_ENGINE_ID && chatExtras;
-  const canForkHere = useForkAvailable(engine?.id);
+  const forkAvailable = useForkAvailable(engine?.id);
   const { playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
 
@@ -927,6 +935,17 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
     newSessionPresetId: presetState.newSessionPresetId,
     sideQuestionsCapable,
   });
+  // The engine this chat runs on: its own facts once read, else the app-wide answer.
+  const engineView = useSessionEngine(session?.id ?? sessionIdRef.current ?? null, session?.engine);
+  const canForkHere = forkAvailable && engineView.gating.fork;
+  // "Continue in a new chat": the person's pick travels with the new chat and is put into its composer once.
+  const handoffDraft = useHandoffDraft(isNew ? newSessionCwd : null);
+  useEffect(() => {
+    if (!handoffDraft || handoffDraft.pickApplied || !isNew) return;
+    markHandoffPickApplied();
+    void handleModelChange(handoffDraft.pick.provider, handoffDraft.pick.modelId);
+  }, [handoffDraft, isNew, handleModelChange]);
+  const continuedFrom = useContinuedFrom(session?.id ?? sessionIdRef.current ?? null);
   // The topics are shown in the Side Bar, not under this composer: hand them over.
   usePublishSideQuestions(sideQuestionsBridge, sideQuestions);
   // `/btw <question>` typed here: ask, then bring the Side Bar up on the answer.
@@ -1363,6 +1382,11 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
   }, [sessionScopedModels, onSessionModelsChange]);
   useEffect(() => () => { onSessionModelsChange?.(null); }, [onSessionModelsChange]);
 
+  // A new chat whose model was picked from a per-chat engine's group (Antigravity): its levels come from that engine's own list.
+  const pickedEngineId = isNew ? engineIdOfProvider(displayModelValue?.provider) : null;
+  const pickedEngineModel = pickedEngineId
+    ? engineView.secondaryEngines.find((e) => e.id === pickedEngineId)?.models.find((m) => m.id === displayModelValue?.modelId) ?? null
+    : null;
   // Steering and the follow-up queue are omp-protocol commands; a turn-based
   // engine answers them "unsupported", so they are not offered at all — the
   // composer shows a waiting state for the duration of the turn instead. One
@@ -1421,7 +1445,10 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       thinkingLevel={thinkingLevel}
        thinkingLevelPending={thinkingLevelPending}
       thinkingLevelTarget={thinkingLevelTarget}
-      onThinkingLevelChange={chatExtras && (session || isNew) ? handleThinkingLevelChange : undefined}
+      onThinkingLevelChange={(chatExtras || pickedEngineModel !== null) && (session || isNew) ? handleThinkingLevelChange : undefined}
+      engineView={engineView}
+      onOpenNewChat={onOpenNewChat}
+      sessionTitle={session?.name || session?.firstMessage || null}
       availableModes={availableModes}
       currentModeId={currentModeId}
       onModeChange={availableModes.length > 0 ? handleModeChange : undefined}
@@ -1439,7 +1466,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       usageLimit={usageLimit}
       onSlowModeChange={fastModeCapable && session ? handleSlowModeChange : undefined}
       onAbortRetry={session ? handleAbortRetry : undefined}
-      availableThinkingLevels={availableThinkingLevels}
+      availableThinkingLevels={pickedEngineModel ? pickedEngineModel.thinkingLevels : availableThinkingLevels}
       thinkingUnverified={thinkingUnverified}
       modelThinkingLevels={modelThinkingLevels}
       modelNameOverride={liveModelMeta?.name ?? null}
@@ -1535,6 +1562,30 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {(engineView.gating.badge !== null || continuedFrom !== null) && (
+        <div data-testid="chat-engine-strip" style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0, minWidth: 0, padding: "4px 16px", fontSize: 11, color: "var(--text-dim)" }}>
+          {engineView.gating.badge !== null && (
+            <span
+              data-testid="engine-badge"
+              title={t("chatWindow.engineBadgeTitle", { name: engineView.gating.badge })}
+              style={{ flexShrink: 0, padding: "1px 7px", borderRadius: 999, border: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 10.5, fontWeight: 600, letterSpacing: "0.03em" }}
+            >
+              {engineView.gating.badge}
+            </span>
+          )}
+          {continuedFrom !== null && (
+            <button
+              type="button"
+              data-testid="continued-from"
+              onClick={() => onSessionForked?.(continuedFrom.fromId)}
+              className="ui-focus-ring"
+              style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", padding: 0, border: "none", background: "transparent", color: "var(--text-dim)", fontSize: 11, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 2 }}
+            >
+              {continuedFrom.title ? t("chatWindow.continuedFrom", { title: continuedFrom.title }) : t("chatWindow.continuedFromEarlier")}
+            </button>
+          )}
+        </div>
+      )}
       {isDragOver && !sessionBusy && (
         <div className="drop-zone-overlay pointer-events-none absolute inset-0 z-50 flex items-center justify-center backdrop-blur-[1px]">
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">

@@ -13,6 +13,8 @@ import { getRequestUser } from "@/lib/auth/guard";
 import { zoneForMessage } from "@/lib/time-zone-prefs";
 import { setSessionOwner } from "@/lib/auth/session-owners";
 import { getHarness } from "@/lib/harness";
+import { engineForNewChat, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "@/lib/harness/session-engine";
+import { handoffPromptParts, prepareHandoff } from "../../../../lib/handoff";
 import { engineSessionTitle, getEngineSession, upsertEngineSession } from "@/lib/harness/engine-sessions";
 import { EngineCommandError } from "@/lib/harness/errors";
 import { configuredLocalRoutingModels, renameSessionLocalRouting, setSessionLocalOnly } from "@/lib/local-model-routing";
@@ -43,6 +45,16 @@ function newSessionErrorResponse(error: unknown) {
   }
   return apiErrorResponse(error);
 }
+/** Send a setup command an engine may not offer: "unsupported" is a no-op. */
+async function sendOptional(session: { send(command: Record<string, unknown>): Promise<unknown> }, command: Record<string, unknown>): Promise<void> {
+  try {
+    await session.send(command);
+  } catch (error) {
+    if (error instanceof EngineCommandError && error.code === "unsupported") return;
+    throw error;
+  }
+}
+
 // POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }
 // Spawns a brand-new omp session. Most calls immediately send the first command;
 // type:"ensure_session" only creates the runtime so clients can query commands.
@@ -67,11 +79,25 @@ export async function POST(req: Request) {
     }
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames, thinkingLevel, advisor, localOnly, kind, contextSessionId, presetId, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: string; advisor?: boolean; localOnly?: boolean; kind?: "sidebar"; contextSessionId?: string | null; presetId?: string | null; [key: string]: unknown };
+    const { provider, modelId, toolNames, thinkingLevel, advisor, localOnly, kind, contextSessionId, presetId, engine: requestedEngine, handoffFrom, ...promptCommand } = command as { engine?: unknown; handoffFrom?: unknown; provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: string; advisor?: boolean; localOnly?: boolean; kind?: "sidebar"; contextSessionId?: string | null; presetId?: string | null; [key: string]: unknown };
     // A stale or forged sessionId must never reach the child RPC.
     delete promptCommand.sessionId;
     if (typeof promptCommand.type !== "string" || !promptCommand.type.trim()) {
       return NextResponse.json({ error: "command type is required", code: "command_type_required" }, { status: 400 });
+    }
+
+    if (requestedEngine !== undefined && requestedEngine !== null && typeof requestedEngine !== "string") {
+      return NextResponse.json({ error: "engine must be an engine id", code: "engine_unavailable" }, { status: 400 });
+    }
+    if (handoffFrom !== undefined && handoffFrom !== null && (typeof handoffFrom !== "string" || !handoffFrom)) {
+      return NextResponse.json({ error: "handoffFrom must be a session id", code: "invalid_handoff" }, { status: 400 });
+    }
+    // The engine this chat starts on: the active one, or a per-chat engine
+    // (Antigravity) the person picked. An unknown or unavailable one is refused
+    // rather than quietly started on omp.
+    const harness = engineForNewChat(requestedEngine === getHarness().id ? null : requestedEngine);
+    if (!harness) {
+      return NextResponse.json({ error: `The ${String(requestedEngine)} engine is not available.`, code: "engine_unavailable" }, { status: 400 });
     }
 
     if (localOnly !== undefined && typeof localOnly !== "boolean") {
@@ -95,8 +121,10 @@ export async function POST(req: Request) {
     }
     // A non-omp engine has no session file: pass an empty engine session id so
     // the engine mints one, exactly as `sessionFile: ""` means "new" for omp.
-    const harness = getHarness();
     const engineMode = typeof harness.createSession === "function";
+    if (provider === OMP_ANTIGRAVITY_PROVIDER && !harness.perChat) {
+      return NextResponse.json({ error: OMP_ANTIGRAVITY_REFUSAL, code: "provider_unavailable" }, { status: 400 });
+    }
     if (localOnly === true && harness.id !== "omp") {
       return NextResponse.json({ error: "Local-only routing is available only for omp sessions.", code: "local_routing_unsupported" }, { status: 400 });
     }
@@ -134,6 +162,22 @@ export async function POST(req: Request) {
     // person's own choice), and its first message carries that same zone.
     const timeZone = zoneForMessage(actor, command.timeZone);
     promptCommand.timeZone = timeZone;
+
+    // "Continue on another model": a seed of the earlier chat rides the first
+    // prompt. omp gets a visible lead line in the text; an ACP engine gets the
+    // seed as an attached document.
+    if (typeof handoffFrom === "string" && promptCommand.type === "prompt") {
+      let seed: Awaited<ReturnType<typeof prepareHandoff>>;
+      try {
+        seed = await prepareHandoff(handoffFrom, actor);
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : String(error), code: "handoff_failed" }, { status: 400 });
+      }
+      const parts = handoffPromptParts(seed, harness.id);
+      const text = typeof promptCommand.message === "string" ? promptCommand.message : "";
+      if (parts.omp) promptCommand.message = text ? `${parts.omp.leadLine}\n\n${text}` : parts.omp.leadLine;
+      if (parts.acp) promptCommand.resources = [parts.acp.resource];
+    }
     let started: Awaited<ReturnType<typeof startRpcSession>>;
     try {
       started = await startRpcSession(
@@ -148,7 +192,7 @@ export async function POST(req: Request) {
         // Sidebar only: its context tools read this account's sessions, and
         // default `read_session` to whichever main chat the panel is pointed at.
         kind === "sidebar" ? { contextSessionId: typeof contextSessionId === "string" ? contextSessionId : null, user: actor } : undefined,
-        { timeZone },
+        { timeZone, engine: harness },
       );
     } catch (error) {
       // No session came of it, so its pre-spawn binding must not linger.
@@ -186,6 +230,14 @@ export async function POST(req: Request) {
           // A sidecar write failure costs a sidebar row, never the session.
         }
       }
+      // A per-chat engine takes the picked model and thinking level before the
+      // first prompt. Claude Code and Codex keep today's behaviour (neither is
+      // applied). An engine that offers no selector answers "unsupported",
+      // which leaves it on its own default.
+      if (harness.perChat) {
+        if (modelId) await sendOptional(session, { type: "set_model", provider: provider || harness.id, modelId });
+        if (thinkingLevel) await sendOptional(session, { type: "set_thinking_level", level: thinkingLevel });
+      }
     } else {
       // Apply pre-selected model before sending the prompt. Both commands are
       // omp-only (chatExtras); a turn-based engine answers them "unsupported",
@@ -201,12 +253,12 @@ export async function POST(req: Request) {
     }
 
     if (promptCommand.type === "ensure_session") {
-      return NextResponse.json({ success: true, sessionId: realSessionId, data: null });
+      return NextResponse.json({ success: true, sessionId: realSessionId, data: null, engine: { id: harness.id, name: harness.displayName } });
     }
 
     const result = await session.send(promptCommand);
 
-    return NextResponse.json({ success: true, sessionId: realSessionId, data: result });
+    return NextResponse.json({ success: true, sessionId: realSessionId, data: result, engine: { id: harness.id, name: harness.displayName } });
   } catch (error) {
     return newSessionErrorResponse(error);
   }

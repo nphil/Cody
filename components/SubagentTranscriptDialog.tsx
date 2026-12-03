@@ -614,7 +614,7 @@ export function SubagentTranscriptDialog({ subagent, sessionId, transcriptVersio
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const helperConfig = useHelperLimitConfig(subagent !== null);
+  const helperConfig = useHelperLimitConfig(subagent !== null, subagent?.status === "started");
   const reducedMotion = usePrefersReducedMotion();
   const cancelUnsupported = useControlUnsupported("cancel");
   const steerUnsupported = useControlUnsupported("steer");

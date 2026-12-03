@@ -313,6 +313,8 @@ second Enter was silently ignored while the first was in flight.
   run believed active bumps `promptRunIdRef`, so the previous run's terminal
   reload cannot land on top of the new one.
 
+- **ACP delivery ledger.** An ACP chat (`lib/harness/acp-session.ts`) records every message that carries a `clientMessageId` as `pending`, then `delivered` once the agent accepted it as a prompt or as steering, or `failed` with the error. A repeated id reaches the agent at most once (a re-send is deduped and answers from the ledger); `cody_delivery` frames and `GET /api/agent/<id>?clientMessageId=` read it. This fixed the double-send after a reconnect.
+
 ### Native goals (`lib/goal-state.ts`, `components/GoalPanel.tsx`)
 - **omp 18.4.11+ owns the goal; Cody mirrors it.** The engine creates it, counts
   the tokens and seconds spent on it, pauses it on Stop, persists it in the

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import packageJson from "../../../package.json";
 import { engineOwnVersion, getHarness } from "@/lib/harness";
+import { perChatEngineFacts, perChatEngines, type PerChatEngineFacts } from "@/lib/harness/session-engine";
 import type { HarnessCapabilities } from "@/lib/harness/types";
 import { readEnv } from "@/lib/env";
 import { getDiskSpace } from "@/lib/disk-space";
@@ -42,6 +43,8 @@ export interface InfoResponse {
    * rather than a full disk. Null when the platform cannot report it.
    */
   storage: { availableBytes: number; totalBytes: number } | null;
+  /** Per-chat engines (Antigravity) a new chat may pick; empty when none is installed or CODY_SECONDARY_ENGINES=0. */
+  secondaryEngines: PerChatEngineFacts[];
 }
 
 /** Read-only runtime facts for the Info panel. Deliberately minimal: no env
@@ -68,6 +71,7 @@ export async function GET() {
       },
       platformInfo: { desktop: readEnv("DESKTOP") === "1" },
       storage: getDiskSpace(harness.getAgentDir()),
+      secondaryEngines: await Promise.all(perChatEngines().map(perChatEngineFacts)),
     };
     return NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
