@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef, useState, useCallback, useEffect, useImperativeHandle, forwardRef, memo, KeyboardEvent } from "react";
-import { AlertTriangle, ChevronDown, Clock, Footprints, Gauge, ListChecks, Loader2, Paperclip, Pin, RefreshCw, SlidersHorizontal, Sparkles, Split, Target, TriangleAlert, Turtle, Zap, ZapOff } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Clock, Footprints, Gauge, ListChecks, Loader2, Paperclip, Pin, RefreshCw, SlidersHorizontal, Sparkles, Split, Target, TriangleAlert, Turtle, Zap, ZapOff } from "lucide-react";
 import type { SessionModeOption } from "@/hooks/useAgentSession";
 import type { OutboxEntry } from "@/lib/outbox";
 import type { PendingInput, PendingInputResponse, RewoundDraft } from "@/lib/pending-input";
@@ -59,7 +59,7 @@ import { migrateComposerAllowlist, mirrorServerVisibility, modelVisibilityKey, p
 import { fetchSettingsRoute, useSettingsRoute } from "@/hooks/useSettingsData";
 import { beginHandoff, removeHandoff, useHandoffDraft } from "@/hooks/useHandoff";
 import type { SessionEngineView } from "@/hooks/useSessionEngine";
-import { enginePickProvider, engineIdOfProvider, layoutEnginePicker, type SecondaryEngineInfo, type SecondaryEngineModel } from "@/lib/engine-capabilities";
+import { enginePickProvider, engineGroupOpen, engineIdOfProvider, layoutEnginePicker, type EnginePickerGroup, type SecondaryEngineInfo, type SecondaryEngineModel } from "@/lib/engine-capabilities";
 import { patchSettingsSchema } from "@/hooks/useConfigWriter";
 import { deriveFastModeState } from "@/lib/fast-mode-state";
 import { useSettingsOpener } from "./settings/shell-context";
@@ -694,6 +694,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   );
   const [value, setValue] = useState(() => (draftKey ? getDraft(draftKey)?.value ?? "" : ""));
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  // Which per-chat engine rows the person opened or closed; an untouched row is open only while it holds the current pick.
+  const [engineRowsOpen, setEngineRowsOpen] = useState<Record<string, boolean>>({});
+  const renderEngineToggle = (key: string, group: Extract<EnginePickerGroup, { kind: "models" }>, holdsPick: boolean) => {
+    const open = engineGroupOpen(engineRowsOpen, key, holdsPick);
+    return (
+      <button
+        className="dropdown-item"
+        type="button"
+        aria-expanded={open}
+        onClick={() => setEngineRowsOpen((prev) => ({ ...prev, [key]: !open }))}
+        style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", minHeight: isMobile ? 44 : undefined, background: "transparent", border: "none", borderTop: "1px solid var(--border)", color: "var(--text)", cursor: "pointer", fontSize: 12, fontWeight: 600, textAlign: "left", whiteSpace: "nowrap" }}
+      >
+        <ChevronRight size={11} aria-hidden="true" style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform 120ms" }} />
+        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{group.name}</span>
+      </button>
+    );
+  };
   const [modelDropdownRect, setModelDropdownRect] = useState<{ top: number; left: number; width: number } | null>(null);
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
   const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
@@ -3469,7 +3486,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </button>
 
             {/* Model selector — compact text button with dropdown */}
-            {(modelOptions.length > 0 || currentName || modelError || showModelsLoading || canContinueElsewhere) && (onModelChange || canContinueElsewhere) && (
+            {(modelOptions.length > 0 || currentName || modelError || showModelsLoading || canContinueElsewhere || engineLayout.newChat.length > 0) && (onModelChange || canContinueElsewhere || engineLayout.newChat.length > 0) && (
               <div ref={dropdownRef} style={{ position: "relative", minWidth: 0, flex: isMobile ? "1 1 auto" : undefined, display: "flex", alignItems: "center", gap: 5 }}>
                 <button
                   onClick={(e) => {
@@ -3758,49 +3775,72 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         })}
                       </div>
                     ))}
-                    {engineLayout.newChat.map((group) => (
+                    {engineLayout.newChat.map((group) => {
+                      const holdsPick = model?.provider === enginePickProvider(group.engineId);
+                      return (
                       <div key={`engine:${group.engineId}`} data-testid={`engine-group-${group.engineId}`}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px 4px", fontSize: 10, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.07em", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
-                          {group.name}
-                        </div>
                         {group.kind === "signin" ? (
-                          <button
-                            className="dropdown-item"
-                            type="button"
-                            onClick={() => { setModelDropdownOpen(false); openSettings("providers"); }}
-                            style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", minHeight: isMobile ? 44 : undefined, background: "transparent", border: "none", color: "var(--accent)", cursor: "pointer", fontSize: 12, textAlign: "left", whiteSpace: "nowrap" }}
-                          >
-                            {t("chatInput.engineSignIn", { name: group.name })}
-                          </button>
-                        ) : group.models.map((picked) => {
-                          const isActive = model?.provider === enginePickProvider(group.engineId) && model.modelId === picked.id;
-                          return (
+                          <>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px 4px", fontSize: 10, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.07em", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
+                              {group.name}
+                            </div>
                             <button
                               className="dropdown-item"
-                              key={`${group.engineId}:${picked.id}`}
                               type="button"
-                              onClick={() => pickEngineModel(group.engineId, picked)}
-                              style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", minHeight: isMobile ? 44 : undefined, background: isActive ? "var(--bg-selected)" : "transparent", border: "none", color: isActive ? "var(--text)" : "var(--text-muted)", cursor: "pointer", fontSize: 12, textAlign: "left", fontWeight: isActive ? 600 : 400, whiteSpace: "nowrap" }}
-                              onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.background = "var(--bg-hover)"; }}
-                              onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = "transparent"; }}
+                              onClick={() => { setModelDropdownOpen(false); openSettings("providers"); }}
+                              style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", minHeight: isMobile ? 44 : undefined, background: "transparent", border: "none", color: "var(--accent)", cursor: "pointer", fontSize: 12, textAlign: "left", whiteSpace: "nowrap" }}
                             >
-                              {isActive
-                                ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
-                                : <span style={{ width: 10, flexShrink: 0 }} />}
-                              <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{picked.name}</span>
+                              {t("chatInput.engineSignIn", { name: group.name })}
                             </button>
-                          );
-                        })}
+                          </>
+                        ) : (
+                          <>
+                            {renderEngineToggle(`new:${group.engineId}`, group, holdsPick)}
+                            {engineGroupOpen(engineRowsOpen, `new:${group.engineId}`, holdsPick) && group.models.map((picked) => {
+                              const isActive = holdsPick && model?.modelId === picked.id;
+                              return (
+                                <button
+                                  className="dropdown-item"
+                                  key={`${group.engineId}:${picked.id}`}
+                                  type="button"
+                                  onClick={() => pickEngineModel(group.engineId, picked)}
+                                  style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px 7px 30px", minHeight: isMobile ? 44 : undefined, background: isActive ? "var(--bg-selected)" : "transparent", border: "none", color: isActive ? "var(--text)" : "var(--text-muted)", cursor: "pointer", fontSize: 12, textAlign: "left", fontWeight: isActive ? 600 : 400, whiteSpace: "nowrap" }}
+                                  onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.background = "var(--bg-hover)"; }}
+                                  onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = "transparent"; }}
+                                >
+                                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{picked.name}</span>
+                                </button>
+                              );
+                            })}
+                          </>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                     {canContinueElsewhere && (
                       <div data-testid="continue-in-new-chat">
                         <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px 4px", fontSize: 10, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.07em", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
                           {t("chatInput.engineGroupContinue")}
                         </div>
-                        {engineLayout.continueFrom.flatMap((group) => group.kind === "models"
-                          ? group.models.map((picked) => ({ key: `${group.engineId}:${picked.id}`, provider: enginePickProvider(group.engineId), id: picked.id, name: `${picked.name} · ${group.name}` }))
-                          : []).concat(continueActiveModels.map((m) => ({ key: `${m.provider}:${m.id}`, provider: m.provider, id: m.id, name: m.name }))).map((row) => (
+                        {engineLayout.continueFrom.map((group) => group.kind === "models" ? (
+                          <div key={`continue-engine:${group.engineId}`} data-testid={`continue-engine-${group.engineId}`}>
+                            {renderEngineToggle(`continue:${group.engineId}`, group, false)}
+                            {engineGroupOpen(engineRowsOpen, `continue:${group.engineId}`, false) && group.models.map((picked) => (
+                              <button
+                                className="dropdown-item"
+                                key={`continue:${group.engineId}:${picked.id}`}
+                                type="button"
+                                onClick={() => continueInNewChat(enginePickProvider(group.engineId), picked.id)}
+                                style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px 7px 30px", minHeight: isMobile ? 44 : undefined, background: "transparent", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 12, textAlign: "left", whiteSpace: "nowrap" }}
+                                onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
+                                onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                              >
+                                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{picked.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : null)}
+                        {continueActiveModels.map((m) => ({ key: `${m.provider}:${m.id}`, provider: m.provider, id: m.id, name: m.name })).map((row) => (
                           <button
                             className="dropdown-item"
                             key={`continue:${row.key}`}

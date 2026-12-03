@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAbsolute, relative } from "path";
 import { requireUser } from "@/lib/auth/http";
-import { engineOwnVersion, getHarness, listHarnesses } from "@/lib/harness";
+import { appWideChoices, engineOwnVersion, getHarness } from "@/lib/harness";
 import { getToolsDir } from "@/lib/harness/engine-bin";
 import { isEngineInstalling } from "@/lib/harness/install";
 import { isEngineOnboarded, isSetupWizardDone } from "@/lib/harness/state";
@@ -19,9 +19,10 @@ export async function GET(request: Request) {
   const resolved = requireUser(request);
   if ("response" in resolved) return resolved.response;
 
-  // Per-chat engines (Antigravity) run single chats beside the active engine;
-  // they are never an app-wide choice, so the picker never lists them.
-  const adapters = listHarnesses().filter((adapter) => !adapter.perChat);
+  // The app-wide picker offers omp and pi. Claude Code and Codex live under
+  // "Runs beside omp" and appear here only while one of them IS the active
+  // engine (so it can be switched away from); Antigravity never does.
+  const adapters = appWideChoices();
   const toolsDir = getToolsDir();
   // Version probes shell out to each binary; run them together so the picker
   // is not serialized behind three CLI startups.

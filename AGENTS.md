@@ -494,6 +494,7 @@ Details: docs/agents/engines.md
 - No server-originated prompt (scheduled, send_to_chat, recovery, burn guard, plan keeper, session-acquire, model-switch) into an interactive-only chat: `lib/interactive-only.ts`, 409 `interactive_only`.
 - Bridge tools for Antigravity are the allow-list in `lib/display/engine-tools.ts`; an outbox row is never auto-resent; slash text is literal.
 - Not installed or `CODY_SECONDARY_ENGINES=0` means zero per-request work. Tests use the stub (`CODY_AGY_BIN`), never the real `agy` on Nitin's login.
+- Claude Code and Codex are per-chat engines too (`perChat.appWide: true`, `interactiveOnly: false`, full bridge tools, npm install/Remove via `per-chat-npm.ts`, models cached by `per-chat-models.ts`). They can still be the app-wide engine (existing installs, `CODY_HARNESS`; `canBeAppWide`), but the app-wide picker (`appWideChoices`) offers only omp and pi, plus the active one. Only `appWide: false` engines (Antigravity) are refused app-wide. Picker: each per-chat engine is ONE collapsed row.
 - Details: docs/agents/engines.md
 
 ## Settings shell (`components/settings/`)

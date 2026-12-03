@@ -48,6 +48,24 @@ export function getHarnessById(id: string): HarnessAdapter | undefined {
 }
 
 /**
+ * Whether this engine may be the app-wide engine. Every ordinary engine can;
+ * a per-chat engine only when it says so (`perChat.appWide`: Claude Code and
+ * Codex yes, Antigravity no).
+ */
+export function canBeAppWide(adapter: HarnessAdapter): boolean {
+  return !adapter.perChat || adapter.perChat.appWide;
+}
+
+/**
+ * The engines the app-wide picker offers: omp and pi, plus a per-chat engine
+ * only while it IS the active engine (so a person can switch away from it).
+ */
+export function appWideChoices(): HarnessAdapter[] {
+  const activeId = getHarness().id;
+  return listHarnesses().filter((adapter) => !adapter.perChat || (adapter.perChat.appWide && adapter.id === activeId));
+}
+
+/**
  * The active engine. Precedence: the persisted runtime selection (an admin
  * picked it in onboarding or Settings) → CODY_HARNESS env → omp.
  *
@@ -60,9 +78,9 @@ export function getHarness(): HarnessAdapter {
   const persisted = readEngineState().activeEngine;
   if (persisted) {
     const adapter = ADAPTERS[persisted];
-    // A per-chat engine (Antigravity) never becomes the app-wide engine: its
+    // A per-chat engine that cannot be app-wide (Antigravity) is skipped; its
     // guards (installed, kill switch, interactive-only) live in session-engine.
-    if (adapter && !adapter.perChat) return adapter;
+    if (adapter && canBeAppWide(adapter)) return adapter;
   }
   const requested = (readEnv("HARNESS") ?? ompHarness.id).trim().toLowerCase();
   const adapter = ADAPTERS[requested];
@@ -70,8 +88,8 @@ export function getHarness(): HarnessAdapter {
     const known = Object.keys(ADAPTERS).join(", ");
     throw new Error(`Unknown CODY_HARNESS "${requested}" (known harnesses: ${known})`);
   }
-  if (adapter.perChat) {
-    const known = Object.values(ADAPTERS).filter((candidate) => !candidate.perChat).map((candidate) => candidate.id).join(", ");
+  if (!canBeAppWide(adapter)) {
+    const known = Object.values(ADAPTERS).filter(canBeAppWide).map((candidate) => candidate.id).join(", ");
     throw new Error(`Unknown CODY_HARNESS "${requested}" (known harnesses: ${known})`);
   }
   return adapter;
@@ -89,7 +107,7 @@ export function selectHarness(id: string): HarnessAdapter {
     const known = Object.keys(ADAPTERS).join(", ");
     throw new Error(`Unknown engine "${id}" (known engines: ${known})`);
   }
-  if (adapter.perChat) {
+  if (!canBeAppWide(adapter)) {
     throw new Error(`${adapter.displayName} runs per chat beside the active engine and cannot be the app-wide engine`);
   }
   writeEngineState({ activeEngine: adapter.id, onboarded: true });

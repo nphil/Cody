@@ -219,6 +219,16 @@ export function layoutEnginePicker(engines: readonly SecondaryEngineInfo[], chat
   return { newChat: NO_GROUPS, continueFrom: groups.filter((group) => group.kind === "models"), continueOnActive: false };
 }
 
+/**
+ * Every per-chat engine is ONE collapsed row ("Claude Code ›") in the picker,
+ * so a second engine that lists the same models never repeats them under the
+ * main list. A row the person has not touched is open only while it holds the
+ * current model pick; once they toggle it, their choice wins.
+ */
+export function engineGroupOpen(toggled: Readonly<Record<string, boolean>>, key: string, holdsPick: boolean): boolean {
+  return toggled[key] ?? holdsPick;
+}
+
 /** What the chat surfaces may offer for the engine a chat runs on. */
 export interface EngineGating {
   scheduling: boolean;

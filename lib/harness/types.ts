@@ -721,8 +721,9 @@ export interface HarnessAdapter {
   providerDirectory?(): ProviderDirectoryInfo;
   /**
    * A SECOND engine that runs single chats beside the active one (omp stays
-   * active; only chats started on this engine use it). Never selectable as the
-   * app-wide engine. See lib/harness/session-engine.ts.
+   * active; only chats started on this engine use it). Selectable as the
+   * app-wide engine only when `perChat.appWide` is true. See
+   * lib/harness/session-engine.ts.
    */
   readonly perChat?: PerChatEngine;
 }
@@ -736,7 +737,15 @@ export interface PerChatEngine {
    * Antigravity terms require this for a consumer login.
    */
   readonly interactiveOnly: boolean;
-  /** Install/update outside npm (a verified binary download). */
+  /**
+   * Whether this engine can also be the app-wide engine (Claude Code, Codex:
+   * yes; Antigravity: no). When it is the active engine it is simply the
+   * active engine and is not listed as a second one.
+   */
+  readonly appWide: boolean;
+  /** The provider id its sign-in surface lists, for the Settings sign-in card. */
+  readonly loginProviderId: string;
+  /** Install or update: a verified binary download, or the npm install Cody runs for the app-wide engine. */
   install(onProgress?: (line: string) => void): Promise<{ version: string }>;
   /** Sign-in state of the engine's own account, never a secret. */
   signInStatus(): Promise<{ signedIn: boolean; account?: string | null }>;

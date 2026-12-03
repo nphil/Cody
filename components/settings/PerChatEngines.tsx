@@ -56,8 +56,8 @@ function EngineCard({ row, canManage, running, error, onRun }: { row: PerChatEng
           )}
         </div>
       </div>
-      <div style={mutedLineStyle}>{t("perChat.description")}</div>
-      {!row.installed && !running && <div style={dimLineStyle}>{canManage ? t("perChat.notInstalled") : t("perChat.adminOnly")}</div>}
+      <div style={mutedLineStyle}>{row.tagline}</div>
+      {!row.installed && !running && <div style={dimLineStyle}>{canManage ? t("perChat.notInstalled", { name: row.name }) : t("perChat.adminOnly")}</div>}
       {running && (
         <div role="status" style={{ display: "flex", alignItems: "center", gap: 6, ...dimLineStyle }}>
           <Loader2 size={11} aria-hidden="true" className="icon-spin" style={{ flexShrink: 0 }} />

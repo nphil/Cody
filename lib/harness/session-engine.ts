@@ -87,6 +87,8 @@ export function engineForNewChat(requested: string | null | undefined): HarnessA
 
 /** omp's own provider for Google's Antigravity; it may not be used outside Antigravity chats. */
 export const OMP_ANTIGRAVITY_PROVIDER = "antigravity-cli";
+/** The per-chat engine that provider belongs to. */
+export const ANTIGRAVITY_ENGINE_ID = "antigravity";
 export const OMP_ANTIGRAVITY_REFUSAL = "Antigravity runs only in Antigravity chats.";
 
 /** `CODY_SECONDARY_ENGINES=0` switches every per-chat engine off. */

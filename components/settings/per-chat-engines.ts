@@ -17,6 +17,12 @@ export interface PerChatEngineRow {
   signedIn: boolean;
   account: string | null;
   interactiveOnly: boolean;
+  /** One line describing the engine, shown on its card. */
+  tagline: string;
+  /** False when Remove would not act on anything of Cody's (a copy Cody did not install). */
+  removable: boolean;
+  /** The provider id its sign-in card starts a login for. */
+  loginProviderId: string;
   models: ReadonlyArray<{ id: string; name: string }>;
 }
 
@@ -29,8 +35,8 @@ export interface PerChatActions {
 }
 
 /** Which buttons a row offers. Only an admin changes what is installed. */
-export function perChatActions(row: Pick<PerChatEngineRow, "installed">, canManage: boolean): PerChatActions {
-  return { install: canManage && !row.installed, update: canManage && row.installed, remove: canManage && row.installed };
+export function perChatActions(row: Pick<PerChatEngineRow, "installed" | "removable">, canManage: boolean): PerChatActions {
+  return { install: canManage && !row.installed, update: canManage && row.installed, remove: canManage && row.installed && row.removable };
 }
 
 /** What one NDJSON line of a POST answer means. */
@@ -118,7 +124,7 @@ export function perChatSearchEntries(rows: readonly PerChatEngineRow[] | null | 
       tab: "system",
       label: row.name,
       description: row.installed ? (row.version ? `v${row.version} · Runs beside omp` : "Runs beside omp") : "Not installed · Runs beside omp, one chat at a time",
-      keywords: [row.id, "install", "update", "remove", "google", "per chat", "beside omp"],
+      keywords: [row.id, "install", "update", "remove", "per chat", "beside omp"],
       breadcrumb: SYSTEM_TRAIL,
       action: "jump",
     });
@@ -126,9 +132,9 @@ export function perChatSearchEntries(rows: readonly PerChatEngineRow[] | null | 
       entries.push({
         id: `per-chat-sign-in-${row.id}`,
         tab: "providers",
-        label: `${row.name} (Google account)`,
-        description: row.signedIn ? (row.account ? `Signed in as ${row.account}` : "Signed in") : "Sign in with the Google account you use for Antigravity.",
-        keywords: [row.id, "sign in", "google", "login", "refresh models"],
+        label: `${row.name} sign-in`,
+        description: row.signedIn ? (row.account ? `Signed in as ${row.account}` : "Signed in") : `Sign in to ${row.name}.`,
+        keywords: [row.id, "sign in", "login", "refresh models"],
         breadcrumb: ["Providers"],
         action: "jump",
       });

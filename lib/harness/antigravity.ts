@@ -1,18 +1,7 @@
-import { spawn, type ChildProcess } from "child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
-import { homedir, tmpdir } from "os";
+import { homedir } from "os";
 import path from "path";
-import { Readable, Writable } from "stream";
-import { ClientApp, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
-import packageJson from "../../package.json";
 import { interactiveBridgeServers } from "../display/engine-tools";
-import { getAgentDir as getCodyAgentDir } from "../omp/paths";
-import {
-  AcpEngineSession,
-  readConfigOptionModels,
-  readThoughtSurface,
-  type AcpModelSurface,
-} from "./acp-session";
+import { AcpEngineSession } from "./acp-session";
 import { agyBinLink, installAgy, removeAgy } from "./antigravity-install";
 import {
   ANTIGRAVITY_SIGN_IN_HINT,
@@ -20,9 +9,9 @@ import {
   invalidateAgySignIn,
   readAgySignIn,
 } from "./antigravity-login";
-import { engineChildEnv } from "./provider-keys";
 import { getEngineVersion, getToolsDir, invalidateEngineBinCache, probeEngineVersion, resolveEngineBin } from "./engine-bin";
 import type { PerChatAdmin } from "./per-chat";
+import { createPerChatModelCache, probeAcpModels } from "./per-chat-models";
 import type { EngineSession, EngineSessionOptions, HarnessAdapter, PerChatEngine, PerChatModel } from "./types";
 
 /**
@@ -46,7 +35,7 @@ import type { EngineSession, EngineSessionOptions, HarnessAdapter, PerChatEngine
 const ENGINE_ID = "antigravity";
 const ENGINE_NAME = "Antigravity";
 const MODELS_FILE = "cody-antigravity-models.json";
-const PROBE_TIMEOUT_MS = 30_000;
+
 
 /** Antigravity's binary: CODY_AGY_BIN, then <toolsDir>/bin/agy, then PATH. */
 function agyBin(): string | null {
@@ -56,143 +45,32 @@ function agyBin(): string | null {
 // ---------------------------------------------------------------------------
 // Model cache
 
-interface ModelCache {
-  models: PerChatModel[];
-}
+const agyModels = createPerChatModelCache(MODELS_FILE);
 
-let modelCache: { file: string; mtimeMs: number; value: PerChatModel[] } | null = null;
-
-function modelsFile(): string {
-  return path.join(getCodyAgentDir(), MODELS_FILE);
-}
+/** Remember what the account offers, from the selectors a real session just published. */
+export const recordAntigravityOptions = agyModels.record;
 
 function readModelCache(): PerChatModel[] {
-  const file = modelsFile();
-  let mtimeMs: number;
-  try {
-    mtimeMs = statSync(file).mtimeMs;
-  } catch {
-    return [];
-  }
-  if (modelCache && modelCache.file === file && modelCache.mtimeMs === mtimeMs) return modelCache.value;
-  let value: PerChatModel[] = [];
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    const list = parsed && typeof parsed === "object" ? (parsed as { models?: unknown }).models : null;
-    if (Array.isArray(list)) {
-      value = list.flatMap((entry): PerChatModel[] => {
-        if (!entry || typeof entry !== "object") return [];
-        const { id, name, thinkingLevels } = entry as Record<string, unknown>;
-        if (typeof id !== "string" || !id) return [];
-        return [{
-          id,
-          name: typeof name === "string" && name ? name : id,
-          thinkingLevels: Array.isArray(thinkingLevels) ? thinkingLevels.filter((level): level is string => typeof level === "string") : [],
-        }];
-      });
-    }
-  } catch {
-    value = [];
-  }
-  modelCache = { file, mtimeMs, value };
-  return value;
+  return agyModels.read();
 }
+
 
 /**
- * Remember what the account offers, from the selectors a real session just
- * published. Thinking levels are only published for the model the session runs,
- * so a model never seen running borrows the ladder of the one that was.
- * Written only when something changed.
+ * Ask agy which models its account offers WITHOUT sending a prompt (see
+ * probeAcpModels). Resolves with the number of models found.
  */
-export function recordAntigravityOptions(surface: { models: AcpModelSurface | null; thought: AcpModelSurface | null }): void {
-  if (!surface.models || surface.models.options.length === 0) return;
-  const previous = new Map(readModelCache().map((model) => [model.id, model]));
-  const ladder = surface.thought?.options.map((option) => option.value) ?? [];
-  const next: PerChatModel[] = surface.models.options.map((option) => {
-    const known = previous.get(option.value)?.thinkingLevels ?? [];
-    const levels = option.value === surface.models?.current && ladder.length > 0
-      ? ladder
-      : known.length > 0 ? known : ladder;
-    return { id: option.value, name: option.name, thinkingLevels: levels };
+export function refreshAntigravityModels(): Promise<number> {
+  return probeAcpModels({
+    name: ENGINE_NAME,
+    bin: agyBin(),
+    // Exactly `agy acp`, as in a chat.
+    args: ["acp"],
+    notInstalledMessage: "Antigravity is not installed. Install it in Settings → Engines.",
+    signInHint: ANTIGRAVITY_SIGN_IN_HINT,
+    record: recordAntigravityOptions,
   });
-  const body: ModelCache = { models: next };
-  const text = JSON.stringify(body, null, 2);
-  const file = modelsFile();
-  try {
-    if (existsSync(file) && readFileSync(file, "utf8") === text) return;
-    mkdirSync(path.dirname(file), { recursive: true });
-    const staged = `${file}.${process.pid}.tmp`;
-    writeFileSync(staged, text);
-    renameSync(staged, file);
-  } catch {
-    // A cache that cannot be written is only a slower picker.
-  }
 }
 
-// ---------------------------------------------------------------------------
-// Prompt-less probe: initialize + session/new + close, to learn the models.
-
-/**
- * Ask agy which models its account offers WITHOUT sending a prompt:
- * initialize, session/new, then close. It touches no chat row, sends no
- * `_meta` and no MCP servers, and kills the process afterwards. Resolves with
- * the number of models found; rejects with agy's own words when it cannot.
- */
-export async function refreshAntigravityModels(): Promise<number> {
-  const bin = agyBin();
-  if (!bin) throw new Error("Antigravity is not installed. Install it in Settings → Engines.");
-  const child = spawn(bin, ["acp"], { cwd: tmpdir(), env: engineChildEnv(), stdio: ["pipe", "pipe", "pipe"] });
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString("utf8")).slice(-2_000);
-  });
-  const timer = setTimeout(() => child.kill("SIGKILL"), PROBE_TIMEOUT_MS);
-  // A binary that cannot start (missing, not executable) is an 'error' event, not an exception.
-  const spawnFailed = Promise.withResolvers<never>();
-  spawnFailed.promise.catch(() => {});
-  child.once("error", (error) => spawnFailed.reject(error));
-  try {
-    return await Promise.race([probeModels(child), spawnFailed.promise]);
-  } catch (error) {
-    const detail = stderr.trim();
-    throw new Error(`${error instanceof Error ? error.message : String(error)}${detail ? `\n${detail}` : ""}`);
-  } finally {
-    clearTimeout(timer);
-    child.kill("SIGTERM");
-  }
-}
-
-async function probeModels(child: ChildProcess): Promise<number> {
-  if (!child.stdout || !child.stdin) throw new Error("agy has no stdio pipes");
-  const app = new ClientApp();
-  const connection = app.connect(ndJsonStream(
-    Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-    Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-  ));
-  await connection.agent.request("initialize", {
-    protocolVersion: PROTOCOL_VERSION,
-    clientCapabilities: {},
-    clientInfo: { name: "Cody", title: "Cody", version: packageJson.version },
-  });
-  let created: unknown;
-  try {
-    created = await connection.agent.request("session/new", { cwd: tmpdir(), mcpServers: [] });
-  } catch (error) {
-    const failure = error as { code?: unknown } | null;
-    if (failure?.code === -32000) throw new Error(ANTIGRAVITY_SIGN_IN_HINT);
-    throw error;
-  }
-  const sessionId = (created as { sessionId?: unknown } | null)?.sessionId;
-  const configOptions = (created as { configOptions?: unknown } | null)?.configOptions;
-  const models = readConfigOptionModels(configOptions);
-  if (typeof sessionId === "string") {
-    await connection.agent.request("session/close", { sessionId }).catch(() => {});
-  }
-  connection.close();
-  if (!models) throw new Error("Antigravity did not list any models.");
-  recordAntigravityOptions({ models, thought: readThoughtSurface(configOptions) });
-  return models.options.length;
-}
 
 // ---------------------------------------------------------------------------
 // Adapter
@@ -228,6 +106,8 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
 
 const perChat: PerChatEngine & PerChatAdmin = {
   interactiveOnly: true,
+  appWide: false,
+  loginProviderId: ENGINE_ID,
   async install(onProgress) {
     const toolsDir = getToolsDir();
     const { version } = await installAgy({ toolsDir, onProgress });

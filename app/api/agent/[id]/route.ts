@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createCheckpoint } from "@/lib/checkpoints";
 import { readSessionHeader, isSidebarSessionPath } from "@/lib/session-reader";
-import { OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL, perChatEngines } from "@/lib/harness/session-engine";
+import { ANTIGRAVITY_ENGINE_ID, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL, perChatEngines } from "@/lib/harness/session-engine";
 import { engineInfo, agentCommandErrorResponse, getStateBounded, resolveEngineSessionOr404, resolveSessionPathOr404 } from "@/lib/api-utils";
 import { alignSessionTimeZone, startRpcSession, getRpcSession, getSessionEngine, resolveSpawnCwd } from "@/lib/rpc-manager";
 import type { EngineSession } from "@/lib/harness/types";
@@ -99,7 +99,7 @@ export async function POST(
       return NextResponse.json({ error: "command type is required", code: "command_type_required" }, { status: 400 });
     }
 
-    if (body.type === "set_model" && body.provider === OMP_ANTIGRAVITY_PROVIDER && !engineForSession(id).perChat) {
+    if (body.type === "set_model" && body.provider === OMP_ANTIGRAVITY_PROVIDER && engineForSession(id).id !== ANTIGRAVITY_ENGINE_ID) {
       return NextResponse.json({ error: OMP_ANTIGRAVITY_REFUSAL, code: "provider_unavailable" }, { status: 400 });
     }
 

@@ -20,8 +20,6 @@ import { chipStyle } from "../primitives";
 import { ProviderLoginFlow } from "../ProviderLoginFlow";
 import { buttonStyle, cardStyle, primaryButtonStyle } from "./controls";
 
-/** The provider id agy's own sign-in surface lists (lib/harness/antigravity-login.ts). */
-const AGY_LOGIN_ID = "antigravity";
 
 function SignInCard({ row }: { row: PerChatEngineRow }) {
   const { t, tn } = useI18n();
@@ -82,7 +80,7 @@ function SignInCard({ row }: { row: PerChatEngineRow }) {
       {signingIn && (
         <ProviderLoginFlow
           engine={row.id}
-          provider={{ id: AGY_LOGIN_ID, name, authenticated: row.signedIn, kind: "oauth", canLogout: false }}
+          provider={{ id: row.loginProviderId, name, authenticated: row.signedIn, kind: "oauth", canLogout: false }}
           onChanged={done}
           autoStart
           compact
