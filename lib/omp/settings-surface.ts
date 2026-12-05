@@ -83,6 +83,16 @@ const TERMINAL_ONLY_KEYS = new Set([
   // Cody's composer has neither.
   "input.bareExitOnEmptySession",
   "input.bareSlashCommands",
+  // omp 19.4.2/19.4.3: confirmation prompts for the TUI's exit chord (Ctrl+D), Ctrl+C clear and Esc interrupt
+  // (input-controller.ts is the only reader). Cody's composer has none of those keys.
+  "input.confirmExit",
+  "input.confirmClear",
+  "input.confirmInterrupt",
+  // omp 19.4.3: which keys answer the TUI's approval dialog (ui/overlays/panels/approval-dialog.tsx). Cody's
+  // approval card is its own and answers only to its buttons.
+  "tools.approvalKeys",
+  // omp 19.4.3: keeps the machine awake during a connected /live call (live-command-controller.ts, a TUI command).
+  "live.sleepPrevention",
   // omp 18.4.4: inside a Tern terminal pane (TERM_PROGRAM=tern) the browser
   // tool opens tabs as picture-in-pictures over omp's pane. Cody's rpc-ui child
   // never runs in one, so it only matters to a CLI started in a Tern terminal.
@@ -399,6 +409,14 @@ const SETTING_NOTES_SINCE: Record<string, { since: readonly [number, number, num
   "toolInterceptor.enabled": {
     since: [19, 4, 1],
     note: "Off by default. Turned on, a tool call that matches one of omp's built-in rules (for example eval used only to run one shell command or read one file) is refused with a message naming the tool to use instead, before any approval prompt. A rule that carries a question is decided by your \"judge\" model role (one extra request when its pattern matches) and lets the call through when no judge is set or it times out. Custom rules are edited in config.yml (toolInterceptor.rules).",
+  },
+  // omp 19.4.3 pi-ai providers/anthropic-cache-keepalive.ts: for a Claude subscription (OAuth) request on the 1-hour cache
+  // that the server answers with `anthropic-cache-keepalive: active`, a POST /v1/messages/cache_touch every 30 s keeps
+  // the cache while the session counts as active (a request or activity within the last hour). It is separate from
+  // omp's cache warmer (`providers.cacheWarming`, which re-sends the conversation); Cody has no cache warmer of its own.
+  "providers.anthropic.cacheKeepalive": {
+    since: [19, 4, 3],
+    note: "Off by default. Claude subscription chats only, and only when Anthropic offers it for the account. Turned on, the engine sends a tiny renewal call every 30 seconds while the chat counts as active (a message or activity within the last hour), so the 1-hour prompt cache stays warm instead of lapsing. It is not a model request and adds no tokens, but it keeps going while the chat sits open and idle for up to an hour after the last message. It runs alongside \"Cache Warming\" (which re-sends the conversation) rather than replacing it.",
   },
   "task.crossInstance": {
     since: RPC_MESH_SINCE,

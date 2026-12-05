@@ -3372,6 +3372,21 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           <textarea
             ref={textareaRef}
             className="composer-textarea"
+            // iOS Safari guesses a field's purpose from its placeholder and
+            // surroundings; the "@" in ours sometimes made it treat the
+            // composer as an email/address field, swapping the keyboard's
+            // predictions for AutoFill and switching autocorrect off. Say
+            // plainly that this is free text with autocorrect on.
+            name="cody-message"
+            autoComplete="off"
+            autoCorrect="on"
+            autoCapitalize="sentences"
+            spellCheck
+            inputMode="text"
+            enterKeyHint="send"
+            data-form-type="other"
+            data-lpignore="true"
+            data-1p-ignore="true"
             value={value}
             onChange={(e) => {
               setValue(e.target.value);
