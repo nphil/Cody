@@ -11,6 +11,7 @@ import { Check, Loader2, LogIn, RefreshCw } from "lucide-react";
 import { useCallback, useState } from "react";
 import { toast } from "@/components/ui/toast";
 import { useSettingsRoute } from "@/hooks/useSettingsData";
+import { AntigravityApprovals } from "./AntigravityApprovals";
 import { useI18n } from "@/lib/i18n";
 import { ErrorNote } from "../account-controls";
 import { useSearchAnchor } from "../EngineRoster";
@@ -76,6 +77,7 @@ function SignInCard({ row }: { row: PerChatEngineRow }) {
         )}
         {row.signedIn && <span style={{ fontSize: 11, color: "var(--text-dim)" }}>{tn("perChat.signIn.models", row.models.length)}</span>}
       </div>
+      {row.id === "antigravity" && <AntigravityApprovals />}
       {error && <ErrorNote message={error} />}
       {signingIn && (
         <ProviderLoginFlow

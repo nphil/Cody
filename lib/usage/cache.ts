@@ -2,6 +2,7 @@ import { listOmpCredentialsKeepingLast, type OmpCredentialRow } from "../harness
 import { applyCredentialBlocks, applyCredentialOrder } from "./credential-order";
 import { fetchOmpUsageSnapshot, unavailableUsageSnapshot } from "./omp-usage";
 import { ALIBABA_TOKEN_PLAN_PROVIDER, fetchAlibabaTokenPlanUsage, type AlibabaUsageResult } from "./alibaba-usage";
+import { fetchAntigravityUsage } from "./antigravity-usage";
 import { carryForwardMissingAccounts, reserveLastGood, type GoodReading } from "./last-good";
 import { withOutdatedReadings } from "./reading-age";
 import { recordQuotaReadings } from "./quota-history";
@@ -25,9 +26,11 @@ import type { UsageSnapshot } from "./types";
  * than silence, so the UI can offer to connect it instead of showing a gap.
  */
 async function loadUsageSnapshot(): Promise<UsageSnapshot> {
-  const [engine, alibaba] = await Promise.all([
+  const [engine, alibaba, antigravity] = await Promise.all([
     fetchOmpUsageSnapshot(),
     fetchAlibabaTokenPlanUsage().catch((): AlibabaUsageResult => ({ unavailable: true, reason: "failed" })),
+    // Display only, and a no-op unless agy is installed and signed in.
+    fetchAntigravityUsage().catch(() => null),
   ]);
   let snapshot = engine;
   if (snapshot.available) {
@@ -45,17 +48,17 @@ async function loadUsageSnapshot(): Promise<UsageSnapshot> {
     // The calibration history (quota-history.ts) is fed from the engine's own read only, never from a test's loader seam or a carried-over account.
     recordQuotaReadings(snapshot, Date.now());
   }
-  if ("account" in alibaba) {
-    // A provider the engine cannot see still makes the snapshot available:
-    // otherwise a machine with only a Token Plan would report "no quota".
-    return { ...snapshot, available: true, accounts: [...snapshot.accounts, alibaba.account] };
-  }
+  // Providers the engine cannot see still make the snapshot available:
+  // otherwise a machine with only a Token Plan would report "no quota".
+  const extra = [...("account" in alibaba ? [alibaba.account] : []), ...(antigravity ? [antigravity] : [])];
+  const unavailableProviders = "account" in alibaba
+    ? snapshot.unavailableProviders
+    : [...(snapshot.unavailableProviders ?? []), { provider: ALIBABA_TOKEN_PLAN_PROVIDER, reason: alibaba.reason }];
   return {
     ...snapshot,
-    unavailableProviders: [
-      ...(snapshot.unavailableProviders ?? []),
-      { provider: ALIBABA_TOKEN_PLAN_PROVIDER, reason: alibaba.reason },
-    ],
+    available: snapshot.available || extra.length > 0,
+    accounts: [...snapshot.accounts, ...extra],
+    ...(unavailableProviders ? { unavailableProviders } : {}),
   };
 }
 

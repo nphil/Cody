@@ -1,3 +1,4 @@
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import path from "path";
 import { interactiveBridgeServers } from "../display/engine-tools";
@@ -11,6 +12,7 @@ import {
 } from "./antigravity-login";
 import { getEngineVersion, getToolsDir, invalidateEngineBinCache, probeEngineVersion, resolveEngineBin } from "./engine-bin";
 import type { PerChatAdmin } from "./per-chat";
+import { getAgentDir } from "../omp/paths";
 import { createPerChatModelCache, probeAcpModels } from "./per-chat-models";
 import type { EngineSession, EngineSessionOptions, HarnessAdapter, PerChatEngine, PerChatModel } from "./types";
 
@@ -35,6 +37,7 @@ import type { EngineSession, EngineSessionOptions, HarnessAdapter, PerChatEngine
 const ENGINE_ID = "antigravity";
 const ENGINE_NAME = "Antigravity";
 const MODELS_FILE = "cody-antigravity-models.json";
+const MODE_FILE = "cody-antigravity-mode.json";
 
 
 /** Antigravity's binary: CODY_AGY_BIN, then <toolsDir>/bin/agy, then PATH. */
@@ -71,6 +74,32 @@ export function refreshAntigravityModels(): Promise<number> {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Remembered approval mode
+
+/** The mode the person last picked in a Cody chat, kept server-side so the next chat starts there. */
+function modeFile(): string {
+  return path.join(getAgentDir(), MODE_FILE);
+}
+
+function rememberedMode(): string | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(modeFile(), "utf8"));
+    const mode = parsed && typeof parsed === "object" ? (parsed as { mode?: unknown }).mode : null;
+    return typeof mode === "string" && mode ? mode : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberMode(mode: string): void {
+  try {
+    mkdirSync(getAgentDir(), { recursive: true });
+    writeFileSync(modeFile(), `${JSON.stringify({ mode })}\n`);
+  } catch {
+    // The choice still applies to this chat; it just is not remembered.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Adapter
@@ -96,6 +125,14 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
       usageUpdates: true,
       titleUpdates: true,
       promptSteers: true,
+      // agy's own approval modes, set through its `mode` config option. Only a mode the
+      // person picked in Cody is re-applied; otherwise agy's own settings decide.
+      modeConfigOption: true,
+      preferredMode: rememberedMode,
+      onModeChosen: rememberMode,
+      modeNames: { auto: "Auto: no approvals" },
+      subagentEvents: true,
+      traceByDefault: true,
       authRequiredMessage: ANTIGRAVITY_SIGN_IN_HINT,
       setupHint: `${ANTIGRAVITY_SIGN_IN_HINT}, then try again.`,
       onConfigOptions: recordAntigravityOptions,
@@ -160,7 +197,8 @@ export const antigravityHarness: HarnessAdapter = {
     chatExtras: false,
     fastMode: false,
     advisor: false,
-    subagents: false,
+    // Its helper agents ride the Subagents panel (acp-subagents.ts); no other omp extra comes with it.
+    subagents: true,
     providerLogin: true,
   },
   resolveBinary: agyBin,

@@ -61,6 +61,12 @@ export interface UsageWindow {
    * Absent for plain percentage windows.
    */
   amount?: UsageWindowAmount;
+  /**
+   * Normalized names (lowercase letters and digits) of the models this window's
+   * group covers, when the engine meters quota per model group (Antigravity).
+   * Absent: the window is not scoped to a model list.
+   */
+  models?: string[];
 }
 
 /** A money or credit meter's own numbers, in the engine's unit. */

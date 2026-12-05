@@ -1908,7 +1908,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
             <ComposerPanels
               todoPhases={todoPhases}
               planOverlay={planOverlay}
-              subagents={subagentsCapable && chatExtras ? subagents : []}
+              subagents={subagentsCapable ? subagents : []}
               onSelectSubagent={setSelectedSubagent}
               goal={goal}
               fallbackGoal={activeGoal}
