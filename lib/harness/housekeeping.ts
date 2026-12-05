@@ -3,6 +3,7 @@ import type { DiskAreaId } from "../disk/status";
 import { pruneUsageCache } from "../disk/usage";
 import { formatBytes } from "../format-bytes";
 import { pruneHandoffFiles } from "../handoff/store";
+import { pruneAcpTraces } from "./acp-trace";
 import { checkEngineDbIfDue, watchEngineCrashesForDbCheck } from "../omp/engine-db";
 import { sweepOmpTempFiles } from "../omp/temp-files";
 import { pruneQuotaHistory } from "../usage/quota-history";
@@ -32,6 +33,8 @@ export interface HousekeepingJobs {
   engineDb?: () => Promise<void>;
   /** Removes handoff transcripts (lib/handoff) older than 14 days. */
   handoffs?: () => Promise<{ removed: number; bytes: number }>;
+  /** Removes ACP update traces (CODY_ACP_TRACE) older than 3 days. */
+  acpTraces?: () => Promise<{ removed: number; bytes: number }>;
 }
 
 const DEFAULT_JOBS: HousekeepingJobs = {
@@ -43,6 +46,7 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   ompTemp: () => sweepOmpTempFiles(),
   engineDb: () => checkEngineDbIfDue(),
   handoffs: () => pruneHandoffFiles(),
+  acpTraces: async () => pruneAcpTraces(),
 };
 
 const AREA_LABELS: Record<DiskAreaId, string> = { tmp: "temp disk", data: "data disk" };
@@ -99,6 +103,12 @@ async function runOnce(trigger: JanitorTrigger, jobs: HousekeepingJobs): Promise
     }
   } catch (error) {
     console.warn(`[Cody] handoff cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const pruned = await jobs.acpTraces?.();
+    if (pruned && pruned.removed > 0) console.log(`[Cody] housekeeping: removed ${pruned.removed} old ACP trace file(s)`);
+  } catch (error) {
+    console.warn(`[Cody] ACP trace cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
     await jobs.engineDb?.();

@@ -413,7 +413,9 @@ function accountPositionLabel(position: number): string {
  *  has more than one — e.g. "Claude · Secondary". Built from the provider id
  *  and ORIGINAL snapshot position only, so it never touches `label`/`identity`. */
 function brandedAccountLabel(accounts: UsageAccount[], account: UsageAccount): string {
-  const brand = brandAccountLabel(account.provider, account.provider);
+  const branded = brandAccountLabel(account.provider, account.provider);
+  // A provider with no brand of its own (Antigravity) reads as the engine's label, not its raw id.
+  const brand = branded === account.provider ? account.label : branded;
   const siblings = accounts.filter((candidate) => candidate.provider === account.provider);
   return siblings.length > 1 ? `${brand} · ${accountPositionLabel(siblings.indexOf(account))}` : brand;
 }

@@ -1,0 +1,122 @@
+/**
+ * Antigravity (agy) quota, for the top-bar ring and popover. DISPLAY ONLY.
+ *
+ * agy reports it through its own command, `agy usage --json`, as groups of
+ * models (`command.data.groups[]`), each with a weekly and a 5-hour bucket
+ * that states how much is REMAINING. Cody flips that to "used", like every
+ * other window it shows, and merges one "Antigravity" account into the shared
+ * snapshot beside omp's accounts (see `loadUsageSnapshot`).
+ *
+ * Nothing here may steer a request. The account's provider id is
+ * `antigravity`, which `usageProviderFor` (provider-map.ts) deliberately does
+ * not map to the engine, so routing, the model picker's "limit reached" mark
+ * and scheduled sends never see these numbers; only the composer ring asks
+ * for them, through `usageDisplayProviderFor`.
+ *
+ * Zero footprint: nothing is spawned unless agy is installed AND signed in,
+ * and the one `agy usage --json` call is shared with the sign-in status
+ * (antigravity-login.ts, cached for a minute), so the Providers hub and the
+ * ring together cost one spawn a minute.
+ */
+
+import { readAgySignIn, readAgyUsageText } from "../harness/antigravity-login";
+import { resolveEngineBin } from "../harness/engine-bin";
+import { deriveUsageWindowState } from "./omp-usage";
+import { modelNameKey } from "./quota-tiers";
+import type { UsageAccount, UsageWindow } from "./types";
+
+export const ANTIGRAVITY_USAGE_PROVIDER = "antigravity";
+
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+const WINDOWS: Record<string, { label: string; ms: number }> = {
+  "5h": { label: "5-hour", ms: FIVE_HOURS_MS },
+  weekly: { label: "Weekly", ms: ONE_WEEK_MS },
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** agy prints the Unix epoch for "never used / not started"; that is no reset time. */
+function toReset(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const at = Date.parse(value);
+  return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : null;
+}
+
+/** "Models within this group: A, B, C" → the normalized names. */
+function groupModels(description: unknown): string[] {
+  if (typeof description !== "string") return [];
+  const list = description.includes(":") ? description.slice(description.indexOf(":") + 1) : description;
+  return list.split(",").map(modelNameKey).filter(Boolean);
+}
+
+function slug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "group";
+}
+
+/**
+ * agy's usage JSON as one account, or null when it carries no measurable
+ * window. A bucket without a usable fraction is skipped, never read as 0%:
+ * an empty gauge would paint headroom nobody measured.
+ */
+export function parseAgyUsage(text: string, readAt: number, identity: string | null = null): UsageAccount | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const data = isRecord(parsed) && isRecord(parsed.command) ? parsed.command.data : null;
+  const groups = isRecord(data) && Array.isArray(data.groups) ? data.groups : [];
+  const windows: UsageWindow[] = [];
+  for (const group of groups) {
+    if (!isRecord(group) || typeof group.name !== "string" || !Array.isArray(group.buckets)) continue;
+    const models = groupModels(group.description);
+    for (const bucket of group.buckets) {
+      if (!isRecord(bucket)) continue;
+      const remaining = bucket.remaining_fraction;
+      if (typeof remaining !== "number" || !Number.isFinite(remaining)) continue;
+      const kind = typeof bucket.window === "string" ? WINDOWS[bucket.window] : undefined;
+      const used = Math.round((1 - Math.min(1, Math.max(0, remaining))) * 1000) / 10;
+      const bucketName = typeof bucket.name === "string" ? bucket.name : "Limit";
+      windows.push({
+        id: `${ANTIGRAVITY_USAGE_PROVIDER}:${typeof bucket.id === "string" && bucket.id ? bucket.id : `${slug(group.name)}:${slug(bucketName)}`}`,
+        label: `${group.name} · ${kind?.label ?? bucketName}`,
+        utilization: used,
+        resetsAt: toReset(bucket.reset_time),
+        state: deriveUsageWindowState(used),
+        windowMs: kind?.ms ?? null,
+        tier: null,
+        ...(models.length > 0 ? { models } : {}),
+      });
+    }
+  }
+  if (windows.length === 0) return null;
+  return {
+    provider: ANTIGRAVITY_USAGE_PROVIDER,
+    id: ANTIGRAVITY_USAGE_PROVIDER,
+    identity,
+    credentialId: null,
+    label: "Antigravity",
+    planType: null,
+    unlimited: false,
+    windows,
+    measuredAt: new Date(readAt).toISOString(),
+  };
+}
+
+/**
+ * Antigravity's account for the snapshot, or null when there is none to show:
+ * not installed (nothing runs), not signed in, or an unreadable answer.
+ */
+export async function fetchAntigravityUsage(now: number = Date.now()): Promise<UsageAccount | null> {
+  const bin = resolveEngineBin("agy", "AGY");
+  if (!bin) return null;
+  const signIn = await readAgySignIn(bin);
+  if (!signIn.signedIn) return null;
+  const text = await readAgyUsageText(bin);
+  return text ? parseAgyUsage(text, now, signIn.account) : null;
+}

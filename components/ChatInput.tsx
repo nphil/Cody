@@ -67,7 +67,7 @@ import { formatModelDisplayName } from "@/lib/model-display";
 import type { SessionActiveModel } from "@/lib/session-active-models";
 import { PromptProfileIndicator, type LocalModelProfileBody } from "./LocalModelProfile";
 import { QuotaPopover, buildQuotaView, isPrepaidProvider, modelLimitReached } from "./QuotaPopover";
-import { usageProviderFor } from "@/lib/usage/provider-map";
+import { usageDisplayProviderFor, usageProviderFor } from "@/lib/usage/provider-map";
 import { useScheduledMessages } from "@/hooks/useScheduledMessages";
 import { SendPill } from "./SendPill";
 import { ScheduledBar } from "./ScheduledBar";
@@ -2454,7 +2454,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // when the engine cannot be mapped with confidence (Pi, Hermes, anything
   // `usageProviderFor` does not cover) — the ring then has nothing honest to
   // gauge, rather than borrowing whichever account happens to sort first.
-  const quotaUsageProvider = quotaProvider ? usageProviderFor(engineId, quotaProvider) : null;
+  const quotaUsageProvider = quotaProvider ? usageDisplayProviderFor(engineId, quotaProvider) : null;
   const quota = React.useMemo(
     () => buildQuotaView(
       usageSnapshot,

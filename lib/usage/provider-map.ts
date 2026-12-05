@@ -6,6 +6,9 @@
  * which wait on the SAME answer to "has this model's quota refilled?".
  */
 
+/** Antigravity's engine id: the one engine whose quota is displayed but never routed on. */
+const ANTIGRAVITY_ENGINE = "antigravity";
+
 /** The founding engine's id (components/SettingsTabs `OMP_ENGINE_ID`). Repeated here because lib/ never imports from components/. */
 const OMP_ENGINE = "omp";
 
@@ -35,4 +38,15 @@ export function usageProviderFor(engineId: string | null | undefined, modelProvi
   if (engineId === OMP_ENGINE) return modelProvider;
   if (!engineId || modelProvider !== engineId) return null;
   return ACP_ENGINE_USAGE_PROVIDER[engineId] ?? null;
+}
+
+/**
+ * The usage-provider id whose numbers the composer RING may DRAW for a model:
+ * everything `usageProviderFor` maps, plus Antigravity, whose quota is shown
+ * but never routed on. Routing, the model picker's "limit reached" mark and
+ * scheduled sends keep calling `usageProviderFor`, which answers null there.
+ */
+export function usageDisplayProviderFor(engineId: string | null | undefined, modelProvider: string): string | null {
+  if (engineId === ANTIGRAVITY_ENGINE && modelProvider === engineId) return ANTIGRAVITY_ENGINE;
+  return usageProviderFor(engineId, modelProvider);
 }

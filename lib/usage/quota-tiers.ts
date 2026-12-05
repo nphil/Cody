@@ -133,8 +133,26 @@ function blockCovers(window: UsageWindow, context: ScopeContext): boolean {
   return true;
 }
 
+/** Lowercase letters and digits only: "Gemini 4 Neon" and "gemini-4-neon" compare equal. */
+export function modelNameKey(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * Whether a model belongs to a quota group's model list. The group lists
+ * display names and the engine's own model id may carry a suffix (a thinking
+ * level, a date), so an id matches when it equals a name or extends one.
+ */
+export function modelInGroup(modelId: string, models: readonly string[]): boolean {
+  const key = modelNameKey(modelId);
+  return key !== "" && models.some((name) => key === name || key.startsWith(name));
+}
+
 function windowConstrains(window: UsageWindow, context: ScopeContext): boolean {
   if (window.source === "block") return blockCovers(window, context);
+
+  // A group window covers the models its group lists, and every model when none is named.
+  if (window.models && window.models.length > 0) return !context.modelId || modelInGroup(context.modelId, window.models);
 
   switch (context.provider) {
     case "openai-codex":

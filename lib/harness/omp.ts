@@ -98,9 +98,9 @@ export const ompHarness: HarnessAdapter = {
   // 19.4.0: audited on the real binary (settings schema +14/-6, the prompt, the
   // session entries, the Google catalog). Cody's RPC launch and packet types
   // stay compatible with 19.2; what moved is in docs/agents/session-runtime.md
-  // (omp 19.3.0 / 19.4.0) and docs/agents/settings.md. 19.4.1 and 19.4.4 were
-  // audited the same way (docs/agents/session-runtime.md "omp 19.4.4").
-  verifiedVersion: "19.4.4",
+  // (omp 19.3.0 / 19.4.0) and docs/agents/settings.md. 19.4.1, 19.4.4 and 19.4.5 were
+  // audited the same way (docs/agents/session-runtime.md "omp 19.4.5").
+  verifiedVersion: "19.4.5",
   capabilities: {
     liveSessions: true,
     models: true,

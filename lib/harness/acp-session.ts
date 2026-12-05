@@ -2,9 +2,12 @@ import { spawn, type ChildProcess } from "child_process";
 import { existsSync } from "fs";
 import { randomUUID } from "crypto";
 import { Readable, Writable } from "stream";
-import { ClientApp, ndJsonStream, PROTOCOL_VERSION, type ClientConnection } from "@agentclientprotocol/sdk";
+import { ClientApp, ndJsonStream, PROTOCOL_VERSION, type AnyMessage, type ClientConnection } from "@agentclientprotocol/sdk";
 import type { EngineEvent, EngineSession, EngineSessionOptions, EngineUsage } from "./types";
 import { engineSessionTitle, getEngineSession, upsertEngineSession } from "./engine-sessions";
+import { ACP_UPDATE_KINDS, closeMessage, translateSessionUpdate, type AcpStreamState, type AcpToolInfo } from "./acp-translate";
+import { recordAcpFrame } from "./acp-trace";
+import { AcpSubagents } from "./acp-subagents";
 import { EngineCommandError } from "./errors";
 import { engineChildEnv } from "./provider-keys";
 import { normalizeTimeZone } from "../time-zone";
@@ -60,6 +63,15 @@ export interface AcpEngineSpec {
    */
   readonly toolNameMetaPath?: readonly string[];
   /**
+   * Map the agent's own helper agents (Orchestrator hand-offs, invoke_subagent,
+   * browser_subagent, /teamwork) onto Cody's Subagents panel frames. The mapping
+   * is a tolerant guess at undocumented shapes (acp-subagents.ts); set only for
+   * an engine whose helpers have been seen to use it.
+   */
+  readonly subagentEvents?: boolean;
+  /** Record the shape-only ACP trace unless CODY_ACP_TRACE=0 (an engine whose owner cannot set env vars). Others need CODY_ACP_TRACE=1. */
+  readonly traceByDefault?: boolean;
+  /**
    * MCP servers to attach to the session, built per Cody session id.
    *
    * A function because the descriptor is session-scoped: Cody's display bridge
@@ -100,6 +112,21 @@ export interface AcpEngineSpec {
   /** Called with the model and thought-level selectors every time a session
    * opens or republishes them, so an adapter can cache what the account offers. */
   readonly onConfigOptions?: (surface: { models: AcpModelSurface | null; thought: AcpModelSurface | null }) => void;
+  /**
+   * Opt-in: when the agent publishes no `modes` field, a `mode` select in
+   * `configOptions` is the session's mode surface, switched with
+   * `session/set_config_option` (Antigravity's shape). Off for engines that
+   * publish both (Claude Code, Codex), which keep `modes` and `set_mode`.
+   */
+  readonly modeConfigOption?: boolean;
+  /** The mode the PERSON last chose for this engine, or null. Applied to every
+   * new and resumed session before the first prompt, through the same call a
+   * click in the composer makes. Cody never picks a mode on its own. */
+  readonly preferredMode?: () => string | null;
+  /** Called with the mode id each time the person picks one in the composer. */
+  readonly onModeChosen?: (modeId: string) => void;
+  /** Plain-words display names for mode ids, replacing the agent's own name. */
+  readonly modeNames?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -313,6 +340,28 @@ export function readSessionModelState(raw: unknown): AcpModelSurface | null {
 export interface AcpModeSurface {
   current: string;
   options: Array<{ id: string; name: string; description?: string }>;
+  /** Set when the modes came from a `mode` select in `configOptions` (see
+   * AcpEngineSpec.modeConfigOption); null/absent for the `modes` field. */
+  configId?: string | null;
+}
+
+/**
+ * The mode select out of `configOptions` (`category` or id `mode`). Used only
+ * for an engine that opts in, and only when the response has no `modes` field.
+ */
+export function readModeConfigSurface(raw: unknown): AcpModeSurface | null {
+  if (!Array.isArray(raw)) return null;
+  const option = raw.find((entry): entry is Record<string, unknown> =>
+    Boolean(entry) && typeof entry === "object" && (entry as Record<string, unknown>).type === "select"
+    && ((entry as Record<string, unknown>).category === "mode" || (entry as Record<string, unknown>).id === "mode"));
+  if (!option || typeof option.id !== "string" || typeof option.currentValue !== "string") return null;
+  const options = readSelectOptions(option.options).map(({ value, name, description }) => ({
+    id: value,
+    name,
+    ...(description ? { description } : {}),
+  }));
+  if (options.length === 0) return null;
+  return { current: option.currentValue, options, configId: option.id };
 }
 
 export function readModeSurface(response: unknown): AcpModeSurface | null {
@@ -377,8 +426,9 @@ type AcpPromptContent =
   | { type: "resource"; resource: { uri: string; mimeType?: string; text: string } };
 
 interface AcpMessage {
-  role: "user" | "assistant";
-  content: AcpPromptContent[];
+  role: string;
+  content: unknown;
+  [key: string]: unknown;
 }
 
 /** The steering extension's public response vocabulary. Both published
@@ -403,111 +453,7 @@ function webStreams(child: ChildProcess): { input: ReadableStream<Uint8Array>; o
   };
 }
 
-/** Text out of an ACP content block, ignoring shapes with nothing to render. */
-function blockText(block: unknown): string {
-  if (!block || typeof block !== "object") return "";
-  const candidate = block as { type?: unknown; text?: unknown };
-  return candidate.type === "text" && typeof candidate.text === "string" ? candidate.text : "";
-}
-
-/** Follow a path of keys through nested plain objects; anything that is not a
- * non-empty string at the end is "not there". */
-function readMetaString(meta: unknown, path: readonly string[]): string {
-  let current: unknown = meta;
-  for (const key of path) {
-    if (!current || typeof current !== "object") return "";
-    current = (current as Record<string, unknown>)[key];
-  }
-  return typeof current === "string" && current ? current : "";
-}
-
-/**
- * What to CALL a tool call, in descending order of trustworthiness: the path
- * the engine declared into its own `_meta`, then the schema's `name` (correct
- * where present, but marked UNSTABLE so it often is not), then `title` — which
- * is a human sentence and the last honest resort — then the tool KIND, so a
- * call with nothing at all still renders as "edit" rather than "undefined".
- */
-function toolCallName(call: Record<string, unknown>, metaPath?: readonly string[]): string {
-  const fromMeta = metaPath ? readMetaString(call._meta, metaPath) : "";
-  if (fromMeta) return fromMeta;
-  if (typeof call.name === "string" && call.name) return call.name;
-  if (typeof call.title === "string" && call.title) return call.title;
-  return String(call.kind ?? "tool");
-}
-
-/** What a translated `session/update` needs to know about the engine that sent
- * it. Data only — the module still names no engine. */
-export interface AcpTranslateOptions {
-  /** AcpEngineSpec.toolNameMetaPath. */
-  readonly toolNameMetaPath?: readonly string[];
-}
-
-/** Streaming state carried across chunks of one assistant message. ACP sends
- * text as a run of `agent_message_chunk` notifications with no explicit start
- * or end, so the first chunk opens the message and the turn boundary closes
- * it. */
-export interface AcpStreamState {
-  open: boolean;
-  text: string;
-}
-
-/**
- * One ACP `session/update` payload → the events Cody's UI speaks. Pure and
- * exported so the mapping is testable without a child process: the live
- * protocol is verified against a real ACP server, but every branch here is
- * pinned by unit tests.
- *
- * Unknown `sessionUpdate` kinds return NO events on purpose — ACP keeps
- * gaining variants, and an engine must not break on one it has not learned.
- */
-export function translateSessionUpdate(
-  update: unknown,
-  state: AcpStreamState,
-  options: AcpTranslateOptions = {},
-): EngineEvent[] {
-  if (!update || typeof update !== "object") return [];
-  const kind = (update as { sessionUpdate?: unknown }).sessionUpdate;
-
-  switch (kind) {
-    case "agent_message_chunk": {
-      const text = blockText((update as { content?: unknown }).content);
-      if (!text) return [];
-      const events: EngineEvent[] = [];
-      if (!state.open) {
-        state.open = true;
-        state.text = "";
-        events.push({ type: "message_start", role: "assistant" });
-      }
-      state.text += text;
-      events.push({ type: "message_update", delta: text, content: [{ type: "text", text: state.text }] });
-      return events;
-    }
-    case "agent_thought_chunk": {
-      const text = blockText((update as { content?: unknown }).content);
-      return text ? [{ type: "thinking", delta: text }] : [];
-    }
-    case "tool_call": {
-      const call = update as Record<string, unknown>;
-      return [{
-        type: "tool_execution_start",
-        toolCallId: typeof call.toolCallId === "string" ? call.toolCallId : "",
-        toolName: toolCallName(call, options.toolNameMetaPath),
-      }];
-    }
-    case "tool_call_update": {
-      const call = update as { toolCallId?: unknown; status?: unknown };
-      if (call.status !== "completed" && call.status !== "failed") return [];
-      return [{
-        type: "tool_execution_end",
-        toolCallId: typeof call.toolCallId === "string" ? call.toolCallId : "",
-        isError: call.status === "failed",
-      }];
-    }
-    default:
-      return [];
-  }
-}
+export { translateSessionUpdate, type AcpStreamState, type AcpTranslateOptions } from "./acp-translate";
 
 /**
  * A turn's token usage, from the `PromptResponse.usage` the agent returns when
@@ -604,6 +550,15 @@ export class AcpEngineSession implements EngineSession {
   /** Server-side observers (lib/notifications). A set of its own, never `listeners`: an observer is not a viewer. */
   private observers = new Set<(event: EngineEvent) => void>();
   private messages: AcpMessage[] = [];
+  /** Tool calls in flight, so an update names its call and a result carries its tool. */
+  private readonly tools = new Map<string, AcpToolInfo>();
+  /** The agent's helper agents, when the engine's spec maps them (subagentEvents). */
+  private readonly subagents: AcpSubagents | null;
+  /** Update kinds Cody did not render, counted so a missing feature shows up in one log line instead of as silence. */
+  private readonly droppedKinds = new Map<string, number>();
+  private droppedLogged = false;
+  /** True once this turn produced text or a tool call (an answer, or at least work). */
+  private turnVisible = false;
   private onDestroyCallback: (() => void) | null = null;
   private closeListeners = new Set<() => void>();
   private onIdentityChangeCallback: ((oldId: string, newId: string) => void) | null = null;
@@ -662,6 +617,21 @@ export class AcpEngineSession implements EngineSession {
     this.scratchDir = options.scratchDir ?? null;
     const known = options.sessionId ? getEngineSession(options.sessionId) : null;
     if (known?.engineSessionId) this.acpSessionId = known.engineSessionId;
+    this.subagents = spec.subagentEvents ? new AcpSubagents({ provider: spec.id, toolNameMetaPath: spec.toolNameMetaPath }) : null;
+  }
+
+  /** What a translated update needs to know about this session. */
+  private translateOptions() {
+    return { toolNameMetaPath: this.spec.toolNameMetaPath, provider: this.spec.id, model: this.models?.current, tools: this.tools };
+  }
+
+  /** Update kinds Cody had no rendering for, with counts. */
+  droppedUpdateKinds(): Record<string, number> {
+    return Object.fromEntries(this.droppedKinds);
+  }
+
+  liveSubagentFrames(): EngineEvent[] {
+    return this.subagents?.liveFrames() ?? [];
   }
 
   get sessionId(): string {
@@ -751,7 +721,8 @@ export class AcpEngineSession implements EngineSession {
   async send(command: Record<string, unknown>): Promise<unknown> {
     const type = typeof command.type === "string" ? command.type : "";
     if (!this._alive) throw new EngineCommandError(type, "Session is no longer running", "session_dead");
-    if (!SUPPORTED_COMMANDS.has(type) && !(type === "set_thinking_level" && this.spec.thoughtLevelOption)) {
+    const subagentCommand = this.subagents !== null && (type === "get_subagents" || type === "get_subagent_messages");
+    if (!SUPPORTED_COMMANDS.has(type) && !subagentCommand && !(type === "set_thinking_level" && this.spec.thoughtLevelOption)) {
       throw new EngineCommandError(
         type,
         `"${type}" is not supported by the ${this.spec.name} engine`,
@@ -775,6 +746,10 @@ export class AcpEngineSession implements EngineSession {
         return this.setThinkingLevel(command);
       case "get_state":
         return this.buildState();
+      case "get_subagents":
+        return { subagents: this.subagents?.snapshot() ?? [] };
+      case "get_subagent_messages":
+        return this.subagents?.page(String(command.subagentId ?? ""), Number(command.fromByte) || 0);
       default:
         return { messages: this.messages.map((message) => ({ ...message })) };
     }
@@ -973,7 +948,8 @@ export class AcpEngineSession implements EngineSession {
     const app = new ClientApp();
     this.registerHandlers(app);
     const { input, output } = webStreams(child);
-    const connection = app.connect(ndJsonStream(output, input));
+    const wire = ndJsonStream(output, input);
+    const connection = app.connect({ writable: wire.writable, readable: wire.readable.pipeThrough(this.sessionUpdateTap()) });
     this.connection = connection;
 
     const initialized = connection.agent.request("initialize", {
@@ -1012,7 +988,8 @@ export class AcpEngineSession implements EngineSession {
       try {
         const loaded = await connection.agent.request("session/load", { sessionId: this.acpSessionId, cwd: this.cwd, mcpServers });
         this.applyModelSurface(readModelSurface(loaded), { announce: false });
-        this.modes = readModeSurface(loaded);
+        this.openModeSurface(loaded);
+        await this.applyPreferredMode();
         this.openThoughtSurface(loaded);
         return;
       } catch {
@@ -1026,20 +1003,43 @@ export class AcpEngineSession implements EngineSession {
     // what the composer reads, and a picker that renders one turn late looks
     // like an engine with no models.
     this.applyModelSurface(readModelSurface(created), { announce: false });
-    this.modes = readModeSurface(created);
+    this.openModeSurface(created);
     this.openThoughtSurface(created);
     const newId = (created as { sessionId?: unknown }).sessionId;
     if (typeof newId === "string" && newId) {
       this.acpSessionId = newId;
       upsertEngineSession(this._sessionId, { engine: this.spec.id, engineSessionId: newId, cwd: this.cwd });
+      await this.applyPreferredMode();
     }
+  }
+
+  /**
+   * `session/update` never goes through the SDK. Its router parses every
+   * update against a strict schema BEFORE any handler runs: a frame of a kind
+   * the SDK does not list (or with a field shaped slightly differently) is
+   * answered "Invalid params" and silently never reaches Cody, so an agent's
+   * real output could vanish with nothing to count or trace. Reading it off the
+   * wire here keeps every frame, in order, for the tolerant translator.
+   */
+  private sessionUpdateTap(): TransformStream<AnyMessage, AnyMessage> {
+    return new TransformStream<AnyMessage, AnyMessage>({
+      transform: (message, controller) => {
+        const frame: unknown = message;
+        if (frame !== null && typeof frame === "object" && !("id" in frame) && "method" in frame && frame.method === "session/update") {
+          try {
+            this.handleUpdate(frame);
+          } catch (error) {
+            console.debug(`[Cody] ${this.spec.name} session ${this._sessionId}: a session/update could not be handled:`, error);
+          }
+          return;
+        }
+        controller.enqueue(message);
+      },
+    });
   }
 
   /** Client-side ACP methods the agent may call on Cody. */
   private registerHandlers(app: ClientApp): void {
-    app.onNotification("session/update", (ctx: unknown) => {
-      this.handleUpdate(ctx);
-    });
     app.onRequest("session/request_permission", (ctx: unknown) => this.requestPermission(ctx));
   }
 
@@ -1149,6 +1149,7 @@ export class AcpEngineSession implements EngineSession {
         this.thought = readThoughtSurface(frame.configOptions);
         this.reportConfigOptions();
       }
+      if (this.modes?.configId) this.followModeConfig(readModeConfigSurface(frame.configOptions));
       return;
     }
     if (frame.sessionUpdate === "current_model_update" && typeof frame.modelId === "string" && this.models) {
@@ -1171,6 +1172,11 @@ export class AcpEngineSession implements EngineSession {
    */
   private async setMode(command: Record<string, unknown>): Promise<Record<string, unknown>> {
     await this.ensureReady();
+    return this.switchMode(command);
+  }
+
+  /** setMode without waiting for readiness: the session open itself uses it. */
+  private async switchMode(command: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (!this.modes) {
       throw new EngineCommandError("set_mode", `${this.spec.name} did not offer modes for this session`, "unsupported");
     }
@@ -1183,10 +1189,67 @@ export class AcpEngineSession implements EngineSession {
     if (!connection || !this.acpSessionId) {
       throw new EngineCommandError("set_mode", `${this.spec.name} session is not ready`, "session_dead");
     }
-    await connection.agent.request("session/set_mode", { sessionId: this.acpSessionId, modeId: chosen.id });
-    this.modes = { ...this.modes, current: chosen.id };
+    if (this.modes.configId) {
+      const result = await connection.agent.request("session/set_config_option", {
+        sessionId: this.acpSessionId,
+        configId: this.modes.configId,
+        value: chosen.id,
+      });
+      const republished = readModeConfigSurface((result as { configOptions?: unknown } | null)?.configOptions);
+      this.modes = this.named(republished && republished.options.some((option) => option.id === chosen.id)
+        ? republished
+        : { ...this.modes, current: chosen.id });
+    } else {
+      await connection.agent.request("session/set_mode", { sessionId: this.acpSessionId, modeId: chosen.id });
+      this.modes = { ...this.modes, current: chosen.id };
+    }
     this.emit({ type: "mode_changed", modeId: chosen.id });
+    if (command.remember !== false) {
+      try {
+        this.spec.onModeChosen?.(chosen.id);
+      } catch {
+        // A remembered choice that cannot be saved must not undo the switch.
+      }
+    }
     return { modeId: chosen.id };
+  }
+
+  /** Adopt the modes of a session/new or session/load response. */
+  private openModeSurface(response: unknown): void {
+    const fromField = readModeSurface(response);
+    const surface = fromField ?? (this.spec.modeConfigOption
+      ? readModeConfigSurface((response as { configOptions?: unknown } | null)?.configOptions)
+      : null);
+    this.modes = surface ? this.named(surface) : null;
+  }
+
+  /** Apply the mode the person last chose, before the first prompt. */
+  private async applyPreferredMode(): Promise<void> {
+    let wanted: string | null = null;
+    try {
+      wanted = this.spec.preferredMode?.() ?? null;
+    } catch {
+      wanted = null;
+    }
+    if (!this.modes || !wanted || wanted === this.modes.current || !this.modes.options.some((option) => option.id === wanted)) return;
+    // The agent keeps whatever it had if this fails; the composer then shows
+    // the mode it reports, never the one that was only wished for.
+    await this.switchMode({ modeId: wanted, remember: false }).catch(() => {});
+  }
+
+  /** A republished `configOptions` set whose mode changed outside Cody. */
+  private followModeConfig(surface: AcpModeSurface | null): void {
+    if (!surface || !this.modes) return;
+    const next = this.named(surface);
+    const changed = next.current !== this.modes.current;
+    this.modes = next;
+    if (changed) this.emit({ type: "mode_changed", modeId: next.current });
+  }
+
+  private named(surface: AcpModeSurface): AcpModeSurface {
+    const names = this.spec.modeNames;
+    if (!names) return surface;
+    return { ...surface, options: surface.options.map((option) => (names[option.id] ? { ...option, name: names[option.id] } : option)) };
   }
 
   /**
@@ -1344,8 +1407,13 @@ export class AcpEngineSession implements EngineSession {
   private handleExtendedUpdate(update: unknown): void {
     if (!update || typeof update !== "object") return;
     const frame = update as Record<string, unknown>;
-    if (frame.sessionUpdate === "plan" && this.spec.planUpdates && Array.isArray(frame.entries)) {
-      const tasks = frame.entries.flatMap((entry): TodoPhase["tasks"] => {
+    const planEntries = frame.sessionUpdate === "plan"
+      ? frame.entries
+      : frame.sessionUpdate === "plan_update" && (frame.plan as { type?: unknown } | null | undefined)?.type === "items"
+        ? (frame.plan as { entries?: unknown }).entries
+        : undefined;
+    if (this.spec.planUpdates && Array.isArray(planEntries)) {
+      const tasks = planEntries.flatMap((entry): TodoPhase["tasks"] => {
         const item = entry as { content?: unknown; status?: unknown } | null;
         if (!item || typeof item.content !== "string" || !item.content) return [];
         const status = item.status === "completed" || item.status === "in_progress" ? item.status : "pending";
@@ -1353,6 +1421,16 @@ export class AcpEngineSession implements EngineSession {
       });
       this.plan = tasks.length > 0 ? [{ name: "Plan", tasks }] : [];
       this.emit({ type: "todo_auto_update" });
+    } else if (frame.sessionUpdate === "plan_removed" && this.spec.planUpdates) {
+      this.plan = [];
+      this.emit({ type: "todo_auto_update" });
+    } else if (frame.sessionUpdate === "compaction_update" && (frame.status === "in_progress" || frame.status === "failed")) {
+      const failed = frame.status === "failed";
+      this.emit({
+        type: "notice",
+        level: failed ? "warning" : "info",
+        message: failed ? `${this.spec.name} could not compact its conversation.` : `${this.spec.name} is compacting its conversation to free up context.`,
+      });
     } else if (frame.sessionUpdate === "usage_update" && this.spec.usageUpdates) {
       const used = frame.used;
       const size = frame.size;
@@ -1370,15 +1448,49 @@ export class AcpEngineSession implements EngineSession {
     const direct = payload as { update?: unknown; params?: { update?: unknown } };
     const update = direct.update ?? direct.params?.update;
     if (update === undefined) return;
+    const frame = update !== null && typeof update === "object" && !Array.isArray(update) ? (update as Record<string, unknown>) : null;
+    const kind = typeof frame?.sessionUpdate === "string" ? frame.sessionUpdate : "";
+    recordAcpFrame(this._sessionId, kind || "unknown", update, this.spec.traceByDefault === true);
     // Turn activity is the agent's first visible sign it took the prompt.
-    if (this.pendingDeliveries.size > 0 && !NON_TURN_UPDATES.has(String((update as { sessionUpdate?: unknown }).sessionUpdate))) {
+    if (this.pendingDeliveries.size > 0 && !NON_TURN_UPDATES.has(kind)) {
       for (const delivery of [...this.pendingDeliveries]) delivery.accept();
     }
     this.handleModelUpdate(update);
     this.handleExtendedUpdate(update);
-    for (const event of translateSessionUpdate(update, this.stream, { toolNameMetaPath: this.spec.toolNameMetaPath })) {
-      this.emit(event);
+    const options = this.translateOptions();
+    let events: EngineEvent[];
+    if (frame && this.subagents?.isInvocation(frame)) {
+      // The call stays a tool row in the chat and starts (or settles) a chip.
+      events = [...translateSessionUpdate(update, this.stream, options), ...this.subagents.noteInvocation(frame)];
+    } else {
+      events = (frame && this.subagents?.scoped(frame)) || translateSessionUpdate(update, this.stream, options);
     }
+    if (events.length === 0 && frame) this.countDropped(kind, frame);
+    for (const event of events) this.emitTranslated(event);
+  }
+
+  /** An update that produced nothing: unknown kinds, and message chunks whose content is a type Cody cannot draw. */
+  private countDropped(kind: string, frame: Record<string, unknown>): void {
+    let label = "";
+    if (!ACP_UPDATE_KINDS.has(kind)) label = kind || "unknown";
+    else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+      const content = frame.content as { type?: unknown } | null | undefined;
+      const type = typeof content?.type === "string" ? content.type : "none";
+      if (type !== "text") label = `${kind}:${type}`;
+    } else if (kind === "plan_update" && (frame.plan as { type?: unknown } | undefined)?.type !== "items") label = "plan_update:not_items";
+    if (label) this.droppedKinds.set(label, (this.droppedKinds.get(label) ?? 0) + 1);
+  }
+
+  /** Emit one translated event, banking finished messages for get_messages. */
+  private emitTranslated(event: EngineEvent): void {
+    if (event.type === "message_end" && event.message && typeof event.message === "object") {
+      this.messages.push(event.message as AcpMessage);
+    } else if (event.type === "tool_execution_start") {
+      this.turnVisible = true;
+    } else if (event.type === "message_update" && Array.isArray(event.content) && event.content.length > 0) {
+      this.turnVisible = true;
+    }
+    this.emit(event);
   }
 
   // --------------------------------------------------------------------------
@@ -1420,6 +1532,7 @@ export class AcpEngineSession implements EngineSession {
     this.emit({ type: "agent_start" });
     this.emit({ type: "turn_start" });
     this.promptsInFlight = 1;
+    this.turnVisible = false;
     this.turnSettled = Promise.withResolvers<void>();
     this.turn = this.runTurn(connection, prompt, delivery).finally(() => {
       this.turn = null;
@@ -1536,11 +1649,11 @@ export class AcpEngineSession implements EngineSession {
         await this.turnSettled?.promise;
         return;
       }
-      const answered = this.stream.open;
-      this.finishTurn();
-      if (usage) this.emit({ type: "usage_event", usage });
+      const answered = this.turnVisible;
       const stopReason = (result as { stopReason?: unknown }).stopReason;
       const reason = typeof stopReason === "string" ? stopReason : "end_turn";
+      this.finishTurn(reason === "cancelled");
+      if (usage) this.emit({ type: "usage_event", usage });
       // A turn that ends having said NOTHING leaves the user staring at their
       // own message wondering if anything happened. It is the normal shape of
       // an agent that has no model configured yet — the ACP layer sees a clean
@@ -1573,14 +1686,15 @@ export class AcpEngineSession implements EngineSession {
    * permission still outstanding dies with the turn that raised it: nothing
    * will act on the answer now, and leaving the card on screen invites a
    * click that does nothing. */
-  private finishTurn(): void {
+  private finishTurn(aborted = false): void {
     this.cancelPendingPermissions();
-    if (!this.stream.open) return;
-    const text = this.stream.text;
-    this.emit({ type: "message_end", content: [{ type: "text", text }] });
-    this.messages.push({ role: "assistant", content: [{ type: "text", text }] });
-    this.stream.open = false;
-    this.stream.text = "";
+    for (const event of closeMessage(this.stream, this.translateOptions())) this.emitTranslated(event);
+    for (const event of this.subagents?.settleAll(aborted ? "aborted" : "completed") ?? []) this.emit(event);
+    this.tools.clear();
+    if (this.droppedKinds.size > 0 && !this.droppedLogged) {
+      this.droppedLogged = true;
+      console.debug(`[Cody] ${this.spec.name} session ${this._sessionId}: dropped session/update kinds ${JSON.stringify(this.droppedUpdateKinds())} (CODY_ACP_TRACE=1 records their shapes; 0 switches an on-by-default trace off)`);
+    }
   }
 
   /** session/cancel is a notification: the in-flight prompt still resolves

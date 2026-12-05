@@ -16,8 +16,8 @@ import type { ProviderLoginList, ProviderLoginSurface, ProviderLoginUi } from ".
  */
 
 const STATUS_TIMEOUT_MS = 15_000;
-/** How long a sign-in answer is trusted: the Providers hub polls this. */
-const STATUS_TTL_MS = 30_000;
+/** How long an answer is trusted: the Providers hub and the usage ring both read it. */
+const STATUS_TTL_MS = 60_000;
 
 export const ANTIGRAVITY_PROVIDER_ID = "antigravity";
 export const ANTIGRAVITY_SIGN_IN_HINT = "Sign in to Antigravity in Settings → Providers";
@@ -27,10 +27,12 @@ export interface AgySignIn {
   account: string | null;
 }
 
-let cached: { at: number; bin: string; value: AgySignIn } | null = null;
+let cached: { at: number; bin: string; value: AgySignIn; raw: string | null } | null = null;
+let inFlight: { bin: string; promise: Promise<{ value: AgySignIn; raw: string | null }> } | null = null;
 
 export function invalidateAgySignIn(): void {
   cached = null;
+  inFlight = null;
 }
 
 /** The first account-looking string in agy's JSON, one level deep; secrets are never read. */
@@ -58,17 +60,40 @@ function readAccount(text: string): string | null {
   return scan(parsed, 1);
 }
 
+/**
+ * One `agy usage --json` call, shared. It answers two questions at once: is
+ * anyone signed in (it succeeds), and what is the quota (its output). Both
+ * readers use this entry, so the Providers hub and the usage ring together
+ * cost one spawn per minute, not one each.
+ */
+async function readAgyUsageCall(bin: string): Promise<{ value: AgySignIn; raw: string | null }> {
+  if (cached && cached.bin === bin && Date.now() - cached.at < STATUS_TTL_MS) return cached;
+  if (inFlight?.bin === bin) return inFlight.promise;
+  const { promise, resolve } = Promise.withResolvers<{ value: AgySignIn; raw: string | null }>();
+  inFlight = { bin, promise };
+  execFile(bin, ["usage", "--json"], { timeout: STATUS_TIMEOUT_MS, maxBuffer: 1024 * 1024, env: process.env, encoding: "utf8" }, (error, stdout) => {
+    const raw = String(stdout);
+    resolve(error ? { value: { signedIn: false, account: null }, raw: null } : { value: { signedIn: true, account: readAccount(raw) }, raw });
+  });
+  const result = await promise;
+  // An invalidation (a sign-in just finished) while this ran means the answer describes the old state.
+  if (inFlight?.promise === promise) {
+    inFlight = null;
+    cached = { at: Date.now(), bin, ...result };
+  }
+  return result;
+}
+
 /** Ask agy itself whether an account is signed in. Never throws; no binary means signed out. */
 export async function readAgySignIn(bin: string | null): Promise<AgySignIn> {
   if (!bin) return { signedIn: false, account: null };
-  if (cached && cached.bin === bin && Date.now() - cached.at < STATUS_TTL_MS) return cached.value;
-  const { promise, resolve } = Promise.withResolvers<AgySignIn>();
-  execFile(bin, ["usage", "--json"], { timeout: STATUS_TIMEOUT_MS, env: process.env, encoding: "utf8" }, (error, stdout) => {
-    resolve(error ? { signedIn: false, account: null } : { signedIn: true, account: readAccount(String(stdout)) });
-  });
-  const value = await promise;
-  cached = { at: Date.now(), bin, value };
-  return value;
+  return (await readAgyUsageCall(bin)).value;
+}
+
+/** agy's own `usage --json` text, or null when there is no binary or nobody is signed in. */
+export async function readAgyUsageText(bin: string | null): Promise<string | null> {
+  if (!bin) return null;
+  return (await readAgyUsageCall(bin)).raw;
 }
 
 export function antigravityLogins(resolveBin: () => string | null, afterLogin: () => void): ProviderLoginSurface {
