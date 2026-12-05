@@ -43,6 +43,9 @@ function coerce(setting: OmpSetting, raw: unknown): OmpSettingValue | undefined 
     case "number":
       return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
     case "enum": {
+      // omp 19.4.3 made `secrets.enabled` an enum (auto/on/off) and migrates an old boolean when it loads the file; the
+      // file itself keeps the boolean until omp next saves, so read it the way omp will.
+      if (typeof raw === "boolean" && setting.key === "secrets.enabled") return raw ? "on" : "off";
       if (typeof raw !== "string") return undefined;
       const allowed = allowedValues(setting);
       return !allowed || allowed.has(raw) ? raw : undefined;
