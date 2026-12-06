@@ -93,7 +93,7 @@ import {
   type AgentModelSwitch,
 } from "@/hooks/agent-model-switch";
 import { newSessionSpawnPlan } from "@/hooks/session-preset-state";
-import { engineFlagFor, isInteractiveOnlyChat, noteNewChatEngine, noteSessionEngine, useSessionEngine } from "@/hooks/useSessionEngine";
+import { engineFlagFor, getSessionEngineFacts, isInteractiveOnlyChat, noteNewChatEngine, noteSessionEngine, useSessionEngine } from "@/hooks/useSessionEngine";
 import { commitHandoff, currentHandoffFrom, removeHandoff } from "@/hooks/useHandoff";
 import { engineIdOfProvider, handoffFromToSend } from "@/lib/engine-capabilities";
 import {
@@ -3548,7 +3548,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // Only this (send-blocking) path announces a slow connect; the mount and
     // auto-reconnect paths call connectEvents directly and stay silent.
     const slowNotice = setTimeout(() => {
-      addNotice({ type: "info", message: translate("agentSession.startingAgent", { name: engineNameRef.current }) });
+      addNotice({ type: "info", message: translate("agentSession.startingAgent", { name: getSessionEngineFacts(sid)?.name ?? engineNameRef.current }) });
     }, EVENT_STREAM_SLOW_CONNECT_MS);
     let result: EventStreamConnectionResult;
     try {
@@ -5149,7 +5149,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       try {
         await ensureEventsConnected(sid);
       } catch (e) {
-        settle(classifyDeliveryOutcome({ status: null, error: e instanceof Error ? e.message : String(e) }));
+        // Nothing has been posted yet, so even an interactive-only chat may try again.
+        settle({ kind: "retry", detail: e instanceof Error ? e.message : String(e), unsent: true });
         return;
       }
     }
