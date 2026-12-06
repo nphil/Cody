@@ -141,7 +141,7 @@ export interface RawDeliveryResponse {
 export type DeliveryOutcome =
   | { kind: "success"; delivery: ServerDeliveryStatus; held?: boolean }
   | { kind: "pending" }
-  | { kind: "retry"; detail?: string }
+  | { kind: "retry"; detail?: string; /** Nothing was posted (the stream never connected): retrying cannot send the message twice. */ unsent?: true }
   | { kind: "blocked"; detail?: string }
   | { kind: "failed"; detail: string; origin: "server" };
 
@@ -204,7 +204,8 @@ export function applyOutcome(
           ? { ...entry, status: "failed", failureOrigin: "client", nextRetryAt: null, error: entry.error }
           : { ...entry, nextRetryAt: now + backoffDelayMs(entry.attempt) };
       case "retry":
-        if (entry.interactiveOnly) return { ...entry, status: "failed", failureOrigin: "client", nextRetryAt: null, error: outcome.detail ?? entry.error };
+        // An interactive-only chat never re-posts an attempt that may have reached it; one that never left this page is simply tried again.
+        if (entry.interactiveOnly && !outcome.unsent) return { ...entry, status: "failed", failureOrigin: "client", nextRetryAt: null, error: outcome.detail ?? entry.error };
         return shouldGiveUpRetrying(entry, now)
           ? { ...entry, status: "failed", failureOrigin: "client", nextRetryAt: null, error: outcome.detail ?? entry.error }
           : { ...entry, nextRetryAt: now + backoffDelayMs(entry.attempt), error: outcome.detail ?? entry.error };

@@ -731,6 +731,7 @@ export class AcpEngineSession implements EngineSession {
     }
     switch (type) {
       case "prompt":
+        this.nameChatAfterFirstPrompt(command);
         return this.deliverOnce(command, (delivery) => this.prompt(command, delivery));
       case "steer":
         return this.deliverOnce(command, (delivery) => this.steer(command, delivery));
@@ -752,6 +753,17 @@ export class AcpEngineSession implements EngineSession {
         return this.subagents?.page(String(command.subagentId ?? ""), Number(command.fromByte) || 0);
       default:
         return { messages: this.messages.map((message) => ({ ...message })) };
+    }
+  }
+
+  /** A chat made with no first message (the composer creates it before the person sends) is listed by its first prompt, as every other chat is. */
+  private nameChatAfterFirstPrompt(command: Record<string, unknown>): void {
+    const title = engineSessionTitle(typeof command.message === "string" ? command.message : "");
+    if (!title || getEngineSession(this._sessionId)?.title !== "") return;
+    try {
+      upsertEngineSession(this._sessionId, { engine: this.spec.id, title });
+    } catch {
+      // A sidecar write failure costs a sidebar label, never the message.
     }
   }
 
@@ -1335,7 +1347,13 @@ export class AcpEngineSession implements EngineSession {
       });
       this.applyModelSurface(readConfigOptionModels((result as { configOptions?: unknown }).configOptions) ?? { ...surface, current: chosen.value }, { announce: true });
       if (this.spec.thoughtLevelOption) {
-        this.thought = readThoughtSurface((result as { configOptions?: unknown }).configOptions) ?? this.thought;
+        // The response republishes every option the NEW model has: no thought
+        // option there means this model has no thinking levels (Antigravity's
+        // Orchestrator), so the old selector must go, or a later
+        // set_thinking_level is sent to a model that refuses it.
+        const republished = result && typeof result === "object" && "configOptions" in result ? result.configOptions : undefined;
+        this.thought = Array.isArray(republished) ? readThoughtSurface(republished) : this.thought;
+        this.reportConfigOptions();
       }
     } else {
       // `session/set_model` answers with an empty object; the agent confirms

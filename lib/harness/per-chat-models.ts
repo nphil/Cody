@@ -66,18 +66,20 @@ export function createPerChatModelCache(fileName: string): PerChatModelCache {
   }
 
   /**
-   * Thinking levels are only published for the model the session runs, so a
-   * model never seen running borrows the ladder of the one that was.
+   * Thinking levels are only published for the model the session runs: that
+   * model's answer is the truth, including "none" (Antigravity's Orchestrator
+   * has no levels). A model never seen running borrows the ladder of the one
+   * that was.
    */
   function record(surface: PerChatModelSurface): void {
     if (!surface.models || surface.models.options.length === 0) return;
     const previous = new Map(read().map((model) => [model.id, model]));
     const ladder = surface.thought?.options.map((option) => option.value) ?? [];
     const next: PerChatModel[] = surface.models.options.map((option) => {
-      const known = previous.get(option.value)?.thinkingLevels ?? [];
-      const levels = option.value === surface.models?.current && ladder.length > 0
+      const seen = previous.get(option.value);
+      const levels = option.value === surface.models?.current
         ? ladder
-        : known.length > 0 ? known : ladder;
+        : seen ? seen.thinkingLevels : ladder;
       return { id: option.value, name: option.name, thinkingLevels: levels };
     });
     const text = JSON.stringify({ models: next }, null, 2);
