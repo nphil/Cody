@@ -132,6 +132,7 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
       onModeChosen: rememberMode,
       modeNames: { auto: "Auto: no approvals" },
       subagentEvents: true,
+      replaysHistory: true,
       traceByDefault: true,
       authRequiredMessage: ANTIGRAVITY_SIGN_IN_HINT,
       setupHint: `${ANTIGRAVITY_SIGN_IN_HINT}, then try again.`,
@@ -211,4 +212,5 @@ export const antigravityHarness: HarnessAdapter = {
     void refreshAntigravityModels().catch(() => {});
   }),
   perChat,
+  replaysHistory: true,
 };

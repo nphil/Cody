@@ -172,7 +172,7 @@ async function engineSessionResponse(
   page: HistoryPageRequest | null,
   engine: SessionEngineInfo,
 ): Promise<NextResponse> {
-  const { messages, alive } = await readEngineMessages(id);
+  const { messages, alive, historyPending } = await readEngineMessages(id, { coldStart: true });
 
   let agent: { running: boolean; state?: unknown } | undefined;
   if (includeState) {
@@ -225,6 +225,8 @@ async function engineSessionResponse(
     context,
     ...(page ? { historyStats: computeHistoryStats(messages) } : {}),
     ...(agent ? { agent } : {}),
+    // The engine had not replayed its history yet: what is shown is Cody's saved copy, or nothing.
+    ...(historyPending ? { historyPending } : {}),
     engine,
   });
 }

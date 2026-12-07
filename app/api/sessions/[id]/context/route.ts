@@ -41,7 +41,7 @@ export async function GET(
     if (engineForSession(id).createSession) {
       const engine = resolveEngineSessionOr404(id, req);
       if ("response" in engine) return engine.response;
-      const { messages } = await readEngineMessages(id);
+      const { messages } = await readEngineMessages(id, { coldStart: true });
       const full: SessionContext = { messages, entryIds: [], thinkingLevel: "off", model: null, todoPhases: [] };
       if (!page) return NextResponse.json({ context: full });
       const paged = pageSessionContext(full, page, { engine: true });

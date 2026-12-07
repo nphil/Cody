@@ -8,6 +8,8 @@ import { engineSessionTitle, getEngineSession, upsertEngineSession } from "./eng
 import { ACP_UPDATE_KINDS, closeMessage, translateSessionUpdate, type AcpStreamState, type AcpToolInfo } from "./acp-translate";
 import { recordAcpFrame } from "./acp-trace";
 import { AcpSubagents } from "./acp-subagents";
+import { AcpHistoryBuilder } from "./acp-replay";
+import { writeEngineTranscript } from "./engine-transcript-cache";
 import { EngineCommandError } from "./errors";
 import { engineChildEnv } from "./provider-keys";
 import { normalizeTimeZone } from "../time-zone";
@@ -127,6 +129,14 @@ export interface AcpEngineSpec {
   readonly onModeChosen?: (modeId: string) => void;
   /** Plain-words display names for mode ids, replacing the agent's own name. */
   readonly modeNames?: Readonly<Record<string, string>>;
+  /**
+   * The agent replays the whole conversation as `session/update`s when a
+   * session is loaded (Antigravity). Cody keeps that replay as the chat's
+   * HISTORY (get_messages), never as a live run, and saves the list in its own
+   * store (engine-transcript-cache.ts) so a chat opened before the agent has
+   * started still paints. Off: a load's updates are handled as before.
+   */
+  readonly replaysHistory?: boolean;
 }
 
 /**
@@ -417,6 +427,9 @@ export function readThoughtSurface(raw: unknown): AcpModelSurface | null {
 
 /** Grace period between SIGTERM and SIGKILL when tearing a session down. */
 const KILL_GRACE_MS = 3_000;
+/** After `session/load` answers, a replay that was still arriving is waited for until it has been quiet this long, and never longer than the cap. */
+const REPLAY_QUIET_MS = 100;
+const REPLAY_QUIET_CAP_MS = 2_000;
 /** How much agent stderr is kept to explain a failed start. */
 const STDERR_TAIL_LIMIT = 4_000;
 
@@ -550,6 +563,12 @@ export class AcpEngineSession implements EngineSession {
   /** Server-side observers (lib/notifications). A set of its own, never `listeners`: an observer is not a viewer. */
   private observers = new Set<(event: EngineEvent) => void>();
   private messages: AcpMessage[] = [];
+  /** Collects the history a `session/load` replays; null outside a load. */
+  private replay: AcpHistoryBuilder | null = null;
+  private replayFrames = 0;
+  private lastReplayFrameAt = 0;
+  /** While set, `emit` says nothing: state absorbed from a replay is not news. */
+  private muted = false;
   /** Tool calls in flight, so an update names its call and a result carries its tool. */
   private readonly tools = new Map<string, AcpToolInfo>();
   /** The agent's helper agents, when the engine's spec maps them (subagentEvents). */
@@ -617,6 +636,8 @@ export class AcpEngineSession implements EngineSession {
     this.scratchDir = options.scratchDir ?? null;
     const known = options.sessionId ? getEngineSession(options.sessionId) : null;
     if (known?.engineSessionId) this.acpSessionId = known.engineSessionId;
+    // Rejected when the first start fails, whether or not anything was waiting on it.
+    this.connected.promise.catch(() => {});
     this.subagents = spec.subagentEvents ? new AcpSubagents({ provider: spec.id, toolNameMetaPath: spec.toolNameMetaPath }) : null;
   }
 
@@ -997,8 +1018,14 @@ export class AcpEngineSession implements EngineSession {
     if (this.acpSessionId) {
       // A known session resumes; an agent without loadSession says so and the
       // catch falls through to a fresh session rather than failing the chat.
+      const replay = this.spec.replaysHistory
+        ? new AcpHistoryBuilder({ toolNameMetaPath: this.spec.toolNameMetaPath, provider: this.spec.id }, this.replayInvocationCheck())
+        : null;
+      this.replay = replay;
+      this.replayFrames = 0;
       try {
         const loaded = await connection.agent.request("session/load", { sessionId: this.acpSessionId, cwd: this.cwd, mcpServers });
+        if (replay) await this.adoptReplay(replay);
         this.applyModelSurface(readModelSurface(loaded), { announce: false });
         this.openModeSurface(loaded);
         await this.applyPreferredMode();
@@ -1006,6 +1033,10 @@ export class AcpEngineSession implements EngineSession {
         return;
       } catch {
         this.acpSessionId = null;
+        // A load that failed part-way left no conversation to carry on from.
+        if (replay) this.messages = [];
+      } finally {
+        this.replay = null;
       }
     }
 
@@ -1022,6 +1053,57 @@ export class AcpEngineSession implements EngineSession {
       this.acpSessionId = newId;
       upsertEngineSession(this._sessionId, { engine: this.spec.id, engineSessionId: newId, cwd: this.cwd });
       await this.applyPreferredMode();
+    }
+  }
+
+  /** The replay's own view of which tool calls start a helper agent (the live one tracks real chips). */
+  private replayInvocationCheck(): (frame: Record<string, unknown>) => boolean {
+    if (!this.spec.subagentEvents) return () => false;
+    const helpers = new AcpSubagents({ provider: this.spec.id, toolNameMetaPath: this.spec.toolNameMetaPath });
+    return (frame) => {
+      if (!helpers.isInvocation(frame)) return false;
+      helpers.noteInvocation(frame);
+      return true;
+    };
+  }
+
+  /** Keep what the load replayed as the chat's history, once the replay has stopped arriving. */
+  private async adoptReplay(replay: AcpHistoryBuilder): Promise<void> {
+    // The updates normally come before the answer; one that trails it is still the replay.
+    if (this.replayFrames > 0) {
+      const started = Date.now();
+      while (Date.now() - this.lastReplayFrameAt < REPLAY_QUIET_MS && Date.now() - started < REPLAY_QUIET_CAP_MS) {
+        await new Promise((resolve) => setTimeout(resolve, REPLAY_QUIET_MS));
+      }
+    }
+    this.replay = null;
+    const history = replay.finish();
+    if (history.length === 0) return;
+    this.messages.unshift(...(history as AcpMessage[]));
+    this.persistTranscript();
+  }
+
+  /** Cody's own copy of the transcript, for a chat opened before the agent is up. */
+  private persistTranscript(): void {
+    if (this.spec.replaysHistory) writeEngineTranscript(this._sessionId, this.messages);
+  }
+
+  /**
+   * One update of a replay. Transcript kinds go to the history; the few
+   * state kinds (plan, context gauge, title) are applied without a word, as
+   * they would be live; everything else (model and mode changes, commands)
+   * is left to the load response, which is the agent's current truth.
+   */
+  private absorbReplayUpdate(update: unknown, kind: string): void {
+    this.replayFrames += 1;
+    this.lastReplayFrameAt = Date.now();
+    if (this.replay?.add(update)) return;
+    if (kind !== "plan" && kind !== "plan_update" && kind !== "plan_removed" && kind !== "usage_update" && kind !== "session_info_update") return;
+    this.muted = true;
+    try {
+      this.handleExtendedUpdate(update);
+    } finally {
+      this.muted = false;
     }
   }
 
@@ -1468,6 +1550,10 @@ export class AcpEngineSession implements EngineSession {
     if (update === undefined) return;
     const frame = update !== null && typeof update === "object" && !Array.isArray(update) ? (update as Record<string, unknown>) : null;
     const kind = typeof frame?.sessionUpdate === "string" ? frame.sessionUpdate : "";
+    if (this.replay) {
+      this.absorbReplayUpdate(update, kind);
+      return;
+    }
     recordAcpFrame(this._sessionId, kind || "unknown", update, this.spec.traceByDefault === true);
     // Turn activity is the agent's first visible sign it took the prompt.
     if (this.pendingDeliveries.size > 0 && !NON_TURN_UPDATES.has(kind)) {
@@ -1707,6 +1793,7 @@ export class AcpEngineSession implements EngineSession {
   private finishTurn(aborted = false): void {
     this.cancelPendingPermissions();
     for (const event of closeMessage(this.stream, this.translateOptions())) this.emitTranslated(event);
+    this.persistTranscript();
     for (const event of this.subagents?.settleAll(aborted ? "aborted" : "completed") ?? []) this.emit(event);
     this.tools.clear();
     if (this.droppedKinds.size > 0 && !this.droppedLogged) {
@@ -1799,6 +1886,7 @@ export class AcpEngineSession implements EngineSession {
   }
 
   private emit(event: EngineEvent): void {
+    if (this.muted) return;
     for (const listener of [...this.listeners]) {
       try {
         listener(event);

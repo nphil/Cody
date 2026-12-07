@@ -19,9 +19,10 @@
  * ring together cost one spawn a minute.
  */
 
-import { readAgySignIn, readAgyUsageText } from "../harness/antigravity-login";
+import { readAgyUsageCall } from "../harness/antigravity-login";
 import { resolveEngineBin } from "../harness/engine-bin";
 import { deriveUsageWindowState } from "./omp-usage";
+import { withoutElapsedWindows } from "./reading-age";
 import { modelNameKey } from "./quota-tiers";
 import type { UsageAccount, UsageWindow } from "./types";
 
@@ -108,15 +109,55 @@ export function parseAgyUsage(text: string, readAt: number, identity: string | n
   };
 }
 
+/** The newest reading agy actually gave, served again while a probe fails. */
+let lastGood: UsageAccount | null = null;
+
+/** Forget the last good reading (tests). */
+export function resetAntigravityUsage(): void {
+  lastGood = null;
+}
+
 /**
- * Antigravity's account for the snapshot, or null when there is none to show:
- * not installed (nothing runs), not signed in, or an unreadable answer.
+ * The last good reading, marked as carried over (the popover then says "Quota
+ * as of …", and after half an hour the cache marks it out of date with its
+ * age). Windows that have reset since are dropped, never shown as still spent;
+ * an account left with none says so by being outdated.
+ */
+function carriedReading(account: UsageAccount, now: number): UsageAccount {
+  const live = withoutElapsedWindows(account, now);
+  return {
+    ...live,
+    windowsStaleSince: account.measuredAt ?? new Date(now).toISOString(),
+    ...((live.windows ?? []).length === 0 ? { outdated: true as const } : {}),
+  };
+}
+
+/**
+ * Antigravity's account for the snapshot, or null when there is none to show.
+ *
+ * Null means exactly two things: agy is not installed, or agy answered that
+ * nobody is signed in. A probe that merely FAILED (timed out, crashed, network
+ * trouble, output nobody can read) says nothing about either, so the last good
+ * reading keeps standing in, labelled with when it was measured. Dropping the
+ * account on a failed probe is what made the usage ring vanish at random.
  */
 export async function fetchAntigravityUsage(now: number = Date.now()): Promise<UsageAccount | null> {
   const bin = resolveEngineBin("agy", "AGY");
-  if (!bin) return null;
-  const signIn = await readAgySignIn(bin);
-  if (!signIn.signedIn) return null;
-  const text = await readAgyUsageText(bin);
-  return text ? parseAgyUsage(text, now, signIn.account) : null;
+  if (!bin) {
+    lastGood = null;
+    return null;
+  }
+  const read = await readAgyUsageCall(bin);
+  if (read.status === "signed-out") {
+    lastGood = null;
+    return null;
+  }
+  if (read.status === "ok") {
+    const account = parseAgyUsage(read.raw, now, read.account);
+    if (account) {
+      lastGood = account;
+      return account;
+    }
+  }
+  return lastGood ? carriedReading(lastGood, now) : null;
 }

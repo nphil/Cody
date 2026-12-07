@@ -726,6 +726,13 @@ export interface HarnessAdapter {
    * lib/harness/session-engine.ts.
    */
   readonly perChat?: PerChatEngine;
+  /**
+   * The engine keeps a chat's history itself and replays it when a session is
+   * loaded (AcpEngineSpec.replaysHistory). A chat opened with no live session
+   * is then read by starting one, instead of showing an empty transcript
+   * (lib/engine-transcript.ts).
+   */
+  readonly replaysHistory?: boolean;
 }
 
 /** What a per-chat engine adds to HarnessAdapter (lib/harness/session-engine.ts). */
