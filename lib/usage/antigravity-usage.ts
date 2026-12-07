@@ -19,6 +19,7 @@
  * ring together cost one spawn a minute.
  */
 
+import { antigravityHarness } from "../harness/antigravity";
 import { readAgyUsageCall } from "../harness/antigravity-login";
 import { resolveEngineBin } from "../harness/engine-bin";
 import { deriveUsageWindowState } from "./omp-usage";
@@ -47,11 +48,30 @@ function toReset(value: unknown): string | null {
   return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : null;
 }
 
-/** "Models within this group: A, B, C" → the normalized names. */
-function groupModels(description: unknown): string[] {
+/**
+ * "Models within this group: A, B, C" → the normalized names, plus the ids of
+ * known models whose display name is one of them. The group lists display
+ * names ("Orchestrator (Carbon)") while a chat runs on agy's id
+ * ("gemini-pro-orchestrator"), and for the Orchestrator models neither
+ * contains the other, so the id has to come from agy's own id→name list.
+ */
+function groupModels(description: unknown, known: readonly AgyModelName[]): string[] {
   if (typeof description !== "string") return [];
   const list = description.includes(":") ? description.slice(description.indexOf(":") + 1) : description;
-  return list.split(",").map(modelNameKey).filter(Boolean);
+  const names = list.split(",").map(modelNameKey).filter(Boolean);
+  const ids = known.filter((model) => names.includes(modelNameKey(model.name))).map((model) => modelNameKey(model.id));
+  return [...new Set([...names, ...ids])].filter(Boolean);
+}
+
+/** One row of agy's model list: its id and the name its usage groups use. */
+export interface AgyModelName {
+  id: string;
+  name: string;
+}
+
+/** agy's model list as Cody last saw it (lib/harness/antigravity.ts), read only when a usage reading is parsed. */
+function loadAntigravityModelNames(): readonly AgyModelName[] {
+  return antigravityHarness.perChat?.cachedModels() ?? [];
 }
 
 function slug(value: string): string {
@@ -63,7 +83,7 @@ function slug(value: string): string {
  * window. A bucket without a usable fraction is skipped, never read as 0%:
  * an empty gauge would paint headroom nobody measured.
  */
-export function parseAgyUsage(text: string, readAt: number, identity: string | null = null): UsageAccount | null {
+export function parseAgyUsage(text: string, readAt: number, identity: string | null = null, known: readonly AgyModelName[] = []): UsageAccount | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -75,7 +95,7 @@ export function parseAgyUsage(text: string, readAt: number, identity: string | n
   const windows: UsageWindow[] = [];
   for (const group of groups) {
     if (!isRecord(group) || typeof group.name !== "string" || !Array.isArray(group.buckets)) continue;
-    const models = groupModels(group.description);
+    const models = groupModels(group.description, known);
     for (const bucket of group.buckets) {
       if (!isRecord(bucket)) continue;
       const remaining = bucket.remaining_fraction;
@@ -141,7 +161,7 @@ function carriedReading(account: UsageAccount, now: number): UsageAccount {
  * reading keeps standing in, labelled with when it was measured. Dropping the
  * account on a failed probe is what made the usage ring vanish at random.
  */
-export async function fetchAntigravityUsage(now: number = Date.now()): Promise<UsageAccount | null> {
+export async function fetchAntigravityUsage(now: number = Date.now(), knownModels: () => readonly AgyModelName[] = loadAntigravityModelNames): Promise<UsageAccount | null> {
   const bin = resolveEngineBin("agy", "AGY");
   if (!bin) {
     lastGood = null;
@@ -153,7 +173,7 @@ export async function fetchAntigravityUsage(now: number = Date.now()): Promise<U
     return null;
   }
   if (read.status === "ok") {
-    const account = parseAgyUsage(read.raw, now, read.account);
+    const account = parseAgyUsage(read.raw, now, read.account, knownModels());
     if (account) {
       lastGood = account;
       return account;
