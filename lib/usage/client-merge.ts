@@ -1,4 +1,4 @@
-import { LAST_GOOD_MAX_AGE_MS } from "./last-good";
+import { LAST_GOOD_MAX_AGE_MS, carryForwardMissingAccounts } from "./last-good";
 import { newestReadingTime, withOutdatedReadings } from "./reading-age";
 import type { UsageSnapshot } from "./types";
 
@@ -13,6 +13,11 @@ import type { UsageSnapshot } from "./types";
  * ever replaced by a newer good reading; a failed one marks it `stale`, and
  * says when the attempt failed, instead of erasing it.
  *
+ * An account the screen holds that a newer good reading does not mention (a
+ * restarted server whose first read of one engine failed) is kept for the same
+ * half hour the server keeps it, labelled with the reading it comes from
+ * (`carryForwardMissingAccounts`): one failed probe must not blink it out.
+ *
  * A reading kept on screen keeps ageing: whatever is returned has its
  * out-of-date marks refreshed against `now` (see `withOutdatedReadings`), so a
  * number the tab held for an hour is shown as an hour old, not as current.
@@ -23,7 +28,11 @@ export function mergeUsageRead(
   now: number = Date.now(),
 ): UsageSnapshot | null {
   if (!next) return previous ? withOutdatedReadings(previous, now) : null;
-  if (next.available) return withOutdatedReadings(next, now);
+  if (next.available) {
+    const readAt = previous?.available ? Date.parse(previous.fetchedAt) : Number.NaN;
+    const carried = previous?.available ? carryForwardMissingAccounts({ snapshot: previous, readAt: Number.isFinite(readAt) ? readAt : now }, next, now) : next;
+    return withOutdatedReadings(carried, now);
+  }
   if (!previous?.available) return next;
   // How old the reading is: its own newest measurement, else the moment the
   // server read it (an engine that prints no per-account time).

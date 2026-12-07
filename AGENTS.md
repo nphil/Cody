@@ -495,6 +495,7 @@ Details: docs/agents/engines.md
 - Bridge tools for Antigravity are the allow-list in `lib/display/engine-tools.ts`; an outbox row is never auto-resent; slash text is literal.
 - Not installed or `CODY_SECONDARY_ENGINES=0` means zero per-request work. Tests use the stub (`CODY_AGY_BIN`), never the real `agy` on Nitin's login.
 - Claude Code and Codex are per-chat engines too (`perChat.appWide: true`, `interactiveOnly: false`, full bridge tools, npm install/Remove via `per-chat-npm.ts`, models cached by `per-chat-models.ts`). They can still be the app-wide engine (existing installs, `CODY_HARNESS`; `canBeAppWide`), but the app-wide picker (`appWideChoices`) offers only omp and pi, plus the active one. Only `appWide: false` engines (Antigravity) are refused app-wide. Picker: each per-chat engine is ONE collapsed row.
+- Antigravity replays its whole history on `session/load`: `replaysHistory` keeps it as chat history (`acp-replay.ts`, never a run), saves it in `cody-engine-transcripts/`, and `readEngineMessages(id, { coldStart: true })` (session detail + context routes) starts an ended chat to read it. Details in engines.md.
 - Antigravity modes come from agy's `mode` option and are never forced; only a person's pick is remembered. The Approvals setting writes only `agentMode`/`toolPermission`. Its quota is display only (never in `usageProviderFor`). ACP frame-shape tracing is on by default for Antigravity only (`CODY_ACP_TRACE=0` off; `=1` for other ACP engines; see engines.md).
 - Details: docs/agents/engines.md
 

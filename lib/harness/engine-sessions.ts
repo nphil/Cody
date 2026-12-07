@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs
 import path from "path";
 import { getAgentDir } from "../omp/paths";
 import { isRecord } from "../type-guards";
+import { removeEngineTranscript, renameEngineTranscript } from "./engine-transcript-cache";
 
 /**
  * Cody's index of sessions owned by a non-omp engine.
@@ -153,6 +154,7 @@ export function renameEngineSession(oldSessionId: string, newSessionId: string):
   delete sessions[oldSessionId];
   sessions[newSessionId] = { ...sessions[newSessionId], ...row };
   writeEngineSessions({ version: 1, sessions });
+  renameEngineTranscript(oldSessionId, newSessionId);
   return sessions[newSessionId];
 }
 
@@ -163,6 +165,7 @@ export function removeEngineSession(sessionId: string): boolean {
   const sessions = { ...file.sessions };
   delete sessions[sessionId];
   writeEngineSessions({ version: 1, sessions });
+  removeEngineTranscript(sessionId);
   return true;
 }
 

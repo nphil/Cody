@@ -4,6 +4,7 @@ import { pruneUsageCache } from "../disk/usage";
 import { formatBytes } from "../format-bytes";
 import { pruneHandoffFiles } from "../handoff/store";
 import { pruneAcpTraces } from "./acp-trace";
+import { pruneEngineTranscripts } from "./engine-transcript-cache";
 import { checkEngineDbIfDue, watchEngineCrashesForDbCheck } from "../omp/engine-db";
 import { sweepOmpTempFiles } from "../omp/temp-files";
 import { pruneQuotaHistory } from "../usage/quota-history";
@@ -35,6 +36,8 @@ export interface HousekeepingJobs {
   handoffs?: () => Promise<{ removed: number; bytes: number }>;
   /** Removes ACP update traces (CODY_ACP_TRACE) older than 3 days. */
   acpTraces?: () => Promise<{ removed: number; bytes: number }>;
+  /** Removes saved engine chat transcripts (lib/harness/engine-transcript-cache) untouched for 30 days. */
+  engineTranscripts?: () => Promise<{ removed: number; bytes: number }>;
 }
 
 const DEFAULT_JOBS: HousekeepingJobs = {
@@ -47,6 +50,7 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   engineDb: () => checkEngineDbIfDue(),
   handoffs: () => pruneHandoffFiles(),
   acpTraces: async () => pruneAcpTraces(),
+  engineTranscripts: () => pruneEngineTranscripts(),
 };
 
 const AREA_LABELS: Record<DiskAreaId, string> = { tmp: "temp disk", data: "data disk" };
@@ -109,6 +113,12 @@ async function runOnce(trigger: JanitorTrigger, jobs: HousekeepingJobs): Promise
     if (pruned && pruned.removed > 0) console.log(`[Cody] housekeeping: removed ${pruned.removed} old ACP trace file(s)`);
   } catch (error) {
     console.warn(`[Cody] ACP trace cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const pruned = await jobs.engineTranscripts?.();
+    if (pruned && pruned.removed > 0) console.log(`[Cody] housekeeping: removed ${pruned.removed} old saved engine transcript(s)`);
+  } catch (error) {
+    console.warn(`[Cody] engine transcript cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
     await jobs.engineDb?.();
