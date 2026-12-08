@@ -25,8 +25,10 @@ Typecheck: `node_modules/.bin/tsc --noEmit`
 Lint: `npm run lint`  
 Tests: `npm test` (`scripts/test.mjs`) — runs the whole suite under a private
 `TMPDIR` that is deleted afterwards, because many tests `mkdtemp` and never
-remove what they made (one run used to leave ~50 dirs in `/tmp`). Add new test
-globs to its `SUITES` list.
+remove what they made (one run used to leave ~50 dirs in `/tmp`), and a private
+agent dir (a chat's own `PI_CODING_AGENT_DIR` is the REAL one). Add new test
+globs to its `SUITES` list. One file, same isolation: `npm test -- <file>`; a test that
+starts a session sets `PI_CODING_AGENT_DIR` itself (`PI_CONFIG_DIR` does not override it).
 **Never run `next build` during dev** — pollutes `.next/` and breaks `npm run dev`.
 
 The dev server needs the `omp` binary installed (on `PATH`, or set `CODY_OMP_BIN`).
@@ -115,6 +117,8 @@ app/api/
   internal/scheduled/route.ts  POST ACP scheduling tools
   internal/messaging/route.ts  POST ACP send_to_chat
   internal/model-switch/route.ts  POST ACP switch_model
+  internal/extras/route.ts  POST ACP cody_extras (on-demand toolsets, skills)
+  internal/server-tools/route.ts  POST ACP preview_screenshot/read_app_logs/forge
   auth/**  omp login flow via RPC; `unsupported` unless omp
   cwd/validate/route.ts  POST validate cwd
   cwd/browse/route.ts  GET list subdirectories
@@ -205,7 +209,7 @@ lib/
   forge/  code hosts: GitHub and Gitea
     config.ts  cody-forge.json: hosts, tokens, update source
     client.ts  fetch-based client over both hosts
-    tool.ts  `forge` host tool (omp only; lib/rpc-manager.ts, bin/cody-display-mcp.js)
+    tool.ts  `forge` host tool (omp via lib/rpc-manager.ts; ACP engines via lib/server-host-tools.ts)
   disk/  disk hygiene: scratch.ts, janitor.ts, sweep.ts, walk.ts, transcripts.ts, mentions.ts, gate.ts, status.ts, settings.ts; no `@/`
   machines/  top-bar meters + worker state; browser-safe types.ts/present.ts; server only proc.ts, cgroup.ts, ssh.ts, store.ts, sampler.ts, jobs.ts (job counts + checks on globalThis), memory.ts (pure memory rules), memory-store.ts (ledger `cody-worker-memory.json`), memory-watch.ts (this server's cgroup watch + `memoryHigh`); no `@/` (bin/cody-server.js)
   workers/  `run_on_worker`: definition.ts (the words the agent reads), access.ts (omp agents' token), tool.ts (parser + runOnWorker), run.ts (one job), scheduler.ts (FIFO queue), placement.ts, health.ts (check + monitor), facts.ts, files.ts, tarball.ts, transfer.ts, execute.ts, remote.ts (incl. same-path `JOB_WRAPPER`), shell.ts (the ssh seam), output.ts, progress.ts, local.ts, format.ts, live.ts, types.ts; no `@/`; tests use local-shell.mjs
@@ -222,6 +226,8 @@ lib/
     runner.ts  engine support, fallback chain, queue
   distill-preferences.ts  browser-local Distill preferences
   harness/  pluggable engine seam: adapters, transports, probe/install (docs/harnesses.md)
+    engine-mcp.ts  the one builder of ACP `mcpServers` (bridge, cody_extras, user mcp.json)
+    engine-extras.ts  server side of cody_extras (mounts singleton, skills lookup)
     housekeeping.ts  hourly cleanup: lib/disk/janitor.ts, lib/omp/temp-files.ts
     pi-settings.ts  pi settings from its docs/settings.md; HarnessAdapter.settings
     provider-catalog.ts  provider → env-var catalogue; providersForEngine()
@@ -246,6 +252,7 @@ lib/
   preview-url.ts  loopback preview URL normalize/extract/probe
   preview-autoopen.ts  when a mentioned URL auto-opens Preview
   preview-screenshot.ts  server-side Chromium capture of loopback apps
+  server-host-tools.ts  preview_screenshot/read_app_logs/forge: one definition + handler for omp AND the ACP bridge
   project-ordering.ts  pure project sort/group/activity helpers
   page-wake.ts  one debounced "page woke up" event (visible/focus/pageshow/online/resume/clock jump)
   live-stream.ts  EventSource that reopens after refusal/silence; reopen() on wake
@@ -456,7 +463,9 @@ hooks/
 bin/
   cody-server.js  custom server; /api/display/socket WS upgrade
   cody-engine-db.mjs  check/repair omp's agent.db in its own process
-  cody-display-mcp.js  stdio MCP server for Claude/Codex engines (incl. run_on_worker → /api/internal/workers)
+  cody-display-mcp.js  stdio MCP server for ACP engines (incl. run_on_worker → /api/internal/workers, forge/preview_screenshot/read_app_logs → /api/internal/server-tools)
+  cody-extras-mcp.js  stdio MCP `cody_extras` for ACP engines: load_tools + skill
+  engine-extras/  mounts.ts, skills.ts, service.ts: on-demand MCP toolsets and skills for ACP engines
   cody-pi-login.mjs  pi sign-in helper for lib/harness/pi-login.ts
   cody-omp-credentials.mjs  omp credential list/remove under Bun; never a token
   cody-omp-auth-api.mjs  AuthStorage surface for omp Bun helpers
@@ -492,7 +501,7 @@ Details: docs/agents/engines.md
 - A chat's engine is `engineForSession(id)`; without a per-chat row it MUST equal `getHarness()`. Never add `getHarness()` to a per-session path.
 - Google's terms (consumer login): only a person typing in an interactive client may drive `agy acp`. argv is exactly `agy acp`, no `_meta`/system prompt, never read agy's token file, never use omp's `antigravity-cli` provider.
 - No server-originated prompt (scheduled, send_to_chat, recovery, burn guard, plan keeper, session-acquire, model-switch) into an interactive-only chat: `lib/interactive-only.ts`, 409 `interactive_only`.
-- Bridge tools for Antigravity are the allow-list in `lib/display/engine-tools.ts`; an outbox row is never auto-resent; slash text is literal.
+- Antigravity gets the same tools and skills as an omp chat through ONE neutral path (`lib/harness/engine-mcp.ts` builds ACP `mcpServers`: bridge, `cody_extras`, user `mcp.json`; skills via `nativeSkillRoots`); no tool is withheld, the service that acts refuses any prompt into the chat. Rules in engines.md. An outbox row is never auto-resent; slash text is literal.
 - Not installed or `CODY_SECONDARY_ENGINES=0` means zero per-request work. Tests use the stub (`CODY_AGY_BIN`), never the real `agy` on Nitin's login.
 - Claude Code and Codex are per-chat engines too (`perChat.appWide: true`, `interactiveOnly: false`, full bridge tools, npm install/Remove via `per-chat-npm.ts`, models cached by `per-chat-models.ts`). They can still be the app-wide engine (existing installs, `CODY_HARNESS`; `canBeAppWide`), but the app-wide picker (`appWideChoices`) offers only omp and pi, plus the active one. Only `appWide: false` engines (Antigravity) are refused app-wide. Picker: each per-chat engine is ONE collapsed row.
 - Antigravity replays its whole history on `session/load`: `replaysHistory` keeps it as chat history (`acp-replay.ts`, never a run), saves it in `cody-engine-transcripts/`, and `readEngineMessages(id, { coldStart: true })` (session detail + context routes) starts an ended chat to read it. Details in engines.md.
@@ -557,6 +566,7 @@ Details: docs/agents/session-runtime.md
 - omp 19.4.1 (patch), audited on the real 19.4.1 binary beside 19.4.0 (docs/agents/session-runtime.md "omp 19.4.1", settings.md "Settings in omp 19.4.1"; `verifiedVersion` is now 19.4.1): +154 tokens on both the main chat and a helper (static text), loader unchanged (487 keys; `toolInterceptor.enabled` and `ssh.multiplexing` are shown). rpc sessions now join the agent mesh, and with `task.crossInstance` on, an rpc-ui child spawns the omp daemon: `lib/omp/cody-launch-defaults-cross-instance.yml` stays, and `isTerminalOnlySetting(key, engineVersion)` is false for that key from 19.4.1. A new visible (not hidden) `session-move` entry comes from `/move`; fixture `lib/fixtures/omp-19.4.1-session-entries.json`. The `task` result attributes and spawn-event fields were already in 19.4.0.
 - omp 19.4.2 / 19.4.3 / 19.4.4 (three patches), audited on the real 19.4.4 binary beside 19.4.1 (docs/agents/session-runtime.md "omp 19.4.4", settings.md "Settings in omp 19.4.4"; `verifiedVersion` is now 19.4.4): +929 bytes (about +232 tokens) on the main chat and +1,239 bytes (about +310 tokens) on a `task` helper, all static text. Loader unchanged (501 keys, +15 / -1). `images.autoResize` became `images.noAutoResize` (Cody never wrote it; only the 18.19 floor fixture keeps the old key); `secrets.enabled` is now an enum (`auto`/`on`/`off`) and `coerce()` in `lib/omp/settings-values.ts` reads a leftover boolean as `on`/`off` like omp's migration. Terminal-only now: `input.confirmExit/Clear/Interrupt`, `tools.approvalKeys`, `live.sleepPrevention`; `providers.anthropic.cacheKeepalive` has a note (omp's own 30-second renewal call, separate from `providers.cacheWarming`). RPC `switch_session` still takes `sessionPath` on 19.4.4 (and `sessionId`; sending BOTH is an error), 19.4.1 only reads the path: Cody has no sender, so nothing was changed and a future sender must send the path. Parallel tool calls interleave `tool_execution_start/end` frames; Cody keys running tools by `toolCallId` everywhere, so it is unaffected. No new session entry or custom type.
 - omp 19.4.5 (one patch), audited on the real 19.4.5 binary beside 19.4.4 (docs/agents/session-runtime.md "omp 19.4.5", settings.md "Settings in omp 19.4.5"; `verifiedVersion` is now 19.4.5): **no per-request token change** (main chat 44,284 bytes on both; a `task` helper 34,983 to 34,979 bytes). No RPC change (`modes/rpc` is byte-identical). Loader unchanged: +2 keys (`usage.refreshInterval`, `autolearn.maxTurns`) and `treeFilterMode` (already terminal-only) gained a `branches` choice and default. No Cody code change.
+- omp 19.4.9 (four patches, 19.4.6 to 19.4.9), audited on the real 19.4.9 binary beside 19.4.5 (docs/agents/session-runtime.md "omp 19.4.9", settings.md "Settings in omp 19.4.9"; `verifiedVersion` is now 19.4.9): per-request cost **main chat +130 bytes (about +33 tokens), `task` helper +270 bytes (about +68 tokens)**, all prompt wording. One Cody fix: omp now writes a taken-back queued prompt's own `prompt_result` (`aborted`) BEFORE it answers `remove_queued_message`, so `withdrawQueued` marks the row in `withdrawing` and the frame no longer fails it (the answer decides `withdrawn`). RPC otherwise additive: `get_state.continueShortcuts`, `prompt_result` for drops/queued edits, `session_settled` holds, JSON-line escaping of U+2028/2029. Settings +5 (`input.continueShortcuts` terminal-only, `relocateForeignReasoning`, `task.pendingJobs`, `task.agentMcp`, `exa.searchMode`), -1 (`encourageEdits`, now always on). New `custom` session entry `job_result` (not a message, nothing to hide).
 - omp 19.4.0 providers (docs/agents/engines.md "omp 19.4.0: providers and Google models"): the sign-in roster no longer lists the Gemini CLI and Antigravity sign-ins (`antigravity-cli` replaced them; omp's route is refused for chats since 0.83.0, Antigravity is its own per-chat engine; `google` is a Gemini API-key sign-in over RPC reading `GEMINI_API_KEY` only), and 19.4.0 rejects the WHOLE models.yml if any entry names `api: google-gemini-cli` (`CHAT_API_REMOVED_IN` in `lib/model-kinds.ts`, probed by `lib/model-kinds.test.mjs`, enforced by `validateModelsConfig(config, engineVersion)`). Stored credentials for providers the roster no longer lists show as removable "no longer offered by omp" rows. Moonshot reads only `MOONSHOT_API_KEY`; `KIMI_API_KEY` is Kimi Code's. Vendored `antigravity` mark; Gemma and `refuseless`/`verda` have none.
 - Retired sign-ins stay billable as plan logins for old transcripts: `RETIRED_SUBSCRIPTION_IDS` in `lib/statistics/billing.ts` (`google` and `google-vertex` pay per use, `antigravity-cli` subscription); `antigravity-cli` turns cost $0 ("included") and read as "Price unknown" in Statistics, a known low gap.
 - A `wait` call in flight gets the six-hour silence bound in `lib/run-recovery/supervisor.ts` (`waitInFlight`): omp 19.4 stretches an idle `wait` to 30 minutes and `wait.idleTimeout` `1h`/`none` can be silent longer, with no frame in between. `lib/openrouter/key.ts` reads `agent.db` with SQL and cannot read a credential omp sealed with `auth.encrypt` (OS-vault machines only; this host has none).
@@ -772,6 +782,7 @@ Details: docs/agents/session-runtime.md
 ### Sending during a run: one pipeline, an outbox, and no silent drops
 - Always send `prompt` with `streamingBehavior` to an existing session; a plain prompt while streaming is acked, then fails AgentBusyError — message vanishes.
 - Every send has `clientMessageId` and a ledger; never prune unsettled rows (reads `unknown`, gets resent); Resume/Retry check the ledger first, lookup failure never resends.
+- ACP engines (Antigravity, Claude Code, Codex): the browser draws a send's bubble only from a user `message_end`, which no ACP agent sends live. `AcpEngineSession.echoUserMessage` must emit one for every message handed to the agent (idle prompt, steer, `_session/steering`); a mid-turn non-`followUp` `prompt` routes to `steer`, never cancels the turn.
 - Outbox (`lib/outbox.ts`): a row always stays visible; settle by `cody_delivery` ID, never text.
 - Steers go at once; only follow-ups wait in `heldQueue`; Stop uses `abortRestoringQueue` (plain abort runs every queued message).
 - While `pausedOnWork` a follow-up is sent as queued at once; `heldQueue` only holds across a live run.

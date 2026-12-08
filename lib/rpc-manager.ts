@@ -9,15 +9,13 @@ import { ensureSessionScratch, listSessionScratch, noteScratchAlias, removeScrat
 import { aliasDisplaySession, publishDisplayRequest } from "./display/bus";
 import { startSharedBrowser } from "./display/shared-browser";
 import { isLoopbackHost } from "./display/ladder";
-import { ForgeError } from "./forge/client";
-import { FORGE_HOST_TOOL, runForgeTool } from "./forge/tool";
+import { FORGE_HOST_TOOL } from "./forge/tool";
 import { getHarness } from "./harness";
 import { engineForSession, OMP_ANTIGRAVITY_PROVIDER } from "./harness/session-engine";
 import type { EngineSession, EngineSessionOptions, HarnessAdapter, RpcUiSpawn } from "./harness/types";
 import { validateAgentImages } from "./image-attachments";
 import { inSendOrder, matchRestoredQueue, parseQueueRestore, readRestoredImages, type QueueRestore, type QueueRow, type ReturnedMessage, type StopRestoreOutcome } from "./queue-restore";
-import { APP_LOG_SHADOW_NOTE, DEFAULT_LIMIT, MAX_LIMIT, appLogNotice, formatAppLogDigest, markAppLogsRead, parseSince, readAppLogs } from "./logs/ring";
-import { APP_LOG_LEVELS, type AppLogQuery } from "./logs/types";
+import { appLogNotice } from "./logs/ring";
 import { isModelOnlyNote } from "./message-display";
 import { invalidateModelsCache } from "./models-cache";
 import { MAX_RPC_FRAME_BYTES } from "./omp/rpc-frame";
@@ -25,7 +23,7 @@ import { ModelUnrestorableError, RpcCommandError, RpcCommandTimeoutError, RpcPro
 import { readNativeSettings } from "./omp/settings-config";
 import { getSidebarChatsDir, getSessionDirNameForCwd } from "./omp/paths";
 import { linkIsolatedAgentDir } from "./omp/isolated-agent-dir";
-import { captureLoopbackScreenshot, ScreenshotError } from "./preview-screenshot";
+import { PREVIEW_SCREENSHOT_TOOL, READ_APP_LOGS_TOOL, findServerTool } from "./server-host-tools";
 import { cacheSessionPath, hasPersistedMessage, invalidateSessionListCache, readPersistedMessage, readSessionHeader } from "./session-reader";
 import { assistantReplyText, replyAsksUser } from "./reply-question";
 import { readRefusalPolicyConfig, writeRefusalPolicyConfig } from "./refusal/config";
@@ -383,19 +381,7 @@ export function sidebarAgentDir(): string {
  * self-hosted Gitea — settled here because the tokens live in this process and
  * must never reach an engine child's environment.
  */
-const SERVER_HOST_TOOLS: HostToolDefinition[] = [{
-  name: "preview_screenshot",
-  description: "Capture a screenshot of a web page served by a local dev server and see the rendered result. Use it after making UI changes to visually verify your work. Only loopback URLs (http://localhost:PORT or http://127.0.0.1:PORT) can be captured.",
-  parameters: {
-    type: "object",
-    properties: {
-      url: { type: "string", description: "Loopback URL to capture, e.g. http://localhost:3000" },
-      width: { type: "number", description: "Viewport width in px (default 1280)" },
-      height: { type: "number", description: "Viewport height in px (default 800)" },
-    },
-    required: ["url"],
-  },
-}, {
+const SERVER_HOST_TOOLS: HostToolDefinition[] = [PREVIEW_SCREENSHOT_TOOL, {
   name: "open_preview",
   description: "Open or refresh a running local web UI in Cody's Preview panel. Call after starting or restarting a dev server and whenever its URL changes. The URL must use localhost or 127.0.0.1.",
   parameters: {
@@ -419,19 +405,8 @@ const SERVER_HOST_TOOLS: HostToolDefinition[] = [{
     },
     required: ["url"],
   },
-}, {
-  name: "read_app_logs",
-  description: `Read the previewed app's browser console and failed network requests: uncaught exceptions, console.error/warn output, 4xx/5xx responses and refused connections. Returns a deduped digest, oldest first — identical repeated lines collapse into ONE entry with a count, so a render loop reads as one line rather than thousands. Call it after changing code and reloading the preview, and whenever another tool result reports new app errors. ${APP_LOG_SHADOW_NOTE}`,
-  parameters: {
-    type: "object",
-    properties: {
-      level: { type: "string", enum: [...APP_LOG_LEVELS], description: "Minimum severity: error, warning, info or debug. Omit for everything captured." },
-      since: { type: "string", description: "Only entries last seen since then: a relative age like 90s, 5m or 2h, or an ISO timestamp." },
-      grep: { type: "string", description: "Case-insensitive regular expression the message or URL must match." },
-      limit: { type: "number", description: `Newest N entries (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT}).` },
-    },
-  },
 },
+READ_APP_LOGS_TOOL,
 // Cross-session awareness. A main chat is regularly asked what ANOTHER
 // session is doing, and Cody is the only party that can answer: an engine's
 // own agent hub sees nothing but its own subagents. Shared verbatim with the
@@ -1221,6 +1196,13 @@ export class AgentSessionWrapper {
    * that answer maps it to `withdrawn` (the rest are failed as before).
    */
   private stopRestore: { deferred: Set<string> } | null = null;
+  /**
+   * Messages whose `remove_queued_message` is in flight. omp 19.4.9 writes the
+   * taken-back prompt's own `prompt_result` (`aborted`) before it answers the
+   * command, so the frame lands while the ledger row is still `queued`. The
+   * answer decides (`withdrawn`), not the frame.
+   */
+  private withdrawing = new Set<string>();
   /** This omp answered `Unknown command: abort_and_restore_queue` (before
    *  18.7): Stop keeps the plain abort without asking again. */
   private queueRestoreUnsupported = false;
@@ -2291,7 +2273,9 @@ export class AgentSessionWrapper {
           if (event.status === "error" && event.agentInvoked === false) {
             this.transitionDelivery(clientMessageId, "failed", error);
           } else if (event.status === "aborted" && entry?.status === "queued") {
-            if (this.stopRestore && !entry.held) this.stopRestore.deferred.add(clientMessageId);
+            if (this.withdrawing.has(clientMessageId)) {
+              // withdrawQueued settles it from omp's answer.
+            } else if (this.stopRestore && !entry.held) this.stopRestore.deferred.add(clientMessageId);
             else this.transitionDelivery(clientMessageId, "failed", STOPPED_BEFORE_READ);
           } else {
             this.transitionDelivery(clientMessageId, "delivered");
@@ -2927,18 +2911,11 @@ export class AgentSessionWrapper {
       this.sendHostToolResult({ type: "host_tool_result", id, result: { content: [{ type: "text", text }] } });
       return;
     }
-    if (toolName === "forge") {
-      try {
-        const text = await runForgeTool(event.arguments, { cwd: this.cwd, timeZone: this.messageTimeZone });
-        this.sendHostToolResult({ type: "host_tool_result", id, result: { content: [{ type: "text", text }] } });
-      } catch (error) {
-        // A ForgeError already reads as an instruction ("pass repo as
-        // owner/name", "HTTP 404"); anything else is a bug and says so.
-        const message = error instanceof ForgeError
-          ? error.message
-          : `Code host request failed: ${error instanceof Error ? error.message : String(error)}`;
-        this.sendHostToolResult({ type: "host_tool_result", id, isError: true, result: { content: [{ type: "text", text: message }] } });
-      }
+    // preview_screenshot, read_app_logs and forge: one definition and one handler (lib/server-host-tools.ts), shared with the ACP bridge.
+    const serverTool = findServerTool(toolName);
+    if (serverTool) {
+      const outcome = await serverTool.run(event.arguments, { sessionId: this._sessionId, cwd: this.cwd, timeZone: this.messageTimeZone });
+      this.sendHostToolResult({ type: "host_tool_result", id, ...(outcome.isError ? { isError: true } : {}), result: { content: outcome.content } });
       return;
     }
     if (toolName === "open_preview") {
@@ -3010,65 +2987,7 @@ export class AgentSessionWrapper {
       }
       return;
     }
-    if (toolName === "read_app_logs") {
-      const input = (typeof event.arguments === "object" && event.arguments !== null ? event.arguments : {}) as { level?: unknown; since?: unknown; grep?: unknown; limit?: unknown };
-      const requested = typeof input.level === "string" ? input.level : "";
-      const query: AppLogQuery = {
-        level: APP_LOG_LEVELS.find((candidate) => candidate === requested),
-        since: parseSince(input.since, Date.now(), this.messageTimeZone) ?? undefined,
-        grep: typeof input.grep === "string" && input.grep !== "" ? input.grep : undefined,
-        limit: typeof input.limit === "number" ? input.limit : undefined,
-      };
-      const digest = readAppLogs(this._sessionId, query);
-      // Reading is what clears the notice, and only the model's read does: a
-      // UI panel on the same ring must not silence it (see markAppLogsRead).
-      markAppLogsRead(this._sessionId);
-      this.sendHostToolResult({
-        type: "host_tool_result",
-        id,
-        result: { content: [{ type: "text", text: formatAppLogDigest(digest, query, this.messageTimeZone) }] },
-      });
-      return;
-    }
-    if (toolName !== "preview_screenshot") {
-      this.rejectUnexpectedHostTool(event);
-      return;
-    }
-    const args = (typeof event.arguments === "object" && event.arguments !== null ? event.arguments : {}) as { url?: unknown; width?: unknown; height?: unknown };
-    const url = typeof args.url === "string" ? args.url : "";
-    try {
-      const shot = await captureLoopbackScreenshot(url, {
-        width: typeof args.width === "number" ? args.width : undefined,
-        height: typeof args.height === "number" ? args.height : undefined,
-      });
-      const notice = appLogNotice(this._sessionId);
-      // A non-PNG result means the ladder had to trade fidelity for a payload
-      // that fits one engine message — say so, so the model reads the image for
-      // what it is (and knows a smaller viewport is the way to get crisp text).
-      const traded = shot.mimeType === "image/png"
-        ? ""
-        : " Re-encoded as WebP at this size so it fits one message to the engine.";
-      this.sendHostToolResult({
-        type: "host_tool_result",
-        id,
-        result: {
-          content: [
-            { type: "image", data: shot.data, mimeType: shot.mimeType },
-            { type: "text", text: `Screenshot of ${shot.url} at ${shot.width}x${shot.height}.${traded}${notice ? ` ${notice}` : ""}` },
-          ],
-        },
-      });
-    } catch (error) {
-      const message = error instanceof ScreenshotError
-        ? `${error.message}${error.hint ? ` ${error.hint}` : ""}`
-        : `Screenshot failed: ${error instanceof Error ? error.message : String(error)}`;
-      this.sendHostToolResult({
-        type: "host_tool_result",
-        id,
-        isError: true,
-        result: { content: [{ type: "text", text: message }] },
-      });
-    }
+    this.rejectUnexpectedHostTool(event);
   }
 
   /**
@@ -3796,6 +3715,7 @@ export class AgentSessionWrapper {
       return { withdrawn: false, reason: "already_sent" };
     }
     let images = submitted.images;
+    this.withdrawing.add(clientMessageId);
     try {
       const result = await this.proc.sendCommand<{ removed?: boolean; images?: unknown } | undefined>({
         type: "remove_queued_message",
@@ -3811,6 +3731,8 @@ export class AgentSessionWrapper {
     } catch (error) {
       if (isUnknownCommandError(error)) return { withdrawn: false, reason: "already_sent" };
       throw error;
+    } finally {
+      this.withdrawing.delete(clientMessageId);
     }
     this.transitionDelivery(clientMessageId, "withdrawn");
     return { withdrawn: true, text: submitted.message, images };

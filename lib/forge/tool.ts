@@ -16,14 +16,11 @@ import { listForgeHosts, matchForgeHostUrl, resolveForgeHost, type ForgeHost } f
  * `forge`: the agent's own access to the code host, GitHub or self-hosted
  * Gitea, without a `gh` binary and without github.com.
  *
- * Only omp sessions get it. It rides the same `set_host_tools` registration as
- * `preview_screenshot` (lib/rpc-manager.ts) and settles inside
- * the Cody server process, where the tokens live. Cody's ACP engines (Claude
- * Code, Codex) reach Cody through `bin/cody-display-mcp.js`, a standalone
- * script that holds no Cody state and talks back over capability-scoped HTTP;
- * giving it the forge would mean publishing a new authenticated HTTP surface
- * that proxies arbitrary code-host calls, which is a bigger blast radius than
- * this buys. So: omp sessions only, deliberately.
+ * It settles inside the Cody server process, where the tokens live, and never
+ * in an engine child. omp registers it with `set_host_tools`
+ * (lib/rpc-manager.ts); ACP engines reach it through the display bridge, which
+ * posts to the capability-scoped /api/internal/server-tools (one definition and
+ * one handler for both: lib/server-host-tools.ts).
  */
 
 const execFileAsync = promisify(execFile);

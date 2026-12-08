@@ -10,9 +10,3 @@ type Predicate = (sessionId: string) => boolean;
 export function interactiveOnlyRefusal(sessionId: string, isOnly: Predicate = isInteractiveOnlySession): string | null {
   return isOnly(sessionId) ? INTERACTIVE_ONLY_MESSAGE : null;
 }
-
-/** 409 body for an internal route given a capability whose chat is interactive-only, else null. */
-export function interactiveOnlyRouteResponse(sessionId: string, isOnly: Predicate = isInteractiveOnlySession): Response | null {
-  if (!isOnly(sessionId)) return null;
-  return Response.json({ error: INTERACTIVE_ONLY_MESSAGE, code: INTERACTIVE_ONLY_CODE }, { status: 409, headers: { "Cache-Control": "no-store" } });
-}

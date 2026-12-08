@@ -115,9 +115,11 @@ export function getEngineSession(sessionId: string): EngineSessionRow | null {
 }
 
 /**
- * Create or update one row. `createdAt` is stamped once and never rewritten;
- * `updatedAt` is stamped on every call, so this doubles as the "session had
- * activity" touch at the end of a turn.
+ * Create or update one row. `createdAt` is stamped once and never rewritten.
+ * `updatedAt` is stamped only when the row is created: a rename, a title or the
+ * engine's own id arriving is bookkeeping, not activity, and must not move the
+ * chat in the sidebar (omp's list ignores renames the same way). Activity goes
+ * through `touchEngineSession`.
  */
 export function upsertEngineSession(
   sessionId: string,
@@ -133,8 +135,23 @@ export function upsertEngineSession(
     title: patch.title ?? existing?.title ?? "",
     cwd: patch.cwd ?? existing?.cwd ?? "",
     createdAt: existing?.createdAt || patch.createdAt || now,
-    updatedAt: patch.updatedAt ?? now,
+    updatedAt: patch.updatedAt ?? (existing?.updatedAt || now),
   };
+  writeEngineSessions({ version: 1, sessions: { ...file.sessions, [sessionId]: row } });
+  return row;
+}
+
+/**
+ * The chat had activity (a message was sent, a turn ended): its row now sorts by
+ * that moment, which is what moves it up the sidebar's recent list. The one
+ * activity stamp every ACP engine shares (`AcpEngineSession`). Only a row that
+ * exists is touched; a chat the index does not know is never invented here.
+ */
+export function touchEngineSession(sessionId: string): EngineSessionRow | null {
+  const file = readEngineSessions();
+  const existing = file.sessions[sessionId];
+  if (!existing) return null;
+  const row: EngineSessionRow = { ...existing, updatedAt: new Date().toISOString() };
   writeEngineSessions({ version: 1, sessions: { ...file.sessions, [sessionId]: row } });
   return row;
 }

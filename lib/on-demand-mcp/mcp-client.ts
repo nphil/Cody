@@ -70,7 +70,8 @@ export function expandEnvVars(value: string, env: Record<string, string | undefi
   });
 }
 
-function stringMap(value: unknown, env: Record<string, string | undefined>): Record<string, string> {
+/** An `env` or `headers` table of a server definition with `${VAR}` expanded, the way omp reads it. Shared with the ACP builder (lib/harness/engine-mcp.ts). */
+export function expandConfigTable(value: unknown, env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {};
   if (!isRecord(value)) return out;
   for (const [key, raw] of Object.entries(value)) {
@@ -450,12 +451,12 @@ export async function connectMcp(config: OnDemandConfig, options: ConnectOptions
   const callTimeoutMs = typeof config.timeout === "number" && config.timeout > 0 ? config.timeout : DEFAULT_CALL_TIMEOUT_MS;
   let transport: Transport;
   if (kind === "stdio") {
-    const serverEnv = { ...env, ...stringMap(config.env, env) };
+    const serverEnv = { ...env, ...expandConfigTable(config.env, env) };
     const args = Array.isArray(config.args) ? config.args.filter((arg): arg is string => typeof arg === "string").map((arg) => expandEnvVars(arg, serverEnv)) : [];
     const cwd = typeof config.cwd === "string" && config.cwd ? expandEnvVars(config.cwd, serverEnv) : options.cwd;
     transport = new StdioTransport(expandEnvVars(String(config.command), serverEnv), args, cwd, serverEnv);
   } else if (kind === "http") {
-    transport = new HttpTransport(expandEnvVars(String(config.url), env), stringMap(config.headers, env));
+    transport = new HttpTransport(expandEnvVars(String(config.url), env), expandConfigTable(config.headers, env));
   } else {
     throw new Error("only stdio and http servers can be loaded on demand");
   }

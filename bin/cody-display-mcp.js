@@ -158,15 +158,36 @@ async function main() {
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(typeof body.error === "string" ? body.error : "HTTP " + response.status);
+    if (body.hardware === true) showHardwareTools();
     return typeof body.text === "string" ? body.text : "";
   }
 
   const server = new McpServer({ name: "cody-display", version: "1.0.0" });
-  // CODY_DISPLAY_TOOL_ALLOWLIST (comma-separated tool names) limits what is registered; unset = every tool.
-  const allowed = process.env.CODY_DISPLAY_TOOL_ALLOWLIST ? new Set(process.env.CODY_DISPLAY_TOOL_ALLOWLIST.split(",").map((name) => name.trim()).filter(Boolean)) : null;
-  if (allowed) {
-    const register = server.registerTool.bind(server);
-    server.registerTool = (name, ...rest) => (allowed.has(name) ? register(name, ...rest) : undefined);
+  // CODY_DISPLAY_DEVICE_TOOLS=when-attached: the hardware tools (about 10k tokens of schemas, in every request) are
+  // registered but hidden until a device_list reply says hardware is attached, then shown with tools/list_changed.
+  // This is omp's own rule (device_list always, the rest once hardware exists). Unset = every tool from the start.
+  const lazyHardware = process.env.CODY_DISPLAY_DEVICE_TOOLS === "when-attached";
+  const hardwareTools = [];
+  let collectingHardware = false;
+  const registerAll = server.registerTool.bind(server);
+  server.registerTool = (...registration) => {
+    const registered = registerAll(...registration);
+    if (collectingHardware) hardwareTools.push(registered);
+    return registered;
+  };
+  let hardwareShown = !lazyHardware;
+  function showHardwareTools() {
+    if (hardwareShown) return;
+    hardwareShown = true;
+    // enable() announces a changed list on every call (one per tool); the engine needs to hear it once.
+    const announce = server.sendToolListChanged.bind(server);
+    server.sendToolListChanged = () => undefined;
+    try {
+      for (const registered of hardwareTools) registered.enable();
+    } finally {
+      delete server.sendToolListChanged;
+    }
+    announce();
   }
   server.registerTool("open_preview", {
     title: "Open Cody Preview",
@@ -384,7 +405,8 @@ async function main() {
     }
   });
   server.registerTool("device_list", {
-    description: "List the Android tablet selected for this chat's server-side wireless tools, and the devices and capabilities of its attached browser (USB, serial and Bluetooth).",
+    description: "List the Android tablet selected for this chat's server-side wireless tools, and the devices and capabilities of its attached browser (USB, serial and Bluetooth)."
+      + (lazyHardware ? " Call this first when a task involves USB, serial, Bluetooth or an Android device: the hardware tools (device_open, device_flash, ble_gatt and the rest) appear in your tool list once hardware is attached." : ""),
     inputSchema: {},
   }, async () => {
     try {
@@ -394,8 +416,9 @@ async function main() {
       return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to list devices" }] };
     }
   });
+  collectingHardware = lazyHardware;
   server.registerTool("device_open", {
-    description: "Open a device: serial.open (baud default 115200) for a serial port, ble.connect for BLE, or usb.open for a raw USB device — dispatched from the device's kind.",
+    description: "Open a device: serial.open (baud default 115200) for a serial port, ble.connect for BLE, or usb.open for a raw USB device — dispatched from the device's kind. Opening a USB device also claims its interfaces and reports each one's class/subclass/protocol and endpoints, which is what makes usb_transfer usable without decoding descriptors first.",
     inputSchema: {
       device: z.string().optional().describe("Device id or a case-insensitive substring of its label; omit when exactly one device is attached."),
       baudRate: z.number().optional().describe("Serial only. Baud rate; defaults to 115200."),
@@ -403,6 +426,8 @@ async function main() {
       stopBits: z.number().optional().describe("Serial only. 1 or 2."),
       parity: z.enum(["none", "even", "odd"]).optional().describe("Serial only."),
       flowControl: z.enum(["none", "hardware"]).optional().describe("Serial only."),
+      configuration: z.number().optional().describe("USB only. Configuration value to select; defaults to the device's sole configuration."),
+      interface: z.number().optional().describe("USB only. Claim just this interface instead of every interface of the configuration — use it to leave a sibling interface to the OS. A named interface that cannot be claimed fails the open."),
     },
   }, async (input) => {
     try {
@@ -458,10 +483,10 @@ async function main() {
     }
   });
   server.registerTool("ble_gatt", {
-    description: 'Bluetooth GATT operations: "services" lists them, "read"/"write" need service and characteristic, "subscribe"/"unsubscribe" toggle notifications (which then arrive via device_read).',
+    description: 'Browser BLE GATT workbench: "discover" returns the accessible service/characteristic/descriptor tree, "trace" exports controlled GATT traffic, "read" is non-mutating, "write" needs service/characteristic plus text or base64, and subscription operations control notifications.',
     inputSchema: {
       device: z.string().optional().describe("Device id or a case-insensitive substring of its label; omit when exactly one device is attached."),
-      op: z.enum(["services", "read", "write", "subscribe", "unsubscribe"]).describe("GATT operation to perform."),
+      op: z.enum(["services", "discover", "trace", "read", "write", "subscribe", "unsubscribe"]).describe("GATT operation to perform."),
       service: z.string().optional().describe("GATT service UUID. Required for read, write, subscribe, unsubscribe."),
       characteristic: z.string().optional().describe("GATT characteristic UUID. Required for read, write, subscribe, unsubscribe."),
       text: z.string().optional().describe('UTF-8 text to write. For op "write", exactly one of text or base64 is required.'),
@@ -474,6 +499,31 @@ async function main() {
       return { content: [{ type: "text", text }] };
     } catch (error) {
       return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to perform the BLE operation" }] };
+    }
+  });
+  server.registerTool("usb_transfer", {
+    description: 'Raw USB on an opened device. A control transfer (pass request) interrogates or commands the device; a bulk/interrupt transfer (pass endpoint) moves data on one endpoint. direction "in" reads length bytes, "out" sends text or base64.',
+    inputSchema: {
+      device: z.string().optional().describe("Device id or a case-insensitive substring of its label; omit when exactly one device is attached."),
+      direction: z.enum(["in", "out"]).describe('"in" reads from the device, "out" sends to it.'),
+      request: z.number().optional().describe("Control transfer: the bRequest value. Presence of this field selects a control transfer."),
+      requestType: z.enum(["standard", "class", "vendor"]).optional().describe('Control transfer type; default "vendor".'),
+      recipient: z.enum(["device", "interface", "endpoint", "other"]).optional().describe('Control transfer recipient; default "device".'),
+      value: z.number().optional().describe("Control transfer wValue; default 0."),
+      index: z.number().optional().describe("Control transfer wIndex; default 0."),
+      endpoint: z.number().optional().describe("Bulk/interrupt transfer: the endpoint number (without the direction bit)."),
+      length: z.number().optional().describe('IN transfers: how many bytes to request. Required for direction "in".'),
+      text: z.string().optional().describe("OUT transfers: UTF-8 text to send. Exactly one of text or base64."),
+      base64: z.string().optional().describe("OUT transfers: base64-encoded bytes to send. Exactly one of text or base64."),
+      encoding: z.enum(["text", "base64"]).optional().describe('How to render an IN result: "text" (default, lossy UTF-8) or "base64".'),
+      timeoutMs: z.number().optional().describe("IN transfers only: bounded quiet-read deadline in milliseconds (1-60000). A quiet deadline reports no data; it is distinct from a disconnected browser."),
+    },
+  }, async (input) => {
+    try {
+      const text = await callDeviceTool("usb_transfer", input);
+      return { content: [{ type: "text", text }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to run the USB transfer" }] };
     }
   });
 
@@ -628,6 +678,7 @@ async function main() {
       return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to read the save" }] };
     }
   });
+  collectingHardware = false;
   for (const [name, description, inputSchema] of [
     ["wireless_inspect", "Run a read-only diagnostic on this chat's selected wireless Android device. Runs without root or an approval.", {
       query: z.enum(["identity", "properties", "battery", "storage", "memory", "display", "uptime", "processes", "packages"]),
@@ -662,6 +713,75 @@ async function main() {
       }
     });
   }
+  // preview_screenshot, read_app_logs and forge: Cody hands over its own definitions (lib/server-host-tools.ts) in
+  // CODY_SERVER_TOOLS, so what an engine is told cannot drift from what omp is told. Cody's server runs them: the
+  // tokens, the headless Chromium and the app-log ring are in that process.
+  function zodForArgument(spec) {
+    let schema;
+    if (Array.isArray(spec.enum)) schema = z.enum(spec.enum);
+    else if (spec.type === "string") schema = z.string();
+    else if (spec.type === "number") schema = z.number();
+    else if (spec.type === "boolean") schema = z.boolean();
+    else throw new Error("Unsupported tool argument type: " + spec.type);
+    return schema;
+  }
+  /** node:http, not fetch: forge run_watch polls for up to 30 minutes and fetch gives up on a silent reply after five. */
+  async function callServerTool(tool, toolArgs, signal) {
+    const serverToolsEndpoint = process.env.CODY_SERVER_TOOLS_ENDPOINT;
+    if (!serverToolsEndpoint || !sessionId) throw new Error("Cody server tools capability is unavailable");
+    const [http, https] = await Promise.all([import("node:http"), import("node:https")]);
+    const url = new URL(serverToolsEndpoint);
+    const data = JSON.stringify({ sessionId, tool, arguments: toolArgs });
+    return new Promise((resolve, reject) => {
+      const request = (url.protocol === "https:" ? https : http).request(url, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + capability, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) },
+        signal,
+      }, (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("error", reject);
+        response.on("end", () => {
+          let body = {};
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            // Reported by status below.
+          }
+          if ((response.statusCode ?? 0) >= 300 || !Array.isArray(body.content)) {
+            reject(new Error(typeof body.error === "string" ? body.error : "HTTP " + response.statusCode));
+            return;
+          }
+          resolve({ content: body.content, ...(body.isError ? { isError: true } : {}) });
+        });
+      });
+      request.on("error", reject);
+      request.end(data);
+    });
+  }
+  let serverTools = [];
+  try {
+    serverTools = JSON.parse(process.env.CODY_SERVER_TOOLS || "[]");
+  } catch (error) {
+    console.error("CODY_SERVER_TOOLS is not valid JSON; its tools are not offered:", error);
+  }
+  for (const tool of serverTools) {
+    const required = new Set(Array.isArray(tool.parameters?.required) ? tool.parameters.required : []);
+    const inputSchema = {};
+    for (const [key, spec] of Object.entries(tool.parameters?.properties ?? {})) {
+      const argument = zodForArgument(spec);
+      const described = required.has(key) ? argument : argument.optional();
+      inputSchema[key] = typeof spec.description === "string" ? described.describe(spec.description) : described;
+    }
+    server.registerTool(tool.name, { description: tool.description, inputSchema }, async (input, extra) => {
+      try {
+        return await callServerTool(tool.name, input, extra.signal);
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Cody could not run " + tool.name }] };
+      }
+    });
+  }
+  for (const registered of hardwareTools) registered.disable();
   await server.connect(new StdioServerTransport());
 }
 

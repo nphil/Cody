@@ -31,8 +31,10 @@ Typecheck: `node_modules/.bin/tsc --noEmit`
 Lint: `npm run lint`  
 Tests: `npm test` (`scripts/test.mjs`) — runs the whole suite under a private
 `TMPDIR` that is deleted afterwards, because many tests `mkdtemp` and never
-remove what they made (one run used to leave ~50 dirs in `/tmp`). Add new test
-globs to its `SUITES` list.
+remove what they made (one run used to leave ~50 dirs in `/tmp`), and a private
+agent dir (a chat's own `PI_CODING_AGENT_DIR` is the REAL one). Add new test
+globs to its `SUITES` list. One file, same isolation: `npm test -- <file>`; a test that
+starts a session sets `PI_CODING_AGENT_DIR` itself (`PI_CONFIG_DIR` does not override it).
 **Never run `next build` during dev** — pollutes `.next/` and breaks `npm run dev`.
 
 The dev server needs the `omp` binary installed (on `PATH`, or set `CODY_OMP_BIN`).

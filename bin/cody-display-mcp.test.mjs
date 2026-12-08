@@ -4,6 +4,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
@@ -14,6 +15,7 @@ const { SCHEDULE_TOOLS } = await jiti.import("../lib/scheduled/tools.ts");
 const { CHAT_MESSAGE_TOOLS } = await jiti.import("../lib/chat-messages/tools.ts");
 const { MODEL_SWITCH_TOOLS } = await jiti.import("../lib/model-switch/tool.ts");
 const { RUN_ON_WORKER_TOOL } = await jiti.import("../lib/workers/definition.ts");
+const { SERVER_TOOLS } = await jiti.import("../lib/server-host-tools.ts");
 
 /**
  * Engines launched through displayMcpAcpServer() / claudeDisplayMcpConfig() do
@@ -22,7 +24,7 @@ const { RUN_ON_WORKER_TOOL } = await jiti.import("../lib/workers/definition.ts")
  * stand-in for Cody's device endpoint, so what an engine can discover and what
  * reaches the server is observed rather than read from source.
  */
-async function withBridge(run, { scheduled = true, messaging = true, modelSwitch = true, workers = true, allowlist = null } = {}) {
+async function withBridge(run, { scheduled = true, messaging = true, modelSwitch = true, workers = true, lazyDevices = false, hardware = false, serverTools = true } = {}) {
   const calls = [];
   const events = [];
   const paths = [];
@@ -57,13 +59,27 @@ async function withBridge(run, { scheduled = true, messaging = true, modelSwitch
         response.on("close", () => events.push("wireless request hung up"));
         return;
       }
+      if (request.url === "/server-tools") {
+        response.setHeader("content-type", "application/json");
+        if (body.tool === "forge" && body.arguments?.op === "hosts") {
+          response.statusCode = 500;
+          response.end(JSON.stringify({ error: "forge is down" }));
+          return;
+        }
+        response.end(JSON.stringify({ content: [{ type: "image", data: "aGk=", mimeType: "image/png" }, { type: "text", text: `server ran ${body.tool}` }] }));
+        return;
+      }
       response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify({ text: `server accepted ${body.tool}` }));
+      response.end(JSON.stringify({ text: `server accepted ${body.tool}`, ...(body.tool === "device_list" ? { hardware } : {}) }));
     });
   });
   await new Promise((resolve) => endpoint.listen(0, "127.0.0.1", resolve));
   const { port } = endpoint.address();
   const client = new Client({ name: "bridge-test", version: "1.0.0" });
+  let changed = 0;
+  client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+    changed += 1;
+  });
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL("./cody-display-mcp.js", import.meta.url))],
@@ -77,13 +93,14 @@ async function withBridge(run, { scheduled = true, messaging = true, modelSwitch
       ...(workers ? { CODY_WORKERS_ENDPOINT: `http://127.0.0.1:${port}/workers` } : {}),
       CODY_DISPLAY_CAPABILITY: "capability-token",
       CODY_DISPLAY_SESSION_ID: "session-1",
-      ...(allowlist ? { CODY_DISPLAY_TOOL_ALLOWLIST: allowlist } : {}),
+      ...(lazyDevices ? { CODY_DISPLAY_DEVICE_TOOLS: "when-attached" } : {}),
+      ...(serverTools ? { CODY_SERVER_TOOLS_ENDPOINT: `http://127.0.0.1:${port}/server-tools`, CODY_SERVER_TOOLS: JSON.stringify(SERVER_TOOLS.map((tool) => tool.definition)) } : {}),
     },
     stderr: "pipe",
   });
   try {
     await client.connect(transport);
-    return await run({ client, calls, paths, events });
+    return await run({ client, calls, paths, events, changes: () => changed });
   } finally {
     await client.close().catch(() => undefined);
     await new Promise((resolve) => endpoint.close(resolve));
@@ -104,6 +121,21 @@ test("every device operation tool the host defines can be discovered through the
       );
       if (hosted.parameters.properties.protocol?.enum) {
         assert.deepEqual(exposed.inputSchema.properties.protocol.enum, hosted.parameters.properties.protocol.enum, `${hosted.name} offers different protocols through the bridge`);
+      }
+    }
+  });
+});
+
+test("every basic device tool the host defines (device_*, ble_gatt, usb_transfer) is on the MCP bridge with the same arguments", async () => {
+  await withBridge(async ({ client }) => {
+    const bridge = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
+    for (const hosted of DEVICE_TOOLS) {
+      const exposed = bridge.get(hosted.name);
+      assert.ok(exposed, `${hosted.name} is defined for the host but missing from the MCP bridge`);
+      assert.deepEqual(Object.keys(exposed.inputSchema.properties ?? {}).sort(), Object.keys(hosted.parameters.properties).sort(), `${hosted.name} takes different arguments through the bridge`);
+      assert.equal(exposed.description, hosted.description, `${hosted.name} is described differently through the bridge`);
+      for (const [key, spec] of Object.entries(hosted.parameters.properties)) {
+        if (spec.enum) assert.deepEqual(exposed.inputSchema.properties[key].enum, spec.enum, `${hosted.name}.${key} offers different values through the bridge`);
       }
     }
   });
@@ -454,14 +486,80 @@ test("an engine started without a workers endpoint is told so plainly instead of
   }, { workers: false });
 });
 
-test("CODY_DISPLAY_TOOL_ALLOWLIST limits the bridge to the named tools, and without it every tool is offered", async () => {
-  const allowlist = "open_preview,shared_browser,list_sessions,session_status,read_session,run_on_worker";
-  await withBridge(async ({ client }) => {
-    const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((tool) => tool.name).sort(), allowlist.split(",").sort());
-  }, { allowlist });
+test("no tool of the bridge is withheld by default: scheduling, messaging, model switching and hardware are all offered", async () => {
   await withBridge(async ({ client }) => {
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    for (const name of ["schedule_message", "send_to_chat", "switch_model", "device_list"]) assert.ok(names.includes(name), `${name} stays offered by default`);
+    for (const name of ["open_preview", "list_sessions", "run_on_worker", "schedule_message", "list_scheduled", "cancel_scheduled", "send_to_chat", "message_status", "switch_model", "device_list", "device_open", "ble_gatt", "wireless_inspect"]) {
+      assert.ok(names.includes(name), `${name} is offered`);
+    }
   });
+});
+
+test("with lazy hardware the device tools wait for a device_list that reports hardware, then appear with tools/list_changed", async () => {
+  await withBridge(async ({ client, changes }) => {
+    const before = (await client.listTools()).tools.map((tool) => tool.name);
+    assert.ok(before.includes("device_list") && before.includes("wireless_inspect"), "device_list and the wireless tools are always there");
+    assert.ok(before.includes("schedule_message"), "nothing outside the hardware tools is delayed");
+    for (const hosted of [...DEVICE_TOOLS.filter((tool) => tool.name !== "device_list"), ...DEVICE_OPERATION_TOOLS]) {
+      assert.ok(!before.includes(hosted.name), `${hosted.name} waits for hardware`);
+    }
+    assert.equal(changes(), 0);
+    await client.callTool({ name: "device_list", arguments: {} });
+    for (let waited = 0; waited < 100 && changes() === 0; waited += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(changes(), 1, "the engine was told the list changed");
+    const after = (await client.listTools()).tools.map((tool) => tool.name);
+    for (const hosted of [...DEVICE_TOOLS, ...DEVICE_OPERATION_TOOLS]) assert.ok(after.includes(hosted.name), `${hosted.name} appeared`);
+  }, { lazyDevices: true, hardware: true });
+});
+
+test("with lazy hardware and nothing attached the device tools stay hidden, and the model is told where they come from", async () => {
+  await withBridge(async ({ client, changes }) => {
+    const listed = (await client.listTools()).tools;
+    assert.match(listed.find((tool) => tool.name === "device_list").description, /appear in your tool list once hardware is attached/);
+    await client.callTool({ name: "device_list", arguments: {} });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(changes(), 0);
+    assert.ok(!(await client.listTools()).tools.some((tool) => tool.name === "device_open"));
+  }, { lazyDevices: true, hardware: false });
+});
+
+test("preview_screenshot, read_app_logs and forge are on the MCP bridge exactly as the server defines them for omp", async () => {
+  await withBridge(async ({ client }) => {
+    const bridge = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
+    assert.deepEqual(SERVER_TOOLS.map((tool) => tool.definition.name), ["preview_screenshot", "read_app_logs", "forge"]);
+    for (const { definition } of SERVER_TOOLS) {
+      const exposed = bridge.get(definition.name);
+      assert.ok(exposed, `${definition.name} is defined for the host but missing from the MCP bridge`);
+      assert.equal(exposed.description, definition.description, `${definition.name} is described differently through the bridge`);
+      assert.deepEqual(Object.keys(exposed.inputSchema.properties ?? {}).sort(), Object.keys(definition.parameters.properties).sort(), `${definition.name} takes different arguments through the bridge`);
+      assert.deepEqual([...(exposed.inputSchema.required ?? [])].sort(), [...(definition.parameters.required ?? [])].sort(), `${definition.name} requires different arguments through the bridge`);
+      for (const [key, spec] of Object.entries(definition.parameters.properties)) {
+        const argument = exposed.inputSchema.properties[key];
+        assert.equal(argument.type, spec.enum ? "string" : spec.type, `${definition.name}.${key} has another type`);
+        assert.equal(argument.description, spec.description, `${definition.name}.${key} is described differently`);
+        if (spec.enum) assert.deepEqual(argument.enum, spec.enum, `${definition.name}.${key} offers different values`);
+      }
+    }
+  });
+});
+
+test("a server tool call reaches Cody with the session capability and comes back with its image and text untouched; a refusal is an error result", async () => {
+  await withBridge(async ({ client, calls, paths }) => {
+    const shot = await client.callTool({ name: "preview_screenshot", arguments: { url: "http://localhost:3000", width: 800 } });
+    assert.deepEqual(shot.content, [{ type: "image", data: "aGk=", mimeType: "image/png" }, { type: "text", text: "server ran preview_screenshot" }]);
+    assert.deepEqual(paths, ["/server-tools"]);
+    assert.deepEqual(calls[0].body, { sessionId: "session-1", tool: "preview_screenshot", arguments: { url: "http://localhost:3000", width: 800 } });
+    assert.equal(calls[0].authorization, "Bearer capability-token");
+
+    const down = await client.callTool({ name: "forge", arguments: { op: "hosts" } });
+    assert.equal(down.isError, true);
+    assert.match(down.content[0].text, /forge is down/);
+  });
+});
+
+test("a bridge launched without server tools offers none of the three", async () => {
+  await withBridge(async ({ client }) => {
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    for (const name of ["preview_screenshot", "read_app_logs", "forge"]) assert.ok(!names.includes(name));
+  }, { serverTools: false });
 });

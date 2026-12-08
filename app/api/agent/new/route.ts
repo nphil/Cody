@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { apiErrorResponse } from "@/lib/api-utils";
+import { apiErrorResponse, getStateBounded } from "@/lib/api-utils";
 import { existsSync } from "fs";
 import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
@@ -257,13 +257,16 @@ export async function POST(req: Request) {
       }
     }
 
+    // A non-omp engine's state says at once whether the chat takes a message mid-run and which attachments it takes. Without it the page learns that only at its next state read, and the composer refuses a mid-run send until then. omp chats read theirs from chatExtras.
+    const state = engineMode ? (await getStateBounded(session)).state : undefined;
+    const engine = { id: harness.id, name: harness.displayName };
     if (promptCommand.type === "ensure_session") {
-      return NextResponse.json({ success: true, sessionId: realSessionId, data: null, engine: { id: harness.id, name: harness.displayName } });
+      return NextResponse.json({ success: true, sessionId: realSessionId, data: null, engine, ...(state ? { state } : {}) });
     }
 
     const result = await session.send(promptCommand);
 
-    return NextResponse.json({ success: true, sessionId: realSessionId, data: result, engine: { id: harness.id, name: harness.displayName } });
+    return NextResponse.json({ success: true, sessionId: realSessionId, data: result, engine, ...(state ? { state } : {}) });
   } catch (error) {
     return newSessionErrorResponse(error);
   }

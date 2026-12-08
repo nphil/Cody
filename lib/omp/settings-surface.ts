@@ -88,6 +88,9 @@ const TERMINAL_ONLY_KEYS = new Set([
   "input.confirmExit",
   "input.confirmClear",
   "input.confirmInterrupt",
+  // omp 19.4.8: which of `.` and `c` resume the agent when sent alone (input-controller.ts, the collab host).
+  // `--mode rpc-ui` only reports it in get_state; a host sends `resume` itself, and Cody's composer has no such shortcut.
+  "input.continueShortcuts",
   // omp 19.4.3: which keys answer the TUI's approval dialog (ui/overlays/panels/approval-dialog.tsx). Cody's
   // approval card is its own and answers only to its buttons.
   "tools.approvalKeys",

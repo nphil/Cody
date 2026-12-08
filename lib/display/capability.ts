@@ -75,3 +75,11 @@ export function modelSwitchInternalEndpoint(): string {
 export function workersInternalEndpoint(): string {
   return internalEndpoint("/api/internal/workers");
 }
+
+export function serverToolsInternalEndpoint(): string {
+  return internalEndpoint("/api/internal/server-tools");
+}
+
+export function extrasInternalEndpoint(): string {
+  return internalEndpoint("/api/internal/extras");
+}

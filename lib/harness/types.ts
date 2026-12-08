@@ -758,6 +758,13 @@ export interface PerChatEngine {
   signInStatus(): Promise<{ signedIn: boolean; account?: string | null }>;
   /** Model rows for the new-chat picker, from the engine's last real session (cached). */
   cachedModels(): readonly PerChatModel[];
+  /**
+   * Folders this engine lists skills from by itself, for a chat in `cwd`. Cody's
+   * `skill` tool (the cody_extras bridge) offers every other skill Cody knows,
+   * from where it is. Absent: Cody cannot tell what the engine lists, so it
+   * offers no skill tool.
+   */
+  nativeSkillRoots?(cwd: string): readonly string[];
 }
 
 export interface PerChatModel {

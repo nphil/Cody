@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import path from "path";
-import { interactiveBridgeServers } from "../display/engine-tools";
+import { codyAcpMcpServers } from "./engine-mcp";
 import { AcpEngineSession } from "./acp-session";
 import { agyBinLink, installAgy, removeAgy } from "./antigravity-install";
 import {
@@ -116,9 +116,12 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
       binaryPath,
       // Exactly `agy acp`: no --agent, no --dangerously-skip-permissions, no --ide-mcp-port.
       args: ["acp"],
-      // Cody's own bridge, narrowed to the tools that make sense for a chat a
-      // person drives by hand (lib/display/engine-tools.ts).
-      mcpServers: (id) => interactiveBridgeServers(id),
+      // Cody's tools through the ONE ACP builder (lib/harness/engine-mcp.ts).
+      // None of them can prompt this chat: every tool that targets a chat
+      // refuses an Antigravity one where it acts (lib/interactive-only.ts), so
+      // there is no list of tools to keep in step with that rule. agy honours
+      // tools/list_changed, so the hardware tools wait for hardware.
+      mcpServers: (id) => codyAcpMcpServers(id, { engineLabel: "Antigravity", extras: true, lazyDeviceTools: true }),
       clientName: "Cody",
       thoughtLevelOption: true,
       planUpdates: true,
@@ -142,6 +145,25 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
   );
 }
 
+/**
+ * Where agy lists skills from on its own (its bundled docs; `.agents/skills` and
+ * `~/.agents/skills` also confirmed in a live session): `~/.agents/skills` for every chat, and the four folder
+ * spellings in the chat's directory and each parent up to the repository root.
+ * A skill under any other folder (Cody's managed-skills, `.claude/skills`...)
+ * reaches the chat through the `skill` tool of the cody_extras bridge.
+ */
+function agySkillRoots(cwd: string): string[] {
+  const roots = [path.join(homedir(), ".agents", "skills")];
+  let dir = path.resolve(cwd);
+  for (;;) {
+    for (const folder of [".agents", "_agents", ".agent", "_agent"]) roots.push(path.join(dir, folder, "skills"));
+    const parent = path.dirname(dir);
+    if (existsSync(path.join(dir, ".git")) || parent === dir) break;
+    dir = parent;
+  }
+  return roots;
+}
+
 const perChat: PerChatEngine & PerChatAdmin = {
   interactiveOnly: true,
   appWide: false,
@@ -161,6 +183,7 @@ const perChat: PerChatEngine & PerChatAdmin = {
   },
   signInStatus: () => readAgySignIn(agyBin()),
   cachedModels: () => (agyBin() ? readModelCache() : []),
+  nativeSkillRoots: agySkillRoots,
   refreshModels: refreshAntigravityModels,
   async remove() {
     const bin = agyBin();
