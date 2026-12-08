@@ -13,6 +13,8 @@ import { zoneForMessage } from "@/lib/time-zone-prefs";
 import { checkDiskForNewTurn, commandStartsNewWork } from "@/lib/disk/gate";
 
 import { engineForSession } from "@/lib/harness/session-engine";
+import { parseSwitchTarget, switchAndSend, ThreadSwitchError } from "@/lib/threads/switch";
+import { currentSegmentId, isSupersededSegment } from "@/lib/threads/store";
 
 /** The browser never sends a prompt over PROMPT_FRAME_BUDGET_BYTES (900 KiB,
  * lib/image-compress.ts — images are compressed to fit it), so a legal body
@@ -23,6 +25,9 @@ const MAX_AGENT_COMMAND_REQUEST_BYTES = 4 * 1024 * 1024;
 /** Cody's own failures carry a stable code the client can localize; omp's
  * errors stay opaque English text. */
 function commandErrorResponse(error: unknown) {
+  if (error instanceof ThreadSwitchError) {
+    return NextResponse.json({ error: error.message, code: error.code, ...error.extra }, { status: error.status });
+  }
   if (error instanceof RequestBodyTooLargeError) {
     return NextResponse.json({ error: "Agent command is too large", code: "request_too_large" }, { status: 413 });
   }
@@ -97,6 +102,29 @@ export async function POST(
     const body = await parseJsonWithinLimit<{ type?: unknown; [key: string]: unknown }>(req, MAX_AGENT_COMMAND_REQUEST_BYTES);
     if (typeof body.type !== "string" || !body.type.trim()) {
       return NextResponse.json({ error: "command type is required", code: "command_type_required" }, { status: 400 });
+    }
+
+    // A message to a chat that moved to another engine in place (lib/threads) belongs on the session
+    // it runs on now: a page that still holds an old id is told where the chat is, never answered by
+    // the session the chat left. Every other command still reaches the old session, which stays valid.
+    if (body.switchTo === undefined && isMessageCommandType(body.type) && isSupersededSegment(id)) {
+      return NextResponse.json({ error: "This chat has moved on to another engine.", code: "session_moved", movedTo: currentSegmentId(id) }, { status: 409 });
+    }
+
+    // The person picked a model of another engine for this chat: move it there (lib/threads/switch.ts).
+    if (body.switchTo !== undefined) {
+      const { switchTo, ...command } = body;
+      const moved = await switchAndSend({ fromId: id, target: parseSwitchTarget(switchTo), command, actor: getRequestUser(req) });
+      const state = moved.session && moved.engine.id !== "omp" ? (await getStateBounded(moved.session)).state : undefined;
+      return NextResponse.json({
+        success: true,
+        sessionId: moved.sessionId,
+        movedTo: moved.sessionId,
+        engine: moved.engine,
+        resumed: moved.resumed,
+        ...(moved.repeat ? { repeat: true } : { data: moved.data }),
+        ...(state ? { state } : {}),
+      });
     }
 
     if (body.type === "set_model" && body.provider === OMP_ANTIGRAVITY_PROVIDER && engineForSession(id).id !== ANTIGRAVITY_ENGINE_ID) {
@@ -184,7 +212,8 @@ export async function GET(
   try {
     const clientMessageIds = new URL(req.url).searchParams.getAll("clientMessageId");
     if (clientMessageIds.length > 0) {
-      const session = getRpcSession(id) as (EngineSession & {
+      // A page that still holds an old id of a chat that moved between engines asks the session the chat runs on.
+      const session = getRpcSession(currentSegmentId(id)) as (EngineSession & {
         getDeliveryLedger?: (ids: string[]) => Array<{ clientMessageId: string; status: string; [key: string]: unknown }>;
       }) | null;
       const deliveries = session?.getDeliveryLedger

@@ -9,6 +9,7 @@ import {
 } from "@/lib/session-reader";
 import { apiErrorResponse, historyCursorGone, resolveEngineSessionOr404, resolveSessionPathOr404 } from "@/lib/api-utils";
 import { readEngineMessages, withCrashRows } from "@/lib/engine-transcript";
+import { withThreadRows } from "@/lib/threads/transcript";
 import { engineForSession } from "@/lib/harness/session-engine";
 import { computeHistoryStats, pageSessionContext, parseHistoryPage } from "@/lib/session-history-page";
 import type { SessionContext } from "@/lib/types";
@@ -42,11 +43,11 @@ export async function GET(
       const engine = resolveEngineSessionOr404(id, req);
       if ("response" in engine) return engine.response;
       const { messages } = await readEngineMessages(id, { coldStart: true });
-      const full: SessionContext = { messages, entryIds: [], thinkingLevel: "off", model: null, todoPhases: [] };
+      const full: SessionContext = await withThreadRows(id, { messages, entryIds: [], thinkingLevel: "off", model: null, todoPhases: [] }, { withIds: false });
       if (!page) return NextResponse.json({ context: full });
       const paged = pageSessionContext(full, page, { engine: true });
       if ("error" in paged) return historyCursorGone();
-      return NextResponse.json({ context: paged.context, historyStats: computeHistoryStats(messages) });
+      return NextResponse.json({ context: paged.context, historyStats: computeHistoryStats(full.messages) });
     }
 
     const resolved = await resolveSessionPathOr404(id, req);
@@ -95,7 +96,8 @@ export async function GET(
 
     // The same crash lines the main route lays in, so a cursor taken from either
     // route names the same message on the other.
-    const full = withCrashRows(id, context);
+    // A branch the reader walked to (?leafId) is one branch of one session, not the chat's whole run.
+    const full = withCrashRows(id, leafId ? context : await withThreadRows(id, context, { withIds: true }));
     const paged = pageSessionContext(full, page);
     if ("error" in paged) return historyCursorGone();
     return NextResponse.json({ context: paged.context, historyStats: computeHistoryStats(full.messages) });

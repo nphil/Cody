@@ -31,6 +31,7 @@ const SUITES = [
   "lib/run-recovery/*.test.mjs",
   "lib/scheduled/*.test.mjs",
   "lib/statistics/*.test.mjs",
+  "lib/threads/*.test.mjs",
   "lib/usage/*.test.mjs",
   "lib/workers/*.test.mjs",
   "components/*.test.mjs",

@@ -7,9 +7,13 @@ import {
   invalidateSessionPathCache,
   listAllSessions,
   listSupersededCopies,
+  resolveSessionPath,
 } from "@/lib/session-reader";
 import { resolveSessionPathOr404 } from "@/lib/api-utils";
 import { getRpcSession } from "@/lib/rpc-manager";
+import { getEngineSession } from "@/lib/harness/engine-sessions";
+import { perChatEngines } from "@/lib/harness/session-engine";
+import { removeThread, threadSessionIds } from "@/lib/threads/store";
 
 /** POST /api/sessions/[id]/archive — stop the live child, then archive the
  * native OMP JSONL and its sibling artifacts using OMP's gc layout. */
@@ -25,6 +29,18 @@ export async function POST(
     // `unsupported` instead of the bare 404 a missing path produced.
     const gate = requireEngine("omp", "Session archiving");
     if ("response" in gate) return gate.response;
+    // A chat that moved between engines in place (lib/threads) is archived whole or not at all. A
+    // session an engine keeps in its own store has no file to archive, and leaving it behind would
+    // list it as a chat of its own, so one such segment refuses the whole archive, saying which.
+    const chatSessions = threadSessionIds(id).filter((other) => other !== id);
+    const engineOwned = threadSessionIds(id).map((other) => getEngineSession(other)?.engine).filter((engine): engine is string => !!engine);
+    if (engineOwned.length > 0) {
+      const names = [...new Set(engineOwned)].map((engine) => perChatEngines().find((adapter) => adapter.id === engine)?.displayName ?? engine);
+      return NextResponse.json(
+        { error: `Part of this chat ran on ${names.join(" and ")}, which keeps its own history and cannot be archived. Delete the chat instead.`, code: "session_not_archivable" },
+        { status: 409 },
+      );
+    }
     const resolved = await resolveSessionPathOr404(id, req);
     if ("response" in resolved) return resolved.response;
     const filePath = resolved.filePath;
@@ -51,7 +67,15 @@ export async function POST(
       archiveSessionFileWithArtifacts(copy.path);
       invalidateSessionPathCache(copy.id);
     }
+    for (const other of chatSessions) {
+      const otherPath = await resolveSessionPath(other);
+      if (!otherPath) continue;
+      await getRpcSession(other)?.destroyAndWait?.("the chat was archived");
+      archiveSessionFileWithArtifacts(otherPath);
+      invalidateSessionPathCache(other);
+    }
     const archivedPath = archiveSessionFileWithArtifacts(filePath);
+    removeThread(id);
     invalidateSessionPathCache(id);
     invalidateSessionListCache();
     return NextResponse.json({ ok: true, archived: true, archivedPath });

@@ -1,23 +1,18 @@
 import fs from "fs";
-import { canAccessSession } from "../auth/session-owners";
-import type { UserRecord } from "../auth/users";
-import { readEngineMessages } from "../engine-transcript";
-import { getHarness } from "../harness";
-import { getEngineSession } from "../harness/engine-sessions";
-import { buildSessionContext, getSessionEntries, listAllSessions, resolveSessionPath } from "../session-reader";
 import type { AgentMessage } from "../types";
 import { writeHandoffFile } from "./store";
 
 /**
- * "Continue this chat on another model": a condensed Markdown copy of a chat,
- * written to a file the new chat reads first (omp) or receives as an attached
- * resource (an ACP engine). Nothing is created until the person sends.
+ * A handoff is a condensed Markdown copy of a conversation, written to a file
+ * the next engine reads first (omp) or receives as an attached resource (an
+ * ACP engine). A chat that moves to another engine in place (lib/threads)
+ * sends it with the person's first message there; nothing is created before
+ * they send.
  */
 
 export interface HandoffSeed {
   file: string;
   title: string;
-  fromEngine: string;
   chars: number;
 }
 
@@ -25,14 +20,6 @@ export type HandoffPromptParts = {
   omp?: { leadLine: string };
   acp?: { resource: { uri: string; name: string; mimeType: "text/markdown"; text: string } };
 };
-
-export class HandoffNotFoundError extends Error {
-  readonly code = "not_found";
-  constructor() {
-    super("Session not found.");
-    this.name = "HandoffNotFoundError";
-  }
-}
 
 /** Whole-file cap. The first tenth is kept, then as much of the most recent as fits. */
 export const HANDOFF_CHAR_CAP = 60_000;
@@ -124,50 +111,41 @@ function capBlocks(blocks: string[], budget: number): string[] {
   return [...head, marker(blocks.length - head.length - tail.length), ...tail];
 }
 
-interface Source {
+export interface HandoffInput {
+  /** Names the file: the chat the copy belongs to. */
+  ownerId: string;
   title: string;
-  fromEngine: string;
-  messages: AgentMessage[];
-  /** True when the message list may be missing earlier messages. */
+  /** The conversation to copy, oldest first. */
+  messages: readonly AgentMessage[];
+  /** True when the messages may be missing earlier ones (they could not all be read). */
   incomplete: boolean;
+  /** One sentence under the title saying what this copy is. */
+  intro: string;
 }
 
-async function readSource(fromSessionId: string): Promise<Source> {
-  const row = getEngineSession(fromSessionId);
-  if (row) {
-    const { messages, alive } = await readEngineMessages(fromSessionId);
-    return { title: row.title.trim() || UNTITLED, fromEngine: row.engine, messages, incomplete: !alive || messages.length === 0 };
-  }
-  const filePath = await resolveSessionPath(fromSessionId);
-  if (!filePath) throw new HandoffNotFoundError();
-  const messages = buildSessionContext(getSessionEntries(filePath)).messages;
-  const info = (await listAllSessions()).find((session) => session.id === fromSessionId);
-  const title = (info?.name ?? info?.firstMessage ?? "").trim();
-  return { title: title && title !== "(no messages)" ? oneLine(title, 100) : UNTITLED, fromEngine: getHarness().id, messages, incomplete: false };
-}
-
-/** Write the condensed transcript of `fromSessionId` and describe it. Refuses (not found) a chat this person may not see, or that does not exist. */
-export async function prepareHandoff(fromSessionId: string, actor: UserRecord | null): Promise<HandoffSeed> {
-  if (!fromSessionId || !canAccessSession(fromSessionId, actor)) throw new HandoffNotFoundError();
-  const source = await readSource(fromSessionId);
-
-  const header = `# ${source.title}\n\nA condensed copy of an earlier chat (${source.fromEngine}): what was said, and the tools that were run.\n`;
-  const notice = source.incomplete
-    ? "\n_The earlier messages of this chat could not be read; only what was available is below._\n"
+/** Write the condensed copy of `messages` and describe it. */
+export function writeHandoff(input: HandoffInput): HandoffSeed {
+  const title = oneLine(input.title, 100) || UNTITLED;
+  const header = `# ${title}\n\n${input.intro}\n`;
+  const notice = input.incomplete
+    ? "\n_Some earlier messages of this chat could not be read; only what was available is below._\n"
     : "";
-  const blocks = source.messages.map(renderMessage).filter((block): block is string => block !== null);
+  const blocks = input.messages.map(renderMessage).filter((block): block is string => block !== null);
   const budget = HANDOFF_CHAR_CAP - header.length - notice.length;
   const body = capBlocks(blocks, budget).join("\n\n");
   const markdown = `${header}${notice}\n${body}\n`;
-
-  const file = writeHandoffFile(fromSessionId, markdown);
-  return { file, title: source.title, fromEngine: source.fromEngine, chars: markdown.length };
+  const file = writeHandoffFile(input.ownerId, markdown);
+  return { file, title, chars: markdown.length };
 }
 
-/** What the first prompt of the new chat carries so its model sees the earlier chat. */
+const LEAD_PREFIX = "This chat was continued from another engine: read ";
+const LEAD_SUFFIX = " first, it holds the conversation so far.";
+const LEAD_PATTERN = /^This chat was continued from another engine: read .+? first, it holds the conversation so far\.\n\n/;
+
+/** What the first prompt on the new engine carries so its model sees the conversation so far. */
 export function handoffPromptParts(seed: HandoffSeed, targetEngineId: string): HandoffPromptParts {
   if (targetEngineId === "omp") {
-    return { omp: { leadLine: `Continuing from the chat "${seed.title}": read ${seed.file} first, it holds that conversation.` } };
+    return { omp: { leadLine: `${LEAD_PREFIX}${seed.file}${LEAD_SUFFIX}` } };
   }
   return {
     acp: {
@@ -179,4 +157,9 @@ export function handoffPromptParts(seed: HandoffSeed, targetEngineId: string): H
       },
     },
   };
+}
+
+/** A message's text without the lead line omp's first message on a new engine carries, so the transcript shows what the person typed. */
+export function stripHandoffLead(text: string): string {
+  return text.replace(LEAD_PATTERN, "");
 }

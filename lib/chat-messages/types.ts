@@ -40,6 +40,8 @@ export interface ChatMessageRecord {
   /** The sender's title when it sent: what the header names. */
   fromTitle: string;
   toSessionId: string;
+  /** The session the message was handed to: the chat's current one when it was delivered (a chat that switched engine in place has moved on since; lib/threads). */
+  deliveredTo?: string;
   urgency: ChatMessageUrgency;
   /** The first words of the body, for the sender's own recollection of which message this was. */
   preview: string;

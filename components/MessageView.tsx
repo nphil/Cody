@@ -2,6 +2,7 @@
 
 import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useContext, type ComponentProps, type TransitionEvent } from "react";
 import { Copy, Check, GitFork, CornerUpLeft, ChevronRight, Brain, ListChecks, Info, TriangleAlert } from "lucide-react";
+import { readThreadDividerDetails, THREAD_DIVIDER_CUSTOM_TYPE } from "@/lib/threads/compose";
 import { describeEngineCrash, ENGINE_CRASH_CUSTOM_TYPE, readEngineCrashNotice } from "@/lib/engine-crash";
 import { MarkdownBody } from "./MarkdownBody";
 import { ClickableImage } from "./ImageLightbox";
@@ -167,6 +168,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     // Hidden messages are filtered by isVisibleTranscriptMessage above.
     if ((message as CustomMessage).customType === "compaction") return <CompactionMessageView message={message as CustomMessage} />;
     if (message.customType === ENGINE_CRASH_CUSTOM_TYPE) return <EngineCrashRow message={message as CustomMessage} />;
+    if (message.customType === THREAD_DIVIDER_CUSTOM_TYPE) return <ThreadDividerRow message={message as CustomMessage} />;
     // Hidden messages normally remain slim notes; actionable internal alerts
     // are shown in full so the reader cannot miss a failure or required action.
     if (message.customType === TODO_REMINDER_CUSTOM_TYPE || message.customType === ENGINE_NOTE_CUSTOM_TYPE || (message.display === false && message.attribution !== "user" && !(isInternalBackgroundMessage(message) && isActionableCustomDetails(message.details)))) {
@@ -1370,12 +1372,15 @@ const ToolCallBlock = memo(function ToolCallBlock({ block, result, duration, isS
                   ) : (
                     <>
                       <TaskResultPanel details={result.details} />
-                      <PairedResult
-                        text={resultText ?? ""}
-                        isEmpty={resultIsEmpty}
-                        isError={isError}
-                        lazy={lazyResultParts}
-                      />
+                      {/* A picture-only result (a screenshot) has nothing to say in text: no "(no output)" above it. */}
+                      {!(resultIsEmpty && resultImages.length > 0) && (
+                        <PairedResult
+                          text={resultText ?? ""}
+                          isEmpty={resultIsEmpty}
+                          isError={isError}
+                          lazy={lazyResultParts}
+                        />
+                      )}
                     </>
                   )}
                 </>
@@ -1917,6 +1922,23 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
 }
 
 /** The line an engine that stopped on its own leaves in its chat (lib/engine-crash.ts): what happened, the engine's last error when it left one, and what happens next. It stays in the transcript, unlike the pop-up. */
+/** Where the chat moved to another engine (lib/threads): a hairline with the sentence centred on it. */
+function ThreadDividerRow({ message }: { message: CustomMessage }) {
+  const { t } = useI18n();
+  const details = readThreadDividerDetails(message.details);
+  if (!details) return <EngineReminderRow message={message} />;
+  const label = details.model
+    ? t("chatWindow.threadDivider", { engine: details.engineName, model: details.model })
+    : t("chatWindow.threadDividerNoModel", { engine: details.engineName });
+  return (
+    <div className="chat-message" style={{ margin: "6px 0 18px", display: "flex", alignItems: "center", gap: 10 }} data-testid="thread-divider" role="separator" aria-label={label}>
+      <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+      <span style={{ flexShrink: 0, maxWidth: "80%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11.5, color: "var(--text-dim)" }}>{label}</span>
+      <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+    </div>
+  );
+}
+
 function EngineCrashRow({ message }: { message: CustomMessage }) {
   const { t, locale } = useI18n();
   const notice = readEngineCrashNotice(message.details);

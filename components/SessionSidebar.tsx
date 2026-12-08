@@ -14,10 +14,11 @@ import { toast } from "./ui/toast";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useForkAvailable } from "@/hooks/useForkChat";
 import { useListedEngineName } from "@/hooks/useSessionEngine";
+import { useSwitchInFlight } from "@/hooks/useThreadSwitch";
 import { usePageWake } from "@/hooks/usePageWake";
 import { useStoredFlag, useStoredIdSet } from "@/hooks/useStoredPref";
 import { clearLastOpenSession, setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
-import { compareByLastActive, DEFAULT_SIDEBAR_VIEW, groupSessionsByProject, lastActiveMs, parseSidebarView, projectActivityCounts, retainPendingSessions, sortManagedProjects, sortRecentSessions, type SidebarView } from "@/lib/project-ordering";
+import { compareByLastActive, DEFAULT_SIDEBAR_VIEW, groupSessionsByProject, lastActiveMs, parseSidebarView, projectActivityCounts, reportedSessionIds, retainPendingSessions, sortManagedProjects, sortRecentSessions, type SidebarView } from "@/lib/project-ordering";
 import { comparableProjectPath } from "@/lib/comparable-path";
 import { Check, ChevronDown, ChevronRight, CircleHelp, FilePlus, FileUp, Folder, FolderPlus, GitBranch, MoreHorizontal, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, Upload } from "lucide-react";
 import { engineScopedKey, STORAGE_KEYS } from "@/lib/storage-keys";
@@ -1062,7 +1063,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   // state settles one render later, and a duplicate id would collide keys.
   const extraSessions = useMemo(() => {
     if (pendingSessions.length === 0) return NO_SESSIONS;
-    const known = new Set(allSessions.map((session) => session.id));
+    const known = reportedSessionIds(allSessions);
     const extra = pendingSessions
       .filter((session) => !known.has(session.id))
       .map((session) => ({
@@ -1188,6 +1189,16 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     }
   }, []);
 
+  // The open chat went on to another engine (another device sent the switch): follow its one row.
+  // Not while this page's own send is out: it adopts the new session from that answer.
+  const switchInFlight = useSwitchInFlight(selectedSessionId);
+  useEffect(() => {
+    if (!selectedSessionId || switchInFlight || (initialSessionId && !restoredRef.current)) return;
+    if (allSessions.some((s) => s.id === selectedSessionId)) return;
+    const row = allSessions.find((s) => s.standsInFor?.includes(selectedSessionId));
+    if (row) onSelectSession(row, false);
+  }, [allSessions, selectedSessionId, switchInFlight, initialSessionId, onSelectSession]);
+
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
     if (skipInitialProjectSelection) return;
@@ -1195,13 +1206,14 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     // If restoring a session, set cwd to match that session
     if (initialSessionId && !restoredRef.current) {
       if (allSessions.length === 0) return; // wait for sessions to load
-      const target = allSessions.find((s) => s.id === initialSessionId);
+      // A link to an earlier segment of a chat that went on to another engine opens the chat, and the address follows it.
+      const target = allSessions.find((s) => s.id === initialSessionId || s.standsInFor?.includes(initialSessionId));
       if (target) {
         restoreRetryRef.current = 0;
         restoredRef.current = true;
         setSelectedCwd(target.cwd);
         expandProject(workspaceKeyOf(target));
-        onSelectSession(target, true);
+        onSelectSession(target, target.id === initialSessionId);
         return;
       }
       if (restoreRetryRef.current < INITIAL_RESTORE_MAX_ATTEMPTS) {

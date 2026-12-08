@@ -50,3 +50,16 @@ export function usageDisplayProviderFor(engineId: string | null | undefined, mod
   if (engineId === ANTIGRAVITY_ENGINE && modelProvider === engineId) return ANTIGRAVITY_ENGINE;
   return usageProviderFor(engineId, modelProvider);
 }
+
+/**
+ * The provider id a turn on an ACP engine is filed under in Statistics, where
+ * the provider decides how the figure is billed and labelled (a plan estimate,
+ * pay-as-you-go, price unknown). Claude Code and Codex bill their plan logins
+ * under the ids omp uses for the same plans, so the same model reads the same
+ * in both; Antigravity files under its own id; an engine this does not know is
+ * filed under its own id, which Statistics shows as "price unknown" rather than
+ * guess a bill.
+ */
+export function statisticsProviderFor(engineId: string): string {
+  return ACP_ENGINE_USAGE_PROVIDER[engineId] ?? engineId;
+}

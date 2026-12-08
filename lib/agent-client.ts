@@ -11,6 +11,7 @@ import { deviceTimeZoneField } from "@/lib/device-time-zone";
 import { translate } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { isMessageCommandType } from "@/lib/time-zone";
+import type { OutboxSwitch } from "@/lib/outbox";
 
 export interface SendAgentCommandOptions {
   /**
@@ -92,6 +93,8 @@ export interface PromptDeliveryResponse {
   provider?: string;
   modelId?: string;
   error?: string;
+  /** The session the chat runs on now, when this send moved it to another engine (or answered one that did). */
+  movedTo?: string;
   data?: { delivery?: "started" | "queued"; clientMessageId?: string; status?: "delivered" };
 }
 
@@ -101,6 +104,8 @@ export interface PromptDeliveryCommand {
   images?: unknown;
   streamingBehavior: "steer" | "followUp";
   clientMessageId: string;
+  /** Move the chat onto another engine with this message (lib/threads). */
+  switchTo?: OutboxSwitch;
 }
 
 export async function sendPromptDelivery(

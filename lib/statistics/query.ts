@@ -168,7 +168,7 @@ function ownProject(file: FileEntry, projectOf: ReadonlyMap<string, string>): st
 function fileContexts(store: StatsStore, visible: ChatVisibility, labels: StatsLabels): Map<number, FileCtx> {
   const chatProject = new Map<string, string>();
   for (const file of store.files.values()) {
-    if (file.kind === "main" || file.kind === "sidebar") chatProject.set(file.chat, ownProject(file, labels.projectOf));
+    if (file.kind === "main" || file.kind === "sidebar" || file.kind === "engine") chatProject.set(file.chat, ownProject(file, labels.projectOf));
   }
   const allowed = new Map<string, boolean>();
   const out = new Map<number, FileCtx>();
@@ -562,7 +562,7 @@ export function buildDeepDive(args: DeepDiveArgs): DeepDiveResponse | null {
       });
     }
   }
-  const home = files.find((file) => file.kind === "main") ?? files.find((file) => file.kind === "sidebar") ?? files[0];
+  const home = files.find((file) => file.kind === "main") ?? files.find((file) => file.kind === "engine") ?? files.find((file) => file.kind === "sidebar") ?? files[0];
   const projectKey = ownProject(home, labels.projectOf);
   const topTurns: DeepDiveTurn[] = turns
     .sort((a, b) => turnScore(b) - turnScore(a) || b.ts - a.ts)
@@ -574,7 +574,7 @@ export function buildDeepDive(args: DeepDiveArgs): DeepDiveResponse | null {
   subagents.sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.first - b.first);
   return {
     chat,
-    openable: files.some((file) => file.kind === "main" && !file.gone),
+    openable: files.some((file) => (file.kind === "main" && !file.gone) || file.kind === "engine"),
     title: labels.titles.get(chat) ?? "",
     cwd: home.cwd,
     project: projectKey === "" ? "" : (projectLabels([projectKey]).get(projectKey) ?? ""),

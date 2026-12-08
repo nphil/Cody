@@ -1,4 +1,5 @@
 import { readEnv } from "../env";
+import { currentSegmentId } from "../threads/store";
 import { getEngineSession } from "./engine-sessions";
 import { getHarness, getHarnessById, listHarnesses } from "./index";
 import type { HarnessAdapter, HarnessCapabilities, PerChatModel } from "./types";
@@ -52,10 +53,14 @@ export function perChatEngineOf(sessionId: string, seam?: SessionEngineSeam): Ha
  * Classified by the row's durable engine id, NOT by install state or the kill
  * switch: removing the engine or switching the feature off must never turn its
  * chats into ones automation may prompt. Called only on automation paths.
+ *
+ * A chat that moved between engines (lib/threads) is judged by the session it
+ * runs on NOW, whichever of its sessions the caller still holds the id of: an
+ * old id of a chat now on Antigravity stays refused, one now back on omp is open.
  */
 export function isInteractiveOnlySession(sessionId: string): boolean {
   if (!sessionId) return false;
-  const engine = getEngineSession(sessionId)?.engine;
+  const engine = getEngineSession(currentSegmentId(sessionId))?.engine;
   return engine ? getHarnessById(engine)?.perChat?.interactiveOnly === true : false;
 }
 

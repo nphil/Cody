@@ -9,6 +9,7 @@ import { getSessionEntries, resolveSessionPath } from "../session-reader";
 import { ownerTimeZone } from "../time-zone-prefs";
 import { isRecord } from "../type-guards";
 import { interactiveOnlyRefusal } from "../interactive-only";
+import { currentSegmentId } from "../threads/store";
 import { ScheduledDeliveryError } from "./errors";
 import { clientMessageIdFor, type StoredItem } from "./store";
 import type { HandedOverCheck, ScheduledDeliveryResult, ScheduledHandOver, ScheduledModelChoice } from "./types";
@@ -62,7 +63,7 @@ const TRANSCRIPT_SLACK_MS = 5_000;
 async function alreadyDelivered(item: StoredItem): Promise<boolean> {
   if (item.firstAttemptAt === undefined) return false;
   try {
-    const file = await resolveSessionPath(item.sessionId);
+    const file = await resolveSessionPath(currentSegmentId(item.sessionId));
     if (!file) return false;
     const entries = getSessionEntries(file);
     const wanted = item.message.trim();
@@ -191,14 +192,16 @@ async function putChatOnModel(sessionId: string, model: ScheduledModelChoice, se
  */
 export async function deliverScheduledMessage(item: StoredItem): Promise<ScheduledDeliveryResult> {
   try {
-    const refused = interactiveOnlyRefusal(item.sessionId);
+    // A chat that moved to another engine in place (lib/threads) is reached on the session it runs on now.
+    const sessionId = currentSegmentId(item.sessionId);
+    const refused = interactiveOnlyRefusal(sessionId);
     if (refused) throw new ScheduledDeliveryError(refused, false);
     if (item.attempts > 0 && await alreadyDelivered(item)) return "delivered";
     const refusal = checkDiskForNewTurn();
     if (refusal) throw new ScheduledDeliveryError(refusal.message, true);
     const timeZone = ownerTimeZone(item.sessionId);
-    const session = await acquireSession(item.sessionId, timeZone);
-    if (item.model && await putChatOnModel(item.sessionId, item.model, session, timeZone) === "busy") return "busy";
+    const session = await acquireSession(sessionId, timeZone);
+    if (item.model && await putChatOnModel(sessionId, item.model, session, timeZone) === "busy") return "busy";
     // The same safety net the composer's own prompt gets: a snapshot to restore to. Never allowed to hold the message back.
     await createCheckpoint(session.cwd, item.message).catch(() => null);
     const clientMessageId = clientMessageIdFor(item);
@@ -226,7 +229,7 @@ const ENGINE_LOST = "The chat's engine stopped before it read this message.";
  * through after all, so nothing is sent twice.
  */
 export async function checkHandedOver(item: StoredItem): Promise<HandedOverCheck> {
-  const session = getRpcSession(item.sessionId);
+  const session = getRpcSession(currentSegmentId(item.sessionId));
   const read = session?.isAlive() ? ledgerOf(session) : null;
   if (!read) return { state: "lost", reason: ENGINE_LOST, freshId: false };
   const row = read([item.handedClientMessageId ?? clientMessageIdFor(item)])[0];

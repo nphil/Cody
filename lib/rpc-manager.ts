@@ -64,6 +64,7 @@ import { moveSessionItems } from "./scheduled/store";
 import { findUserById, hasAnyUser, type UserRecord } from "./auth/users";
 import { DEVICE_OPERATION_TOOLS } from "./devices/operation-tools";
 import { BROWSER_HOST_TOOLS, BROWSER_HOST_URI_SCHEMES, isBrowserHostTool } from "./browser-host-tools";
+import { BrowserHostCalls, noBrowserWindowText } from "./browser-host-calls";
 import { DeviceNoticeBatcher, deviceNoticeFrame, noticeForOperation, type DeviceNotice } from "./devices/operation-notices";
 import { DEVICE_TOOLS } from "./devices/tools";
 import { aliasDeviceBridge, getDeviceBridge } from "./devices/bus";
@@ -1136,9 +1137,10 @@ function carrySessionState(fromId: string, toId: string): void {
  * `carrySessionState`). What is scheduled for it goes with it — moved, never
  * copied, both ids would send it — the plan keeper's checklist belongs to the
  * conversation rather than its file, and the preview stream and the scratch
- * dir (one engine, one TMPDIR) answer to both ids.
+ * dir (one engine, one TMPDIR) answer to both ids. A chat that moves to another
+ * engine in place (lib/threads) is the same kind of move.
  */
-function carryConversation(fromId: string, toId: string): void {
+export function carryConversation(fromId: string, toId: string): void {
   carrySessionState(fromId, toId);
   moveSessionItems(fromId, toId);
   const planOverlay = readPlanOverlay(fromId);
@@ -1322,8 +1324,8 @@ export class AgentSessionWrapper {
    *  set_host_tools can only add to it. */
   private hostToolNames: Set<string> = new Set(BROWSER_HOST_TOOLS.map((tool) => tool.name));
   private hostTools: Array<Record<string, unknown>> = BROWSER_HOST_TOOLS.map((tool) => ({ ...tool }));
-  /** host_tool_call ids awaiting a host_tool_result from the browser. */
-  private pendingHostTools: Map<string, AgentEvent> = new Map();
+  /** host_tool_call ids awaiting a host_tool_result from the browser (lib/browser-host-calls.ts). */
+  private browserCalls = new BrowserHostCalls({ hasViewer: () => this.listeners.length > 0, emit: (event) => this.emit(event) });
   /** URI schemes the web UI registered via set_host_uri_schemes (seeded like hostTools). */
   private hostUriSchemes: Map<string, { writable?: boolean }> = new Map(BROWSER_HOST_URI_SCHEMES.map((entry) => [entry.scheme, { writable: entry.writable === true }]));
   private hostUriSchemeEntries: Array<Record<string, unknown>> = BROWSER_HOST_URI_SCHEMES.map((entry) => ({ ...entry }));
@@ -2374,8 +2376,7 @@ export class AgentSessionWrapper {
         // are rejected immediately so the agent never hangs on a tool nobody
         // will answer.
         if (id && toolName && this.hostToolNames.has(toolName) && this.listeners.length > 0) {
-          this.pendingHostTools.set(id, event);
-          this.emit(event);
+          this.browserCalls.dispatch({ ...event, id }, (frame) => this.sendHostToolResult(frame as unknown as RpcFrame));
           notifyRunningChange();
           return;
         }
@@ -2391,8 +2392,7 @@ export class AgentSessionWrapper {
           wireless.abort();
           return;
         }
-        if (targetId && this.pendingHostTools.delete(targetId)) {
-          this.emit(event);
+        if (this.browserCalls.cancel(targetId)) {
           notifyRunningChange();
           return;
         }
@@ -3045,7 +3045,7 @@ export class AgentSessionWrapper {
         content: [{
           type: "text",
           text: this.hostToolNames.has(toolName)
-            ? `No Cody window is open on this chat right now, so "${toolName}" had nobody to show it to. Nothing was opened or sent.`
+            ? noBrowserWindowText(toolName)
             : `Host tool \"${toolName}\" is not available in Cody. Use OMP's built-in tools within the selected workspace.`,
         }],
       },
@@ -3055,15 +3055,7 @@ export class AgentSessionWrapper {
 
   /** Reject every outstanding host tool call (browser disconnected / destroy). */
   private rejectPendingHostTools(message: string): void {
-    for (const id of this.pendingHostTools.keys()) {
-      this.sendHostToolResult({
-        type: "host_tool_result",
-        id,
-        isError: true,
-        result: { content: [{ type: "text", text: message }] },
-      });
-    }
-    this.pendingHostTools.clear();
+    this.browserCalls.rejectAll(message);
   }
 
   /** Reject every outstanding host URI request (browser disconnected / destroy). */
@@ -4461,8 +4453,7 @@ export class AgentSessionWrapper {
       }
 
       case "host_tool_result": {
-        if (typeof command.id === "string") this.pendingHostTools.delete(command.id);
-        this.sendHostToolResult(command as RpcFrame);
+        if (!this.browserCalls.answer(command)) this.sendHostToolResult(command as RpcFrame);
         return null;
       }
 
@@ -4544,7 +4535,7 @@ export class AgentSessionWrapper {
     }
     const disposed = this.proc.dispose().catch(() => {});
     this.destroyPromise = disposed;
-    this.pendingHostTools.clear();
+    this.browserCalls.clear();
     this.hostToolNames.clear();
     this.pendingHostUris.clear();
     this.hostUriSchemes.clear();
@@ -4953,8 +4944,10 @@ async function startEngineSession(
   const touchScratch = scratchToucher(scratchKey);
   // A turn-based engine has no frame pipeline calling notifyRunningChange the
   // way handleFrame does for omp, so drive the sidebar's running indicator (and
-  // its session-list refresh) off the engine's own turn boundaries.
-  created.onEvent((event) => {
+  // its session-list refresh) off the engine's own turn boundaries. An observer,
+  // not a listener: a listener is a page, and a call for the browser's tools
+  // (open_url) must find no page when none is attached.
+  (created.observeEvents ?? created.onEvent).call(created, (event) => {
     if (event.type === "agent_start" || event.type === "agent_end") {
       touchScratch();
       notifyRunningChange({ refreshSessionList: true });

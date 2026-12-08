@@ -1380,20 +1380,18 @@ export function AppShell() {
             <div className="shell-toolbar-divider" aria-hidden="true" />
             {/* Session controls: history, generate title, branches, system */}
             <div style={{ display: "flex", alignItems: "center", gap: 4, height: "100%" }}>
-              {/* The HTML export reads an omp transcript over the omp protocol. */}
-              {capabilities.chatExtras && (
-                <button
-                  ref={historyBtnRef}
-                  onClick={() => toggleTopPanel("history")}
-                  disabled={!selectedSession}
-                  title={selectedSession ? t("appShell.fullHistory") : t("appShell.fullHistoryUnavailable")}
-                  aria-label={t("appShell.fullHistory")}
-                  aria-pressed={activeTopPanel === "history"}
-                  className="shell-toolbar-btn ui-focus-ring"
-                >
-                  <History size={14} strokeWidth={1.8} aria-hidden="true" />
-                </button>
-              )}
+              {/* Full history: omp renders its transcript as HTML; a chat on another engine is Markdown from Cody's saved copy (the same export route). */}
+              <button
+                ref={historyBtnRef}
+                onClick={() => toggleTopPanel("history")}
+                disabled={!selectedSession}
+                title={selectedSession ? t("appShell.fullHistory") : t("appShell.fullHistoryUnavailable")}
+                aria-label={t("appShell.fullHistory")}
+                aria-pressed={activeTopPanel === "history"}
+                className="shell-toolbar-btn ui-focus-ring"
+              >
+                <History size={14} strokeWidth={1.8} aria-hidden="true" />
+              </button>
               {/* Branch/fork navigation is an omp-protocol affordance. */}
               {capabilities.chatExtras && (
                 <BranchNavigator
@@ -1990,7 +1988,6 @@ export function AppShell() {
               onSessionNamed={handleSessionNamed}
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
-              onOpenNewChat={(cwd) => handleNewSession(`handoff-${Date.now()}`, cwd)}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
               onBranchDataChange={handleBranchDataChange}

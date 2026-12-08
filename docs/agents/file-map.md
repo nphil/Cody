@@ -305,8 +305,8 @@ lib/
                        server's scheduler on globalThis; types.ts shared shapes
     local-shell.mjs    test helper: this machine as a worker
   statistics/          Statistics page server half: scan.ts (usage out of transcript lines), indexer.ts
-                       (reads only unread bytes), joblog.ts and oneshot.ts (Cody's own background jobs'
-                       usage), query.ts (totals, ring tree, timeline, insights), days.ts (day buckets),
+                       (reads only unread bytes), joblog.ts, oneshot.ts and engine-usage.ts (Cody's own
+                       background jobs' and ACP-engine chat turns' usage), query.ts (totals, ring tree, timeline, insights), days.ts (day buckets),
                        sunburst.ts (ring geometry), workers.ts (id to kind), test-helpers.mjs
   usage/               client-merge.ts (what the browser keeps after a poll), credential-health.ts (ended
                        logins), last-good.ts (server keeps the last good read), quota-copy.ts (plain words),
@@ -339,10 +339,17 @@ lib/
   harness/             pluggable engine seam: adapters (omp/pi/claude/codex),
                        runtime selection state, three transports (rpc-ui, ACP,
                        per-turn), session index, binary probe + on-demand install
-                       (docs/harnesses.md)
+                       (docs/harnesses.md); optional-command.ts finds an optional
+                       per-chat engine's binary without ever failing
       engine-mcp.ts    the ONE builder of ACP `mcpServers` for a chat: cody_display,
                        cody_extras and the user's mcp.json servers
       engine-extras.ts the server side of cody_extras: mounts singleton, skills lookup
+  threads/             in-place engine switching of one chat ("Threads", docs/agents/threads.md):
+                       store.ts (`cody-threads.json`, pending notes), compose.ts (pure
+                       transcript layout), transcript.ts, list.ts (one sidebar row),
+                       switch.ts (`switchAndSend`, `settlePendingSwitches`)
+  handoff/             `writeHandoff`/`handoffPromptParts`: the conversation seed a switched
+                       session starts from (60k cap), files under `cody-handoffs/`
   engine-extras/       what an omp chat has beyond its MCP tools, for ACP engines:
     mounts.ts          per-chat on-demand MCP connections (idle sweep, exit hook)
     skills.ts          skills the engine's own folders miss: list + read
@@ -403,6 +410,8 @@ lib/
   preview-autoopen.ts  when an assistant-mentioned URL auto-opens the Preview panel
   preview-screenshot.ts server-side headless-Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot, read_app_logs and forge: ONE definition + handler each, used by omp's host tools AND the ACP bridge (via /api/internal/server-tools)
+  browser-host-calls.ts  pending table + round trip for open_url/notify/open_file (BrowserHostCalls): omp's wrapper and every AcpEngineSession share it
+  engine-markdown.ts  an ACP-engine chat as Markdown for the export route (readEngineMessagesNoStart in engine-transcript.ts feeds it); harness/acp-diff.ts builds the unified patch for details.diff
   project-ordering.ts  pure project sort/group/activity helpers (client + tests)
   project-registry.ts  on-disk managed-project registry (~/.omp/agent/projects.json)
   provider-brand.ts    provider id → product brand + which vendored mark to draw;
@@ -767,6 +776,8 @@ components/
   ui/                 shared primitives: Dialog/Tooltip/Collapsible, fields, toast
 
 hooks/
+  useThreadSwitch.ts       the pending engine-switch pick of an open chat (chip + pre-filled
+                           text); nothing is created until the person sends (lib/threads)
   useSettingsData.ts       the Settings dialog's route cache (useSettingsRoute/
                            useSettingsRoutes): one in-flight request per route,
                            an `unsupported` answer cached as a value, prefix

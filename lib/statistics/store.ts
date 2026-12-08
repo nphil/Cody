@@ -34,6 +34,11 @@ export const TOP_TURNS_PER_FILE = 8;
 
 type RowArray = [number, number, number, number, number, number, number, number, number, number, number, number, number];
 
+/** A source that is a bucket of logged usage, not a file on disk: never "gone", forgotten once it has no rows. */
+function isLoggedSource(kind: SourceKind): boolean {
+  return kind === "oneshot" || kind === "engine";
+}
+
 /** What a file needs when it is first met; the rest starts empty. */
 export interface FileSeed {
   kind: SourceKind;
@@ -92,7 +97,7 @@ function asFile(value: unknown): FileEntry | null {
   if (!isRecord(value)) return null;
   const { id, path: filePath, kind } = value;
   if (typeof id !== "number" || typeof filePath !== "string" || typeof kind !== "string") return null;
-  if (kind !== "main" && kind !== "sidebar" && kind !== "subagent" && kind !== "advisor" && kind !== "oneshot") return null;
+  if (kind !== "main" && kind !== "sidebar" && kind !== "subagent" && kind !== "advisor" && kind !== "oneshot" && kind !== "engine") return null;
   const file = emptyFile(id, filePath, { kind, chat: typeof value.chat === "string" ? value.chat : "" });
   const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -322,7 +327,7 @@ export class StatsStore {
   /** Marks every transcript not in `seen` as deleted from disk. Its rows stay. */
   markGone(seen: ReadonlySet<string>): void {
     for (const file of this.files.values()) {
-      if (file.kind === "oneshot") continue;
+      if (isLoggedSource(file.kind)) continue;
       const gone = !seen.has(file.path);
       if (file.gone !== gone) {
         file.gone = gone;
@@ -362,7 +367,7 @@ export class StatsStore {
       if (rows.size === 0) this.rows.delete(fileId);
     }
     for (const file of [...this.files.values()]) {
-      if ((file.gone || file.kind === "oneshot") && !this.rows.has(file.id)) {
+      if ((file.gone || isLoggedSource(file.kind)) && !this.rows.has(file.id)) {
         this.files.delete(file.id);
         this.byPath.delete(file.path);
         this.dirty = true;

@@ -17,11 +17,11 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { addDays, daysBetween, intToDay, makeDayOf } from "./days";
-import { jobLogMonth, parseJobLogLine } from "./joblog";
+import { addDays, intToDay, makeDayOf } from "./days";
+import { ENGINE_CHAT_PURPOSE, jobLogMonth, parseJobLogLine, pruneJobLogFiles, type JobLogEntry } from "./joblog";
 import { scanChunk, type UsageRecord } from "./scan";
 import { RETAIN_DAYS, StatsStore } from "./store";
-import { WORKER_BACKGROUND, WORKER_BACKGROUND_PREFIX, type FileEntry, type IndexProgress, type SourceKind } from "./types";
+import { WORKER_BACKGROUND, WORKER_BACKGROUND_PREFIX, WORKER_MAIN, type FileEntry, type IndexProgress, type SourceKind } from "./types";
 
 /** Bytes read per window. A line longer than this grows the window until it fits. */
 const WINDOW_BYTES = 4 * 1024 * 1024;
@@ -33,8 +33,6 @@ const MAX_NESTING = 4;
 const YIELD_EVERY_FILES = 64;
 const DEFAULT_CHECKPOINT_MS = 30_000;
 const ADVISOR_FILE = "__advisor.jsonl";
-/** Job logs older than retention plus this many days are deleted. */
-const LOG_GRACE_DAYS = 62;
 
 export interface IndexConfig {
   /** omp session roots: `<root>/<slug>/*.jsonl`. */
@@ -202,6 +200,25 @@ async function readNewBytes(store: StatsStore, file: FileEntry, size: number): P
   return { bytes: file.offset - started, records };
 }
 
+/**
+ * Where one logged call is filed. A background job goes under its chat's
+ * `oneshot` bucket as a `background:<purpose>` worker. A chat turn of an ACP
+ * engine goes under the chat's `engine` bucket as the chat's own work (`main`);
+ * it carries the chat's directory, so the chat finds its project, and it may be
+ * priced as a plan estimate from what the same model cost elsewhere.
+ */
+function placeLogged(store: StatsStore, logged: JobLogEntry): { file: FileEntry; record: UsageRecord } {
+  const base = { ts: logged.ts, provider: logged.provider, model: logged.model, usage: logged.usage };
+  if (logged.purpose !== ENGINE_CHAT_PURPOSE) {
+    const file = store.fileFor(`oneshot:${logged.chat}`, { kind: "oneshot", chat: logged.chat });
+    const worker = logged.purpose ? `${WORKER_BACKGROUND_PREFIX}${logged.purpose}` : WORKER_BACKGROUND;
+    return { file, record: { ...base, id: "", worker, turn: false, estimate: false } };
+  }
+  const file = store.fileFor(`engine:${logged.chat}`, { kind: "engine", chat: logged.chat, cwd: logged.cwd });
+  if (logged.cwd && !file.cwd) file.cwd = logged.cwd;
+  return { file, record: { ...base, id: String(logged.ts), worker: WORKER_MAIN, turn: true, estimate: true } };
+}
+
 /** Reads the new bytes of every job log into the store. Returns the records filed. */
 function ingestJobLogs(store: StatsStore, dir: string): number {
   let filed = 0;
@@ -236,17 +253,8 @@ function ingestJobLogs(store: StatsStore, dir: string): number {
       for (const line of text.slice(0, complete).split("\n")) {
         const logged = line ? parseJobLogLine(line) : null;
         if (!logged) continue;
-        const file = store.fileFor(`oneshot:${logged.chat}`, { kind: "oneshot", chat: logged.chat });
-        store.addRecord(file, {
-          ts: logged.ts,
-          id: "",
-          provider: logged.provider,
-          model: logged.model,
-          worker: logged.purpose ? `${WORKER_BACKGROUND_PREFIX}${logged.purpose}` : WORKER_BACKGROUND,
-          usage: logged.usage,
-          turn: false,
-          estimate: false,
-        });
+        const placed = placeLogged(store, logged);
+        store.addRecord(placed.file, placed.record);
         filed += 1;
       }
       store.logs[entry.name] = offset + Buffer.byteLength(text.slice(0, complete), "utf8");
@@ -260,11 +268,8 @@ function ingestJobLogs(store: StatsStore, dir: string): number {
 
 /** Deletes job logs whose whole month is past retention, and forgets their offsets. */
 function pruneJobLogs(store: StatsStore, dir: string, today: string): void {
-  for (const entry of readDir(dir)) {
-    const month = entry.isFile() ? jobLogMonth(entry.name) : null;
-    if (month === null || daysBetween(month, today) <= RETAIN_DAYS + LOG_GRACE_DAYS) continue;
-    fs.rmSync(path.join(dir, entry.name), { force: true });
-    delete store.logs[entry.name];
+  for (const name of pruneJobLogFiles(dir, today)) {
+    delete store.logs[name];
     store.dirty = true;
   }
 }

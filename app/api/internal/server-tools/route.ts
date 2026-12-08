@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
+import { noBrowserWindowText } from "@/lib/browser-host-calls";
+import { isBrowserHostTool } from "@/lib/browser-host-tools";
 import { verifyDisplayCapability } from "@/lib/display/capability";
 import { getEngineSession } from "@/lib/harness/engine-sessions";
 import { getRpcSession, getSessionTimeZone } from "@/lib/rpc-manager";
@@ -16,7 +18,7 @@ function invalidResponse(error: string, status = 400) {
   return NextResponse.json({ error }, { status, headers: NO_STORE });
 }
 
-// POST /api/internal/server-tools — preview_screenshot, read_app_logs and forge for engines reached over MCP
+// POST /api/internal/server-tools — preview_screenshot, read_app_logs and forge, plus open_url, notify and open_file (answered by the chat's browser window), for engines reached over MCP
 // (bin/cody-display-mcp.js). The handlers are the ones omp's host tools use (lib/server-host-tools.ts).
 // No interactive-only check: nothing here prompts a chat. It acts for the chat that asks.
 export async function POST(request: Request) {
@@ -43,6 +45,14 @@ export async function POST(request: Request) {
   }
   if (body.sessionId !== capability.sid) {
     return invalidResponse("Session does not match the session capability", 403);
+  }
+  if (typeof body.tool === "string" && isBrowserHostTool(body.tool)) {
+    // open_url, notify, open_file: the chat's browser window does these (lib/browser-host-calls.ts).
+    const session = getRpcSession(capability.sid);
+    const result = session?.callBrowserTool
+      ? await session.callBrowserTool(body.tool, body.arguments, request.signal)
+      : { content: [{ type: "text", text: noBrowserWindowText(body.tool) }], isError: true };
+    return NextResponse.json(result, { headers: NO_STORE });
   }
   const tool = typeof body.tool === "string" ? findServerTool(body.tool) : undefined;
   if (!tool) return invalidResponse("Unknown tool");

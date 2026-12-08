@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef, useState, useCallback, useEffect, useImperativeHandle, forwardRef, memo, KeyboardEvent } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, Clock, Footprints, Gauge, ListChecks, Loader2, Paperclip, Pin, RefreshCw, SlidersHorizontal, Sparkles, Split, Target, TriangleAlert, Turtle, Zap, ZapOff } from "lucide-react";
+import { AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, Clock, Footprints, Gauge, ListChecks, Loader2, Paperclip, Pin, RefreshCw, SlidersHorizontal, Sparkles, Split, Target, TriangleAlert, Turtle, Zap, ZapOff } from "lucide-react";
 import type { SessionModeOption } from "@/hooks/useAgentSession";
 import type { OutboxEntry } from "@/lib/outbox";
 import type { PendingInput, PendingInputResponse, RewoundDraft } from "@/lib/pending-input";
@@ -57,7 +57,7 @@ import { thinkingLevelLabel } from "@/lib/thinking-level-labels";
 import { STORAGE_EVENTS } from "@/lib/storage-keys";
 import { migrateComposerAllowlist, mirrorServerVisibility, modelVisibilityKey, pushRecentModel, readComposerVisibility, type ComposerVisibility } from "@/lib/composer-model-visibility";
 import { fetchSettingsRoute, useSettingsRoute } from "@/hooks/useSettingsData";
-import { beginHandoff, removeHandoff, useHandoffDraft } from "@/hooks/useHandoff";
+import { beginSwitch, cancelSwitch, usePendingSwitch } from "@/hooks/useThreadSwitch";
 import type { SessionEngineView } from "@/hooks/useSessionEngine";
 import { enginePickProvider, engineGroupOpen, engineIdOfProvider, layoutEnginePicker, type EnginePickerGroup, type SecondaryEngineInfo, type SecondaryEngineModel } from "@/lib/engine-capabilities";
 import { patchSettingsSchema } from "@/hooks/useConfigWriter";
@@ -115,10 +115,6 @@ const NO_ENGINE_MODELS: { provider: string; id: string; name: string }[] = [];
 interface Props {
   /** The chat's engine facts (per-chat engines beside the active one). Absent: nothing of that is drawn. */
   engineView?: SessionEngineView;
-  /** Open a new chat in this folder ("Continue in a new chat"). */
-  onOpenNewChat?: (cwd: string) => void;
-  /** The open chat's title, for the "Earlier chat attached" chip of a handoff. */
-  sessionTitle?: string | null;
   onSend: (message: string, images?: AttachedImage[]) => void | boolean | Promise<void | boolean>;
   onAbort: () => void;
   isStreaming: boolean;
@@ -615,7 +611,7 @@ function ComposerModeStatus({ plan }: { plan?: ActivePlan | null }) {
 }
 
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
-  engineView, onOpenNewChat, sessionTitle, onSend, onAbort, isStreaming, canSendWhileStreaming = false, canAttachWhileStreaming = false, canAttachImagesWhileStreaming = false, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, model, sessionId, activeModels = NO_ACTIVE_MODELS, isAutoModelSelection, modelNames, modelList, modelError, modelErrorCode, modelsLoading, modelsRefreshKey, onModelChange, onSelectSmartModel, localOnly, onSelectLocalOnly, presets = NO_PRESETS, baseDefaultModel = null, activePresetId, pendingPresetPick = null, onPresetChange, autoModelSwitch, modelSwitchPending, modelChangeWhileStreaming = false, fastModeEnabled, fastModeActive, fastModeCapable, fastModeSupported, fastModePending, fastModeUnavailable, onFastModeChange,
+  engineView, onSend, onAbort, isStreaming, canSendWhileStreaming = false, canAttachWhileStreaming = false, canAttachImagesWhileStreaming = false, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, model, sessionId, activeModels = NO_ACTIVE_MODELS, isAutoModelSelection, modelNames, modelList, modelError, modelErrorCode, modelsLoading, modelsRefreshKey, onModelChange, onSelectSmartModel, localOnly, onSelectLocalOnly, presets = NO_PRESETS, baseDefaultModel = null, activePresetId, pendingPresetPick = null, onPresetChange, autoModelSwitch, modelSwitchPending, modelChangeWhileStreaming = false, fastModeEnabled, fastModeActive, fastModeCapable, fastModeSupported, fastModePending, fastModeUnavailable, onFastModeChange,
   slowMode, slowModePending, usageLimit, onSlowModeChange,
   onAbortCompaction, isCompacting, compactResult,
   thinkingLevel, onThinkingLevelChange, thinkingLevelPending, thinkingLevelTarget, availableModes = NO_MODES, currentModeId = null, onModeChange, availableThinkingLevels, thinkingUnverified, modelThinkingLevels, modelNameOverride,
@@ -1461,10 +1457,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // below the client built-ins; any name the web UI intercepts itself —
   // whether an omp builtin or a user extension — is dropped so each command
   // appears exactly once and the client interception behavior is unchanged.
+  // A literal-slash chat intercepts nothing, so its engine keeps its own
+  // `/compact` and `/plan` in the list: nobody else would offer them.
   const externalSlashCommands: SlashCommandPaletteItem[] = React.useMemo(
     () => (slashCommands ?? []).flatMap((command): SlashCommandPaletteItem[] => {
       const source = command.source as string;
-      if (CLIENT_BUILTIN_COMMAND_NAMES.has(command.name) || (onSideQuestion && command.name === BTW_COMMAND_NAME)) return [];
+      if (!literalSlash && (CLIENT_BUILTIN_COMMAND_NAMES.has(command.name) || (onSideQuestion && command.name === BTW_COMMAND_NAME))) return [];
       // Whatever the engine calls its own builtins on the wire ("builtin"
       // from pi's get_commands, "ompBuiltin" from omp's), they are the
       // ENGINE's, not the web UI's, and group under the engine's own name.
@@ -1473,7 +1471,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       }
       return [command];
     }),
-    [slashCommands, onSideQuestion],
+    [slashCommands, onSideQuestion, literalSlash],
   );
 
   const filteredSlashCommands = (() => {
@@ -2291,40 +2289,74 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     () => layoutEnginePicker(engineView?.secondaryEngines ?? NO_SECONDARY_ENGINES, chatEngineId, Boolean(sessionId)),
     [engineView?.secondaryEngines, chatEngineId, sessionId],
   );
-  const continueActiveRoute = useSettingsRoute<{ modelList?: { provider: string; id: string; name?: string }[] }>(
-    engineLayout.continueOnActive && cwd ? `/api/models?cwd=${encodeURIComponent(cwd)}` : null,
-    { enabled: engineLayout.continueOnActive, ttlMs: 60_000 },
+  // Other engines' models in an open chat's menu. Picking one switches THIS chat onto that engine
+  // with the person's next send (lib/threads); nothing is created before that.
+  const switchActiveRoute = useSettingsRoute<{ modelList?: { provider: string; id: string; name?: string }[] }>(
+    engineLayout.switchToActive && cwd ? `/api/models?cwd=${encodeURIComponent(cwd)}` : null,
+    { enabled: engineLayout.switchToActive, ttlMs: 60_000 },
   );
-  const continueActiveModels = React.useMemo(() => {
-    if (!engineLayout.continueOnActive) return NO_ENGINE_MODELS;
-    return (continueActiveRoute.data?.modelList ?? NO_ENGINE_MODELS)
+  const switchActiveModels = React.useMemo(() => {
+    if (!engineLayout.switchToActive) return NO_ENGINE_MODELS;
+    return (switchActiveRoute.data?.modelList ?? NO_ENGINE_MODELS)
       .filter((m) => visibility.pinned.has(`${m.provider}/${m.id}`))
       .map((m) => ({ provider: m.provider, id: m.id, name: formatModelDisplayName(m.id, m.name) }))
       .sort((a, b) => modelCollator.compare(a.name, b.name))
       .slice(0, 24);
-  }, [engineLayout.continueOnActive, continueActiveRoute.data, visibility, modelCollator]);
-  const canContinueElsewhere = Boolean(sessionId && cwd && onOpenNewChat)
-    && (engineLayout.continueFrom.length > 0 || continueActiveModels.length > 0);
+  }, [engineLayout.switchToActive, switchActiveRoute.data, visibility, modelCollator]);
+  const canSwitchEngine = Boolean(sessionId) && (engineLayout.switchTo.length > 0 || (switchActiveModels.length > 0 && Boolean(engine)));
+  const pendingSwitch = usePendingSwitch(sessionId);
   const pickEngineModel = useCallback((engineId: string, picked: SecondaryEngineModel) => {
     setModelDropdownOpen(false);
     onModelChange?.(enginePickProvider(engineId), picked.id);
     // A level the engine's model does not offer would be sent with the first message.
     if (onThinkingLevelChange && thinkingLevel && thinkingLevel !== "auto" && !picked.thinkingLevels.includes(thinkingLevel)) onThinkingLevelChange("auto");
   }, [onModelChange, onThinkingLevelChange, thinkingLevel]);
-  const continueInNewChat = useCallback((provider: string, modelId: string) => {
+  /** The person picked a model of another engine: show it in the composer and offer the one-tap send. */
+  const pickSwitch = useCallback((target: { engine: string; engineName: string; interactiveOnly: boolean; provider?: string; modelId: string; modelName: string; levels?: string[] }) => {
     setModelDropdownOpen(false);
-    if (!sessionId || !cwd || !onOpenNewChat) return;
-    beginHandoff(cwd, sessionId, { provider, modelId }, sessionTitle ?? null);
-    onOpenNewChat(cwd);
-  }, [sessionId, cwd, onOpenNewChat, sessionTitle]);
-  const handoffDraft = useHandoffDraft(sessionId ? null : cwd);
+    if (!sessionId) return;
+    const ta = textareaRef.current;
+    const composerEmpty = !(ta ? ta.value : valueRef.current).trim()
+      && attachedImagesRef.current.length === 0
+      && attachedTextFilesRef.current.length === 0;
+    const prefill = composerEmpty ? t("chatInput.switchCarryOn") : "";
+    const keepLevel = thinkingLevel && thinkingLevel !== "auto" && target.levels?.includes(thinkingLevel) ? thinkingLevel : undefined;
+    beginSwitch(sessionId, {
+      engine: target.engine,
+      ...(target.provider ? { provider: target.provider } : {}),
+      modelId: target.modelId,
+      engineName: target.engineName,
+      modelName: target.modelName,
+      ...(keepLevel ? { thinkingLevel: keepLevel } : {}),
+      interactiveOnly: target.interactiveOnly,
+      prefill,
+    });
+    if (!prefill) return;
+    setValue(prefill);
+    setAtQuery(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.select();
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    });
+  }, [sessionId, thinkingLevel, t]);
+  /** Back to the engine the chat is on: nothing was created, so nothing is left; the pre-filled text goes if untouched. */
+  const undoSwitch = useCallback(() => {
+    if (!sessionId) return;
+    const taken = cancelSwitch(sessionId);
+    if (taken?.prefill && (textareaRef.current?.value ?? valueRef.current) === taken.prefill) setValue("");
+  }, [sessionId]);
   const activeModelHiddenByAdmin = Boolean(model && visibility.instanceHidden.has(`${model.provider}/${model.modelId}`));
 
   const pickModel = useCallback((provider: string, modelId: string) => {
     setModelDropdownOpen(false);
+    undoSwitch();
     pushRecentModel(engineId, `${provider}/${modelId}`);
     onModelChange?.(provider, modelId);
-  }, [engineId, onModelChange]);
+  }, [engineId, onModelChange, undoSwitch]);
 
   const pickedEngineModelName = (() => {
     const pickedEngineId = engineIdOfProvider(model?.provider);
@@ -2337,7 +2369,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         ?? modelNames?.[`${model.provider}:${model.modelId}`]
         ?? model.modelId)
     : null);
-  const currentName = displayModelName;
+  const currentName = pendingSwitch?.modelName ?? displayModelName;
   // The preset this chat is bound to, resolved to its CURRENT display name
   // (built-ins default to Max/High/Medium/Low but may be renamed) — never
   // derived from the id. Undefined/null activePresetId (not yet known, or
@@ -3331,21 +3363,22 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           {pendingInputs.length > 0 && onRespondToInput && (
             <InputDock pendingInputs={pendingInputs} onRespond={onRespondToInput} composerRef={textareaRef} />
           )}
-          {handoffDraft && handoffDraft.chip.status !== "removed" && (
+          {pendingSwitch && (
             <div
               role="status"
-              data-testid="handoff-chip"
+              data-testid="switch-chip"
               style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 6px 4px 10px", marginBottom: 8, alignSelf: "flex-start", maxWidth: "100%", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", border: "1px solid var(--border)", color: "var(--text-muted)", fontSize: 12 }}
             >
-              <Paperclip size={12} strokeWidth={2} style={{ flexShrink: 0 }} aria-hidden="true" />
+              <ArrowRightLeft size={12} strokeWidth={2} style={{ flexShrink: 0 }} aria-hidden="true" />
               <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {handoffDraft.chip.title ? t("chatInput.handoffChip", { title: handoffDraft.chip.title }) : t("chatInput.handoffChipLoading")}
+                {t("chatInput.switchChip", { engine: pendingSwitch.engineName, model: pendingSwitch.modelName })}
               </span>
               <button
                 type="button"
-                onClick={() => removeHandoff()}
-                aria-label={t("chatInput.handoffRemove")}
-                title={t("chatInput.handoffRemove")}
+                data-testid="switch-cancel"
+                onClick={undoSwitch}
+                aria-label={t("chatInput.switchCancel")}
+                title={t("chatInput.switchCancel")}
                 style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 20, height: 20, flexShrink: 0, border: "none", borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer", fontSize: 14, lineHeight: 1 }}
               >
                 ×
@@ -3501,7 +3534,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </button>
 
             {/* Model selector — compact text button with dropdown */}
-            {(modelOptions.length > 0 || currentName || modelError || showModelsLoading || canContinueElsewhere || engineLayout.newChat.length > 0) && (onModelChange || canContinueElsewhere || engineLayout.newChat.length > 0) && (
+            {(modelOptions.length > 0 || currentName || modelError || showModelsLoading || canSwitchEngine || engineLayout.newChat.length > 0) && (onModelChange || canSwitchEngine || engineLayout.newChat.length > 0) && (
               <div ref={dropdownRef} style={{ position: "relative", minWidth: 0, flex: isMobile ? "1 1 auto" : undefined, display: "flex", alignItems: "center", gap: 5 }}>
                 <button
                   onClick={(e) => {
@@ -3567,7 +3600,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       <Turtle size={12} strokeWidth={2} aria-hidden="true" />
                     </span>
                   )}
-                  {(localOnly?.active || isAutoModelSelection) && (
+                  {!pendingSwitch && (localOnly?.active || isAutoModelSelection) && (
                     <span
                       role="img"
                       title={localOnly?.active ? t("chatInput.localOnly") : t("chatInput.smartRouting")}
@@ -3578,7 +3611,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     </span>
                   )}
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                    {localOnly?.active
+                    {pendingSwitch
+                      ? pendingSwitch.modelName
+                      : localOnly?.active
                       ? t("chatInput.localOnly")
                       : isAutoModelSelection
                         ? smartTriggerLabel
@@ -3832,43 +3867,60 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       </div>
                       );
                     })}
-                    {canContinueElsewhere && (
-                      <div data-testid="continue-in-new-chat">
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px 4px", fontSize: 10, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.07em", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
-                          {t("chatInput.engineGroupContinue")}
-                        </div>
-                        {engineLayout.continueFrom.map((group) => group.kind === "models" ? (
-                          <div key={`continue-engine:${group.engineId}`} data-testid={`continue-engine-${group.engineId}`}>
-                            {renderEngineToggle(`continue:${group.engineId}`, group, false)}
-                            {engineGroupOpen(engineRowsOpen, `continue:${group.engineId}`, false) && group.models.map((picked) => (
-                              <button
-                                className="dropdown-item"
-                                key={`continue:${group.engineId}:${picked.id}`}
-                                type="button"
-                                onClick={() => continueInNewChat(enginePickProvider(group.engineId), picked.id)}
-                                style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px 7px 30px", minHeight: isMobile ? 44 : undefined, background: "transparent", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 12, textAlign: "left", whiteSpace: "nowrap" }}
-                                onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
-                                onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-                              >
-                                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{picked.name}</span>
-                              </button>
-                            ))}
+                    {canSwitchEngine && (
+                      <div data-testid="switch-engine">
+                        {engineLayout.switchTo.map((group) => {
+                          if (group.kind !== "models") return null;
+                          const holdsPick = pendingSwitch?.engine === group.engineId;
+                          const interactiveOnly = engineView?.secondaryEngines.find((e) => e.id === group.engineId)?.interactiveOnly === true;
+                          return (
+                            <div key={`switch-engine:${group.engineId}`} data-testid={`switch-engine-${group.engineId}`}>
+                              {renderEngineToggle(`switch:${group.engineId}`, group, holdsPick)}
+                              {engineGroupOpen(engineRowsOpen, `switch:${group.engineId}`, holdsPick) && group.models.map((picked) => {
+                                const isActive = holdsPick && pendingSwitch?.modelId === picked.id;
+                                return (
+                                  <button
+                                    className="dropdown-item"
+                                    key={`switch:${group.engineId}:${picked.id}`}
+                                    type="button"
+                                    disabled={isStreaming}
+                                    onClick={() => pickSwitch({ engine: group.engineId, engineName: group.name, interactiveOnly, modelId: picked.id, modelName: picked.name, levels: picked.thinkingLevels })}
+                                    style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px 7px 30px", minHeight: isMobile ? 44 : undefined, background: isActive ? "var(--bg-selected)" : "transparent", border: "none", color: isActive ? "var(--text)" : "var(--text-muted)", cursor: isStreaming ? "not-allowed" : "pointer", opacity: isStreaming ? 0.5 : 1, fontSize: 12, textAlign: "left", fontWeight: isActive ? 600 : 400, whiteSpace: "nowrap" }}
+                                    onMouseEnter={(e) => { if (!isActive && !isStreaming) e.currentTarget.style.background = "var(--bg-hover)"; }}
+                                    onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = "transparent"; }}
+                                  >
+                                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{picked.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })}
+                        {engine && switchActiveModels.length > 0 && (
+                          <div data-testid={`switch-engine-${engine.id}`}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px 4px", fontSize: 10, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.07em", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
+                              {engine.displayName}
+                            </div>
+                            {switchActiveModels.map((row) => {
+                              const isActive = pendingSwitch?.engine === engine.id && pendingSwitch.modelId === row.id && pendingSwitch.provider === row.provider;
+                              return (
+                                <button
+                                  className="dropdown-item"
+                                  key={`switch:${row.provider}:${row.id}`}
+                                  type="button"
+                                  disabled={isStreaming}
+                                  onClick={() => pickSwitch({ engine: engine.id, engineName: engine.displayName, interactiveOnly: false, provider: row.provider, modelId: row.id, modelName: row.name })}
+                                  style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", minHeight: isMobile ? 44 : undefined, background: isActive ? "var(--bg-selected)" : "transparent", border: "none", color: isActive ? "var(--text)" : "var(--text-muted)", cursor: isStreaming ? "not-allowed" : "pointer", opacity: isStreaming ? 0.5 : 1, fontSize: 12, textAlign: "left", fontWeight: isActive ? 600 : 400, whiteSpace: "nowrap" }}
+                                  onMouseEnter={(e) => { if (!isActive && !isStreaming) e.currentTarget.style.background = "var(--bg-hover)"; }}
+                                  onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = "transparent"; }}
+                                >
+                                  <span style={{ width: 10, flexShrink: 0 }} />
+                                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{row.name}</span>
+                                </button>
+                              );
+                            })}
                           </div>
-                        ) : null)}
-                        {continueActiveModels.map((m) => ({ key: `${m.provider}:${m.id}`, provider: m.provider, id: m.id, name: m.name })).map((row) => (
-                          <button
-                            className="dropdown-item"
-                            key={`continue:${row.key}`}
-                            type="button"
-                            onClick={() => continueInNewChat(row.provider, row.id)}
-                            style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", minHeight: isMobile ? 44 : undefined, background: "transparent", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 12, textAlign: "left", whiteSpace: "nowrap" }}
-                            onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
-                            onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-                          >
-                            <span style={{ width: 10, flexShrink: 0 }} />
-                            <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{row.name}</span>
-                          </button>
-                        ))}
+                        )}
                       </div>
                     )}
                     {newModelCount > 0 && !chatOnSecondary && (
