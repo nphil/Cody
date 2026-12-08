@@ -17,9 +17,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { asNumber, asString, isRecord } from "../type-guards";
-import { daysBetween } from "./days";
+import { daysBetween, RETAIN_DAYS } from "./days";
 import { readUsage, UNKNOWN_LABEL, usageTokens, type RawUsage } from "./scan";
-import { RETAIN_DAYS } from "./store";
 
 /** Which kind of background job made a call; this is what the page shows as the worker. */
 export type OneShotPurpose = "title" | "distill" | "plan-keeper" | "planner" | "research";

@@ -15,6 +15,14 @@ const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const BUCKET_MS = 15 * 60_000;
 const BUCKET_CACHE_MAX = 200_000;
 
+/**
+ * Usage older than this many days is dropped from the index and its logs.
+ * Lives here, not in store.ts, because the job-log pruner runs in the custom
+ * server's boot graph, and store.ts pulls in billing rules from components/,
+ * which the container image does not ship.
+ */
+export const RETAIN_DAYS = 400;
+
 export const PRESET_DAYS: Record<RangePreset, number> = { today: 1, "7d": 7, "30d": 30, "90d": 90 };
 
 export function isRangePreset(value: unknown): value is RangePreset {

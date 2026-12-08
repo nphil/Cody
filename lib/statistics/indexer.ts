@@ -17,10 +17,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { addDays, intToDay, makeDayOf } from "./days";
+import { addDays, intToDay, makeDayOf, RETAIN_DAYS } from "./days";
 import { ENGINE_CHAT_PURPOSE, jobLogMonth, parseJobLogLine, pruneJobLogFiles, type JobLogEntry } from "./joblog";
 import { scanChunk, type UsageRecord } from "./scan";
-import { RETAIN_DAYS, StatsStore } from "./store";
+import { StatsStore } from "./store";
 import { WORKER_BACKGROUND, WORKER_BACKGROUND_PREFIX, WORKER_MAIN, type FileEntry, type IndexProgress, type SourceKind } from "./types";
 
 /** Bytes read per window. A line longer than this grows the window until it fits. */
