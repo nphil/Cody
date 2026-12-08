@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { Readable, Writable } from "stream";
 import { ClientApp, ndJsonStream, PROTOCOL_VERSION, type AnyMessage, type ClientConnection } from "@agentclientprotocol/sdk";
 import type { EngineEvent, EngineSession, EngineSessionOptions, EngineUsage } from "./types";
-import { engineSessionTitle, getEngineSession, upsertEngineSession } from "./engine-sessions";
+import { engineSessionTitle, getEngineSession, touchEngineSession, upsertEngineSession } from "./engine-sessions";
 import { ACP_UPDATE_KINDS, closeMessage, translateSessionUpdate, type AcpStreamState, type AcpToolInfo } from "./acp-translate";
 import { recordAcpFrame } from "./acp-trace";
 import { AcpSubagents } from "./acp-subagents";
@@ -15,6 +15,7 @@ import { engineChildEnv } from "./provider-keys";
 import { normalizeTimeZone } from "../time-zone";
 import { validateAgentImages } from "../image-attachments";
 import type { TodoPhase } from "../pi-types";
+import { isRecord } from "../type-guards";
 import packageJson from "../../package.json";
 
 /**
@@ -140,18 +141,28 @@ export interface AcpEngineSpec {
 }
 
 /**
- * One stdio MCP server offered to the agent at session/new (ACP's
+ * A stdio MCP server offered to the agent at session/new (ACP's
  * `McpServerStdio`). The `type` field is deliberately absent: the shape is
  * discriminated by its absence, and at least one adapter reads a stdio server
  * as `!("type" in server)` — adding `type: "stdio"` makes it silently ignore
  * the server, i.e. tools that never appear and no error anywhere.
  */
-export interface AcpMcpServer {
+export interface AcpStdioMcpServer {
   readonly name: string;
   readonly command: string;
   readonly args: readonly string[];
   readonly env: ReadonlyArray<{ name: string; value: string }>;
 }
+
+/** ACP's `McpServerHttp`, offered only to an agent that reports `mcpCapabilities.http`. Headers are a LIST of {name, value} pairs, like env. */
+export interface AcpHttpMcpServer {
+  readonly type: "http";
+  readonly name: string;
+  readonly url: string;
+  readonly headers: ReadonlyArray<{ name: string; value: string }>;
+}
+
+export type AcpMcpServer = AcpStdioMcpServer | AcpHttpMcpServer;
 
 /** Commands this transport can honestly serve. Everything else throws
  * "unsupported", which the UI is built to tolerate by hiding the surface.
@@ -176,6 +187,12 @@ export function readPromptCapabilities(raw: unknown): AcpPromptCapabilities {
     image: response.agentCapabilities?.promptCapabilities?.image === true,
     steering: response._meta?.steering?.supported === true,
   };
+}
+
+/** Whether the agent accepts `McpServerHttp` descriptors; ACP forbids sending one to an agent that did not say so. */
+export function readMcpHttpCapability(raw: unknown): boolean {
+  if (!isRecord(raw) || !isRecord(raw.agentCapabilities) || !isRecord(raw.agentCapabilities.mcpCapabilities)) return false;
+  return raw.agentCapabilities.mcpCapabilities.http === true;
 }
 
 /** One choice the AGENT offered for a permission request. Cody renders the
@@ -596,9 +613,12 @@ export class AcpEngineSession implements EngineSession {
   private childExit: Promise<void> | null = null;
   private killTimer: ReturnType<typeof setTimeout> | null = null;
   private _alive = true;
-  /** The turn in flight, if any. ACP's session/prompt resolves only at end
-   * of turn, so it runs detached and this is what "busy" means. */
-  private turn: Promise<void> | null = null;
+  /** A turn is in flight. ACP's session/prompt resolves only at end of turn,
+   * so it runs detached and this is what "busy" means. It opens BEFORE
+   * `agent_start` and closes BEFORE `agent_end`: the sidebar's running set is
+   * recomputed from isRunning() inside those two events, so a flag that moved
+   * after them listed the chat as idle while it ran and as running once done. */
+  private turnOpen = false;
   /** Permission requests the agent is blocked on, by request id. */
   private pendingPermissions = new Map<string, PendingPermission>();
   private nextPermissionId = 1;
@@ -673,7 +693,7 @@ export class AcpEngineSession implements EngineSession {
    * connection is long-lived, so reporting the process would light the
    * sidebar's running indicator on every idle session, forever. */
   isRunning(): boolean {
-    return this._alive && this.turn !== null;
+    return this._alive && this.turnOpen;
   }
 
   hasPendingInput(): boolean {
@@ -785,6 +805,17 @@ export class AcpEngineSession implements EngineSession {
       upsertEngineSession(this._sessionId, { engine: this.spec.id, title });
     } catch {
       // A sidecar write failure costs a sidebar label, never the message.
+    }
+  }
+
+  /** The chat just had activity (a message sent, a turn ended). The session
+   * list orders chats by it, for every ACP engine alike. A write failure costs
+   * the ordering, never the turn. */
+  private noteActivity(): void {
+    try {
+      touchEngineSession(this._sessionId);
+    } catch {
+      // The index is bookkeeping; a turn must not depend on it.
     }
   }
 
@@ -1010,7 +1041,8 @@ export class AcpEngineSession implements EngineSession {
     // issuer, say) costs the session its extra tools, never its chat.
     let mcpServers: readonly AcpMcpServer[] = [];
     try {
-      mcpServers = this.spec.mcpServers?.(this._sessionId) ?? [];
+      const offered = this.spec.mcpServers?.(this._sessionId) ?? [];
+      mcpServers = readMcpHttpCapability(initializedResponse) ? offered : offered.filter((server) => !("type" in server));
     } catch {
       mcpServers = [];
     }
@@ -1597,6 +1629,23 @@ export class AcpEngineSession implements EngineSession {
     this.emit(event);
   }
 
+  /**
+   * Put the person's message in the transcript. omp announces every message
+   * it reads as a `message_end` for role `user`, and the browser draws a steer
+   * from that frame alone; an ACP agent announces none (agy sends no live
+   * `user_message_chunk`, Claude Code and Codex send one only while replaying
+   * on load). A message sent during a run therefore settled as delivered and
+   * showed nowhere until a reload. The assistant text so far is closed first,
+   * so the message lands where it was sent and the reply that follows is a new
+   * bubble. Every message the agent takes goes through here, the one that
+   * starts a turn included: the browser pairs this frame with the bubble it
+   * drew when the person pressed Enter.
+   */
+  private echoUserMessage(content: AcpPromptContent[]): void {
+    for (const event of closeMessage(this.stream, this.translateOptions())) this.emitTranslated(event);
+    this.emitTranslated({ type: "message_end", message: { role: "user", content, timestamp: Date.now() } });
+  }
+
   // --------------------------------------------------------------------------
   // Commands
 
@@ -1613,14 +1662,15 @@ export class AcpEngineSession implements EngineSession {
 
    * engines return as soon as the turn is launched; this now matches them.
    */
-  private async prompt(command: Record<string, unknown>, delivery: AcpDelivery): Promise<null | { outcome: string }> {
+  private async prompt(command: Record<string, unknown>, delivery: AcpDelivery): Promise<unknown> {
     await this.ensureReady();
     const connection = this.connection;
     if (!connection || !this.acpSessionId) {
       throw new EngineCommandError("prompt", `${this.spec.name} session is not ready`, "session_dead");
     }
-    if (this.turn) {
-      if (this.spec.promptSteers) return this.steerByPrompt(command, "prompt", delivery);
+    if (this.turnOpen) {
+      // A message sent during a run steers it, by whichever wire the agent offers. A follow-up is not a steer: it waits for the next turn, which these engines cannot queue.
+      if ((this.spec.promptSteers || this.promptCapabilities.steering) && command.streamingBehavior !== "followUp") return this.steer(command, delivery);
       throw new EngineCommandError(
         "prompt",
         `The ${this.spec.name} engine runs one turn at a time. Wait for the current turn to finish`,
@@ -1628,34 +1678,37 @@ export class AcpEngineSession implements EngineSession {
       );
     }
     const prompt = this.promptContent(command, "prompt");
-    this.messages.push({ role: "user", content: prompt });
     // Only the prompt that opens the turn is accepted by the turn's activity.
     // A steer is accepted by its own answer: activity from the original
     // prompt says nothing about whether the agent took the steer.
     this.pendingDeliveries.add(delivery);
-    this.emit({ type: "agent_start" });
-    this.emit({ type: "turn_start" });
     this.promptsInFlight = 1;
     this.turnVisible = false;
     this.turnSettled = Promise.withResolvers<void>();
-    this.turn = this.runTurn(connection, prompt, delivery).finally(() => {
-      this.turn = null;
-    });
+    this.turnOpen = true;
+    // Stamped before the event: the list refetch it triggers must already see it.
+    this.noteActivity();
+    this.emit({ type: "agent_start" });
+    this.emit({ type: "turn_start" });
+    this.echoUserMessage(prompt);
+    void this.runTurn(connection, prompt, delivery);
     return null;
   }
 
   /** The agent steers a turn when it receives another `session/prompt` during it.
-   * The extra request answers like any prompt; the turn ends when all have. */
-  private async steerByPrompt(command: Record<string, unknown>, commandType: "prompt" | "steer", delivery: AcpDelivery): Promise<{ outcome: string }> {
+   * The extra request answers like any prompt; the turn ends when all have. It
+   * is never cancelled to make room: the agent forwards the message into the
+   * turn that is running. */
+  private async steerByPrompt(command: Record<string, unknown>, delivery: AcpDelivery): Promise<{ outcome: string }> {
     const connection = this.connection;
     if (!connection || !this.acpSessionId) {
-      throw new EngineCommandError(commandType, `${this.spec.name} session is not ready`, "session_dead");
+      throw new EngineCommandError("steer", `${this.spec.name} session is not ready`, "session_dead");
     }
-    if (!this.turn) {
-      throw new EngineCommandError(commandType, `${this.spec.name} has no active turn to steer`, "session_idle");
+    if (!this.turnOpen) {
+      throw new EngineCommandError("steer", `${this.spec.name} has no active turn to steer`, "session_idle");
     }
-    const prompt = this.promptContent(command, commandType);
-    this.messages.push({ role: "user", content: prompt });
+    const prompt = this.promptContent(command, "steer");
+    this.echoUserMessage(prompt);
     this.promptsInFlight += 1;
     void this.runTurn(connection, prompt, delivery);
     return { outcome: "injected" };
@@ -1688,30 +1741,32 @@ export class AcpEngineSession implements EngineSession {
   }
 
   /** Inject content into the active ACP turn. This intentionally neither
-   * replaces nor settles this.turn: the original session/prompt owns its
+   * replaces nor settles the turn: the original session/prompt owns its
    * terminal events, including a pre-empted agent cycle. */
   private async steer(command: Record<string, unknown>, delivery: AcpDelivery): Promise<unknown> {
     await this.ensureReady();
-    if (this.spec.promptSteers) return this.steerByPrompt(command, "steer", delivery);
+    if (this.spec.promptSteers) return this.steerByPrompt(command, delivery);
     if (!this.promptCapabilities.steering) {
       throw new EngineCommandError("steer", this.spec.name + " did not advertise steering support", "unsupported");
     }
-    if (!this.turn) {
+    if (!this.turnOpen) {
       throw new EngineCommandError("steer", this.spec.name + " has no active turn to steer", "session_idle");
     }
     const connection = this.connection;
     if (!connection || !this.acpSessionId) {
       throw new EngineCommandError("steer", this.spec.name + " session is not ready", "session_dead");
     }
+    const content = this.promptContent(command, "steer");
     const result = await connection.agent.request("_session/steering", {
       sessionId: this.acpSessionId,
-      prompt: this.promptContent(command, "steer"),
+      prompt: content,
       // Agents that implement the extension's idle opt-in return
       // promptRequired instead of quietly starting an unowned turn.
       _meta: { steering: { idleBehavior: "promptRequired" } },
     });
     const outcome = readSteeringOutcome(result);
     if (outcome === "injected") {
+      this.echoUserMessage(content);
       delivery.accept();
       return result;
     }
@@ -1800,6 +1855,9 @@ export class AcpEngineSession implements EngineSession {
       this.droppedLogged = true;
       console.debug(`[Cody] ${this.spec.name} session ${this._sessionId}: dropped session/update kinds ${JSON.stringify(this.droppedUpdateKinds())} (CODY_ACP_TRACE=1 records their shapes; 0 switches an on-by-default trace off)`);
     }
+    // Closed before the caller's `agent_end`, and stamped before it so the list refetch that event triggers sees the new order.
+    this.turnOpen = false;
+    this.noteActivity();
   }
 
   /** session/cancel is a notification: the in-flight prompt still resolves
@@ -1831,7 +1889,7 @@ export class AcpEngineSession implements EngineSession {
    * terminal events. These now follow the live turn, as the turn engines' do.
    */
   private buildState(): Record<string, unknown> {
-    const running = this.turn !== null;
+    const running = this.turnOpen;
     return {
       sessionId: this._sessionId,
       model: this.resolvedModel(),

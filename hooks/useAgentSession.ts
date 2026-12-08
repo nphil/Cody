@@ -113,7 +113,7 @@ import {
   type PendingModelSwitch,
   type ScopedModel,
 } from "@/hooks/session-control-scope";
-import { SESSION_PROMPT_IMAGE, SESSION_PROMPT_STEERING, sessionPromptCapabilityBits } from "@/hooks/session-prompt-capabilities";
+import { NO_HELD_PROMPT_CAPABILITIES, SESSION_PROMPT_IMAGE, SESSION_PROMPT_STEERING, adoptPromptCapabilityBits, promptCapabilityBitsFor, sessionPromptCapabilityBits, type HeldPromptCapabilities } from "@/hooks/session-prompt-capabilities";
 import { PLAN_LIMIT_NOTICE_HOLD_MS, PLAN_LIMIT_RETRY_BANNER_HOLD_MS, creditsNoticeKind, modelSelector, shouldHoldPlanLimitNotice, shouldHoldRetryBanner } from "@/hooks/claude-credits-notices";
 import {
   ACTIONABLE_NOTICE_VISIBLE_MS,
@@ -1408,8 +1408,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [slowMode, setSlowMode] = useState<SlowModeState | null>(null);
   const [slowModePending, setSlowModePending] = useState(false);
   const [usageLimit, setUsageLimit] = useState<UsageLimitState | null>(null);
-  const [promptCapabilities, setPromptCapabilities] = useState<SessionPromptCapabilities>({ imageSupported: false });
-  const [steeringSupported, setSteeringSupported] = useState(false);
+  // What the engine accepts mid-run and which attachments it takes, held WITH
+  // the session it was read for: a blind reset on every session change used to
+  // wipe what a brand-new chat learned when it was created, so its composer
+  // refused a mid-run send until the next 15 s state read.
+  const [heldPromptCapabilities, setHeldPromptCapabilities] = useState<HeldPromptCapabilities>(NO_HELD_PROMPT_CAPABILITIES);
+  const promptCapabilityBits = promptCapabilityBitsFor(heldPromptCapabilities, session?.id ?? null);
+  const promptCapabilities = useMemo<SessionPromptCapabilities>(() => ({ imageSupported: (promptCapabilityBits & SESSION_PROMPT_IMAGE) !== 0 }), [promptCapabilityBits]);
+  const steeringSupported = (promptCapabilityBits & SESSION_PROMPT_STEERING) !== 0;
   // Runtime session modes returned by get_state and changed via RPC
   // (set_interrupt_mode / set_auto_compaction).
   const [interruptMode, setInterruptMode] = useState<"immediate" | "wait">("immediate");
@@ -1880,8 +1886,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const smart = sid ? readPersistedSmartModel(sid) : null;
     smartPinnedModelRef.current = smart;
     setSmartPinnedModel(smart);
-    setPromptCapabilities((current) => current.imageSupported ? { imageSupported: false } : current);
-    setSteeringSupported((current) => current ? false : current);
     setActivePlan(null);
     setGoal(null);
     setGoalBusy(null);
@@ -2172,12 +2176,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return { forSession: sid, options, current };
       });
     }, []);
-  const adoptSessionPromptCapabilities = useCallback((state: AgentStateResponse | null | undefined) => {
-    const capabilities = sessionPromptCapabilityBits(state);
-    const imageSupported = (capabilities & SESSION_PROMPT_IMAGE) !== 0;
-    const steering = (capabilities & SESSION_PROMPT_STEERING) !== 0;
-    setPromptCapabilities((current) => current.imageSupported === imageSupported ? current : { imageSupported });
-    setSteeringSupported((current) => current === steering ? current : steering);
+  const adoptSessionPromptCapabilities = useCallback((state: AgentStateResponse | null | undefined, sid: string) => {
+    const bits = sessionPromptCapabilityBits(state);
+    setHeldPromptCapabilities((held) => adoptPromptCapabilityBits(held, sid, bits));
   }, []);
   /** Fold the goal a state read reported into the panel. A state without the
    *  `goal` key (older omp, pi, ACP) says nothing about goals and changes
@@ -2242,7 +2243,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sessionIdRef.current !== sid) return false;
       adoptSessionModels(agentState.state);
       adoptSessionModes(agentState.state, sid, modeSeq);
-      adoptSessionPromptCapabilities(agentState.state);
+      adoptSessionPromptCapabilities(agentState.state, sid);
       const applied = applyAuthoritativeModel(toThinkingModelMeta(agentState.state?.model, agentState.state?.thinkingLevels), token);
       if (!applied) return false; // stale snapshot — drop its derived state too
       if (agentState.state) setPendingRefusalDecision(readRefusalDecision(agentState.state.pendingRefusalDecision));
@@ -2436,7 +2437,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       dispatchCompactionStatus({ type: "reconcile", sessionId: sid, active: liveState?.isCompacting === true, now: Date.now() });
       adoptSessionModels(liveState);
       adoptSessionModes(liveState, sid, modeSeq);
-      adoptSessionPromptCapabilities(liveState);
+      adoptSessionPromptCapabilities(liveState, sid);
       const modelApplied = applyAuthoritativeModel(toThinkingModelMeta(liveState?.model, liveState?.thinkingLevels), token);
       if (liveState) {
         setPendingRefusalDecision(readRefusalDecision(liveState.pendingRefusalDecision));
@@ -2774,8 +2775,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const failure = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
           throw new Error(failure?.code === "disk_full" && typeof failure.error === "string" ? failure.error : `HTTP ${res.status}`);
         }
-        const result = await res.json() as { sessionId: string };
+        const result = await res.json() as { sessionId: string; state?: AgentStateResponse };
         const realId = result.sessionId;
+        // The server read the engine's state while creating it: take what the composer needs from that now, not at the next 15 s state read.
+        adoptSessionPromptCapabilities(result.state, realId);
         if (pickedEngineId) void noteNewChatEngine(realId, pickedEngineId);
         if (firstPrompt) commitHandoff(realId);
         sessionIdRef.current = realId;
@@ -2796,7 +2799,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       } finally {
         ensuringNewSessionRef.current = null;
       }
-    }, [contextSessionId, isNew, newSessionCwd, opts.newSessionPresetId, sessionKind, newSessionModel, newSessionDefaultModel, setSmartModelProvenance, thinkingLevel, toolPreset, updateSessionControlScope]);
+    }, [adoptSessionPromptCapabilities, contextSessionId, isNew, newSessionCwd, opts.newSessionPresetId, sessionKind, newSessionModel, newSessionDefaultModel, setSmartModelProvenance, thinkingLevel, toolPreset, updateSessionControlScope]);
 
   const selectLocalOnly = useCallback(async (): Promise<boolean> => {
     if (localOnly.pending || !localOnly.supported) return false;
@@ -3800,7 +3803,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const state = data.state;
       if (state) setPendingRefusalDecision(readRefusalDecision(state.pendingRefusalDecision));
       else if (data.running === false) setPendingRefusalDecision(null);
-      adoptSessionPromptCapabilities(state);
+      adoptSessionPromptCapabilities(state, sid);
       // Mirror compaction state unconditionally: a missed compaction_end
       // would otherwise leave the "Stop compaction" UI stuck. No state
       // (wrapper destroyed) means nothing is compacting.
@@ -4289,7 +4292,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               if (sessionIdRef.current !== endedSid || promptRunIdRef.current !== endedRunId) return;
               adoptSessionModels(d.state);
               adoptSessionModes(d.state, endedSid, endModeSeq);
-              adoptSessionPromptCapabilities(d.state);
+              adoptSessionPromptCapabilities(d.state, endedSid);
               const applied = applyAuthoritativeModel(toThinkingModelMeta(d.state.model, d.state.thinkingLevels), endToken);
               if (!applied) return; // stale snapshot — drop everything derived from it
               if (d.state?.contextUsage !== undefined) setLiveContextUsage(readLiveContextUsage(d.state.contextUsage));

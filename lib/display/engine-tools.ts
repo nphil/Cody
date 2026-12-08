@@ -1,5 +1,6 @@
 import * as path from "node:path";
-import { devicesInternalEndpoint, displayInternalEndpoint, issueDisplayCapability, messagingInternalEndpoint, modelSwitchInternalEndpoint, scheduledInternalEndpoint, sessionsInternalEndpoint, workersInternalEndpoint } from "./capability";
+import { SERVER_TOOLS } from "../server-host-tools";
+import { devicesInternalEndpoint, displayInternalEndpoint, extrasInternalEndpoint, issueDisplayCapability, messagingInternalEndpoint, modelSwitchInternalEndpoint, scheduledInternalEndpoint, serverToolsInternalEndpoint, sessionsInternalEndpoint, workersInternalEndpoint } from "./capability";
 
 export interface DisplayMcpLaunch {
   serverPath: string;
@@ -10,6 +11,9 @@ export interface DisplayMcpLaunch {
   messagingEndpoint: string;
   modelSwitchEndpoint: string;
   workersEndpoint: string;
+  serverToolsEndpoint: string;
+  /** JSON of the definitions of the tools the server settles (lib/server-host-tools.ts); the bridge registers exactly these. */
+  serverTools: string;
   capability: string;
   engineLabel: string;
 }
@@ -25,6 +29,8 @@ export function createDisplayMcpLaunch(sessionId: string, engineLabel = "Cody"):
     messagingEndpoint: messagingInternalEndpoint(),
     modelSwitchEndpoint: modelSwitchInternalEndpoint(),
     workersEndpoint: workersInternalEndpoint(),
+    serverToolsEndpoint: serverToolsInternalEndpoint(),
+    serverTools: JSON.stringify(SERVER_TOOLS.map((tool) => tool.definition)),
     capability: issueDisplayCapability(sessionId),
     engineLabel,
   };
@@ -48,6 +54,8 @@ export function claudeDisplayMcpConfig(sessionId: string): string {
           CODY_MESSAGING_ENDPOINT: launch.messagingEndpoint,
           CODY_MODEL_SWITCH_ENDPOINT: launch.modelSwitchEndpoint,
           CODY_WORKERS_ENDPOINT: launch.workersEndpoint,
+          CODY_SERVER_TOOLS_ENDPOINT: launch.serverToolsEndpoint,
+          CODY_SERVER_TOOLS: launch.serverTools,
           CODY_ENGINE_LABEL: launch.engineLabel,
         },
       },
@@ -56,21 +64,31 @@ export function claudeDisplayMcpConfig(sessionId: string): string {
 }
 
 /**
- * The same MCP bridge as an ACP McpServerStdio descriptor, for engines Cody
- * drives over ACP rather than by building a per-turn CLI argv.
- *
- * Environment is a LIST of {name, value} pairs, not an object. The protocol
- * requires that shape; an object reaches the server with no capability token.
+ * An ACP `McpServerStdio`. The environment is a LIST of {name, value} pairs,
+ * not an object: the protocol requires that shape, and an object reaches the
+ * server with no capability token.
  *
  * No type field: ACP discriminates a stdio server by its absence. Some
  * adapters silently drop a descriptor that carries type: "stdio".
  */
-export function displayMcpAcpServer(sessionId: string, engineLabel = "Cody"): {
+export interface StdioMcpDescriptor {
   name: string;
   command: string;
   args: string[];
   env: Array<{ name: string; value: string }>;
-} {
+}
+
+/**
+ * The same MCP bridge as an ACP stdio descriptor, for engines Cody drives over
+ * ACP rather than by building a per-turn CLI argv.
+ *
+ * `lazyDeviceTools`: an ACP tool list is fixed per session unless the engine
+ * honours `tools/list_changed`, so the hardware tools (10k+ tokens of schemas)
+ * are offered at start only to an engine that does. Antigravity does (probed);
+ * the bridge then lists `device_list` alone until Cody reports hardware, the
+ * same rule an omp chat follows.
+ */
+export function displayMcpAcpServer(sessionId: string, engineLabel = "Cody", options: { lazyDeviceTools?: boolean } = {}): StdioMcpDescriptor {
   const launch = createDisplayMcpLaunch(sessionId, engineLabel);
   return {
     name: "cody_display",
@@ -86,16 +104,32 @@ export function displayMcpAcpServer(sessionId: string, engineLabel = "Cody"): {
       { name: "CODY_MESSAGING_ENDPOINT", value: launch.messagingEndpoint },
       { name: "CODY_MODEL_SWITCH_ENDPOINT", value: launch.modelSwitchEndpoint },
       { name: "CODY_WORKERS_ENDPOINT", value: launch.workersEndpoint },
+      { name: "CODY_SERVER_TOOLS_ENDPOINT", value: launch.serverToolsEndpoint },
+      { name: "CODY_SERVER_TOOLS", value: launch.serverTools },
       { name: "CODY_ENGINE_LABEL", value: launch.engineLabel },
+      ...(options.lazyDeviceTools ? [{ name: "CODY_DISPLAY_DEVICE_TOOLS", value: "when-attached" }] : []),
     ],
   };
 }
 
-/** Tools an interactive-only engine (Antigravity) may use: nothing that schedules, messages or switches chats, or drives devices. */
-export const INTERACTIVE_BRIDGE_TOOLS = ["open_preview", "shared_browser", "list_sessions", "session_status", "read_session", "run_on_worker"] as const;
-
-/** The ACP bridge descriptor limited to INTERACTIVE_BRIDGE_TOOLS via the bridge's allow-list env var. */
-export function interactiveBridgeServers(sessionId: string): readonly ReturnType<typeof displayMcpAcpServer>[] {
-  const server = displayMcpAcpServer(sessionId);
-  return [{ ...server, env: [...server.env, { name: "CODY_DISPLAY_TOOL_ALLOWLIST", value: INTERACTIVE_BRIDGE_TOOLS.join(",") }] }];
+/**
+ * The second bridge: what an omp chat has that an ACP engine does not discover
+ * itself, answered by Cody's server so credentials never leave it. It offers
+ * `load_tools` (the on-demand MCP servers of Settings > Extensions > MCP,
+ * mounted into the live session) and `skill` (Cody's skills the engine's own
+ * folders do not cover). Which of the two exist is decided when it starts, by
+ * asking the server; with neither on offer it registers nothing.
+ */
+export function extrasMcpAcpServer(sessionId: string): StdioMcpDescriptor {
+  const packageRoot = process.env.CODY_PACKAGE_DIR || process.cwd();
+  return {
+    name: "cody_extras",
+    command: process.execPath,
+    args: [path.join(packageRoot, "bin", "cody-extras-mcp.js")],
+    env: [
+      { name: "CODY_EXTRAS_SESSION_ID", value: sessionId },
+      { name: "CODY_EXTRAS_CAPABILITY", value: issueDisplayCapability(sessionId) },
+      { name: "CODY_EXTRAS_ENDPOINT", value: extrasInternalEndpoint() },
+    ],
+  };
 }

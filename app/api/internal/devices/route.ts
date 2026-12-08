@@ -6,7 +6,6 @@ import { DEVICE_OPERATION_TOOLS } from "@/lib/devices/operation-tools";
 import { DEVICE_TOOLS } from "@/lib/devices/tools";
 import { DEVICE_WIRELESS_TOOLS } from "@/lib/devices/wireless-tools";
 import { getRpcSession } from "@/lib/rpc-manager";
-import { interactiveOnlyRouteResponse } from "@/lib/interactive-only";
 import { isRecord } from "@/lib/type-guards";
 
 export const dynamic = "force-dynamic";
@@ -51,8 +50,6 @@ export async function POST(request: Request) {
   if (body.sessionId !== capability.sid) {
     return invalidResponse("Session does not match the session capability", 403);
   }
-  const interactiveOnly = interactiveOnlyRouteResponse(capability.sid);
-  if (interactiveOnly) return interactiveOnly;
   if (typeof body.tool !== "string" || !body.tool) {
     return invalidResponse("tool is required");
   }
@@ -69,8 +66,11 @@ export async function POST(request: Request) {
     }
     const browserTool = [...DEVICE_TOOLS, ...DEVICE_OPERATION_TOOLS].find((candidate) => candidate.name === toolName);
     if (!browserTool) return invalidResponse("Unknown device tool");
-    const text = await browserTool.handler(toolArgs, { bridge: getDeviceBridge(capability.sid), cwd, sessionId: capability.sid });
-    return NextResponse.json({ text }, { headers: NO_STORE });
+    const bridge = getDeviceBridge(capability.sid);
+    const text = await browserTool.handler(toolArgs, { bridge, cwd, sessionId: capability.sid });
+    // `hardware` is how an engine that lists tools lazily (the display bridge with CODY_DISPLAY_DEVICE_TOOLS) learns the
+    // device tools now apply: the same test the omp chat uses to publish them (RpcSession.watchDeviceBridge).
+    return NextResponse.json({ text, hardware: bridge.attached && bridge.list().length > 0 }, { headers: NO_STORE });
   } catch (error) {
     // The handler contract promises plain text, never a throw, but the
     // catch stays anyway — the same defensive fallback the sessions/todo

@@ -31,6 +31,8 @@ app/api/
   internal/scheduled/route.ts     POST the scheduling tools for ACP engines (capability-token auth)
   internal/messaging/route.ts     POST send_to_chat + message_status for ACP engines (capability-token auth)
   internal/model-switch/route.ts  POST the switch_model tool for ACP engines (capability-token auth)
+  internal/extras/route.ts        POST `cody_extras` ops for ACP engines: on-demand MCP toolsets + skills (capability-token auth)
+  internal/server-tools/route.ts  POST preview_screenshot / read_app_logs / forge for ACP engines (capability-token auth)
   auth/**                         omp's provider list + login flow (via RPC); every
                                    route refuses `unsupported` unless omp is active
   cwd/validate/route.ts           POST validate/select a cwd
@@ -258,11 +260,9 @@ lib/
     client.ts          one fetch-based interface over both hosts (no octokit):
                        repos, files, issues, pulls + diffs, releases + assets,
                        Actions runs/jobs/logs, packages, git trees
-    tool.ts            the `forge` host tool omp sessions call (lib/rpc-manager.ts
-                       registers it). ACP engines do not get it: their bridge
-                       (bin/cody-display-mcp.js) is a separate process holding no
-                       Cody state, and giving it the forge would mean a new
-                       authenticated HTTP surface proxying arbitrary host calls
+    tool.ts            the `forge` host tool definition + handler; omp registers
+                       it (lib/rpc-manager.ts) and ACP engines get it through
+                       lib/server-host-tools.ts and /api/internal/server-tools
   disk/                disk hygiene (see "Disk hygiene" below): `scratch.ts`
                        (per-chat TMPDIR), `janitor.ts` + `sweep.ts` / `walk.ts` /
                        `transcripts.ts` / `mentions.ts` (the hourly cleanup),
@@ -340,6 +340,13 @@ lib/
                        runtime selection state, three transports (rpc-ui, ACP,
                        per-turn), session index, binary probe + on-demand install
                        (docs/harnesses.md)
+      engine-mcp.ts    the ONE builder of ACP `mcpServers` for a chat: cody_display,
+                       cody_extras and the user's mcp.json servers
+      engine-extras.ts the server side of cody_extras: mounts singleton, skills lookup
+  engine-extras/       what an omp chat has beyond its MCP tools, for ACP engines:
+    mounts.ts          per-chat on-demand MCP connections (idle sweep, exit hook)
+    skills.ts          skills the engine's own folders miss: list + read
+    service.ts         the cody_extras ops: start/list/load/unload/call/skill/close
     housekeeping.ts    the server's own cleanup (first pass 60 s after boot,
                        then HOURLY, timers unref'd): the disk janitor
                        (lib/disk/janitor.ts) and omp's temp leftovers via
@@ -395,6 +402,7 @@ lib/
   preview-url.ts       loopback preview URL rules: normalize/extract/probe
   preview-autoopen.ts  when an assistant-mentioned URL auto-opens the Preview panel
   preview-screenshot.ts server-side headless-Chromium capture of loopback apps
+  server-host-tools.ts  preview_screenshot, read_app_logs and forge: ONE definition + handler each, used by omp's host tools AND the ACP bridge (via /api/internal/server-tools)
   project-ordering.ts  pure project sort/group/activity helpers (client + tests)
   project-registry.ts  on-disk managed-project registry (~/.omp/agent/projects.json)
   provider-brand.ts    provider id → product brand + which vendored mark to draw;
@@ -829,7 +837,10 @@ bin/
                            mints the display capability secret at boot; stops the
                            machine sampler (every ssh child) at shutdown
   cody-display-mcp.js      bundled stdio MCP server exposing open_preview (plus the session, scheduling,
-                           chat-messaging, model-switch, device and worker tools) to Claude/Codex engines (posts to /api/internal/*)
+                           chat-messaging, model-switch, device and worker tools, plus preview_screenshot /
+                           read_app_logs / forge from CODY_SERVER_TOOLS) to ACP engines (posts to /api/internal/*)
+  cody-extras-mcp.js       bundled stdio MCP server `cody_extras` for ACP engines: load_tools (on-demand MCP
+                           toolsets) and skill, offered only when there is something to offer
   cody-omp-reset-cli.mjs   spends a saved reset through `omp usage reset`
   cody-pi-login.mjs        pi's provider sign-in helper: imports the INSTALLED pi
                            package's AuthStorage/OAuth flows and speaks JSON
