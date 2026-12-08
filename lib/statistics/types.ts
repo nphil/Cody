@@ -58,8 +58,12 @@ export const WORKER_BACKGROUND_PREFIX = "background:";
 /** A Cody background job that did not say which kind it is. */
 export const WORKER_BACKGROUND = "background";
 
-/** Where a transcript file sits, which is what decides its worker. */
-export type SourceKind = "main" | "sidebar" | "subagent" | "advisor" | "oneshot";
+/**
+ * Where a transcript file sits, which is what decides its worker. `oneshot` and
+ * `engine` are not files: they are the chats and jobs whose usage Cody logged
+ * itself (./joblog), because no omp transcript holds it.
+ */
+export type SourceKind = "main" | "sidebar" | "subagent" | "advisor" | "oneshot" | "engine";
 
 /** The five usage counters plus what they cost. */
 export interface Counters {

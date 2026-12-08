@@ -189,10 +189,13 @@ export type EnginePickerGroup =
 export interface EnginePickerLayout {
   /** Groups shown in a NEW chat's picker, after the active engine's own. */
   newChat: EnginePickerGroup[];
-  /** Groups under "Continue in a new chat" in an existing chat of the ACTIVE engine. */
-  continueFrom: EnginePickerGroup[];
-  /** An existing per-chat-engine chat: its "Continue in a new chat" lists the active engine's models. */
-  continueOnActive: boolean;
+  /**
+   * Groups of OTHER engines' models in an existing chat's picker. Picking one
+   * switches this chat onto that engine on the next send (lib/threads).
+   */
+  switchTo: EnginePickerGroup[];
+  /** An existing per-chat-engine chat: the active engine's models are offered as switch rows too. */
+  switchToActive: boolean;
 }
 
 const NO_GROUPS: EnginePickerGroup[] = [];
@@ -201,11 +204,12 @@ const NO_GROUPS: EnginePickerGroup[] = [];
  * Which per-chat-engine rows the model picker shows. Nothing installed → empty
  * everywhere (no trace). Installed but signed out → one sign-in row (new chats
  * only; an existing chat cannot start one). `chatEngineId` is the per-chat
- * engine the open chat runs on, null for a chat on the active engine.
+ * engine the open chat runs on, null for a chat on the active engine; an
+ * existing chat is offered every OTHER engine's models.
  */
 export function layoutEnginePicker(engines: readonly SecondaryEngineInfo[], chatEngineId: string | null, existingChat: boolean): EnginePickerLayout {
   const installed = engines.filter((engine) => engine.installed);
-  if (installed.length === 0) return { newChat: NO_GROUPS, continueFrom: NO_GROUPS, continueOnActive: false };
+  if (installed.length === 0) return { newChat: NO_GROUPS, switchTo: NO_GROUPS, switchToActive: false };
   const groups: EnginePickerGroup[] = [];
   for (const engine of installed) {
     if (engine.signedIn) {
@@ -214,9 +218,12 @@ export function layoutEnginePicker(engines: readonly SecondaryEngineInfo[], chat
       groups.push({ kind: "signin", engineId: engine.id, name: engine.name });
     }
   }
-  if (!existingChat) return { newChat: groups, continueFrom: NO_GROUPS, continueOnActive: false };
-  if (chatEngineId !== null) return { newChat: NO_GROUPS, continueFrom: NO_GROUPS, continueOnActive: true };
-  return { newChat: NO_GROUPS, continueFrom: groups.filter((group) => group.kind === "models"), continueOnActive: false };
+  if (!existingChat) return { newChat: groups, switchTo: NO_GROUPS, switchToActive: false };
+  return {
+    newChat: NO_GROUPS,
+    switchTo: groups.filter((group) => group.kind === "models" && group.engineId !== chatEngineId),
+    switchToActive: chatEngineId !== null,
+  };
 }
 
 /**
@@ -246,34 +253,4 @@ export function gatingFor(engine: { name?: string; interactiveOnly?: boolean } |
     return { scheduling: false, fork: false, followUpQueue: false, badge: engine.name ?? null, interactiveOnly: true };
   }
   return { scheduling: true, fork: true, followUpQueue: true, badge: null, interactiveOnly: false };
-}
-
-/** The earlier chat a new chat carries on from: its composer chip and the later "Continued from" link. */
-export type HandoffChipState =
-  | { status: "loading"; fromId: string; title: null }
-  | { status: "ready"; fromId: string; title: string }
-  | { status: "failed"; fromId: string; title: null }
-  | { status: "removed"; fromId: string; title: null };
-
-export type HandoffChipEvent =
-  | { type: "loaded"; title: string }
-  | { type: "failed" }
-  | { type: "remove" };
-
-export function startHandoffChip(fromId: string): HandoffChipState {
-  return { status: "loading", fromId, title: null };
-}
-
-export function reduceHandoffChip(state: HandoffChipState, event: HandoffChipEvent): HandoffChipState {
-  if (state.status === "removed") return state;
-  switch (event.type) {
-    case "loaded": return state.status === "loading" ? { status: "ready", fromId: state.fromId, title: event.title } : state;
-    case "failed": return state.status === "loading" ? { status: "failed", fromId: state.fromId, title: null } : state;
-    case "remove": return { status: "removed", fromId: state.fromId, title: null };
-  }
-}
-
-/** The `handoffFrom` the first message carries: the earlier chat's id while the chip is still attached. */
-export function handoffFromToSend(state: HandoffChipState | null): string | null {
-  return state && (state.status === "loading" || state.status === "ready") ? state.fromId : null;
 }

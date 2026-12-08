@@ -9,6 +9,7 @@
  */
 
 import path from "node:path";
+import { listEngineSessions } from "../harness/engine-sessions";
 import { getSidebarChatsDir } from "../omp/paths";
 import { readSessionHeaderSync } from "../omp/session-files";
 import { listAllSessions } from "../session-reader";
@@ -56,6 +57,12 @@ export async function loadLabels(store: StatsStore): Promise<StatsLabels> {
     }
   } catch {
     // The session list is a nicety here; the index carries the numbers.
+  }
+  try {
+    // Chats on an ACP engine are not in omp's list; Cody's own session index names them.
+    for (const row of listEngineSessions()) if (row.title) titles.set(row.sessionId, row.title);
+  } catch {
+    // An unreadable index leaves those chats untitled.
   }
   try {
     addSidebarTitles(store, titles);

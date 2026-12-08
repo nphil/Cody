@@ -1113,7 +1113,8 @@ export function isDeferrableToolResultImage(block: unknown): boolean {
   return base64ImageInfo(block) !== null;
 }
 
-function omitToolResultBase64Images(
+/** A toolResult message with its base64 images deferred behind `imageUrl` (or omitted without one). Shared with the turn-based engines' transcripts (lib/engine-transcript.ts). */
+export function omitToolResultBase64Images(
   message: AgentMessage,
   imageUrl?: (index: number) => string,
 ): AgentMessage {

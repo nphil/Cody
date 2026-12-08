@@ -32,6 +32,8 @@
 import { canAccessSession, filterSessionsForUser, getSessionOwner } from "./auth/session-owners";
 import type { UserRecord } from "./auth/users";
 import type { HostToolDefinition } from "./pi-types";
+import { collapseThreadSessions } from "./threads/list";
+import { currentSegmentId } from "./threads/store";
 import { buildSessionContext, collapseContinuedSessions, getSessionEntries, listAllSessions, resolveSessionPath } from "./session-reader";
 import { clampForSidebar, resultCharBudget, type ClampedResult } from "./sidebar-context-budget";
 import { formatToolTime } from "./tool-time";
@@ -122,7 +124,8 @@ export function stringArg(args: SessionToolArgs, key: string): string | undefine
 
 /** Every session this caller may see, newest first. */
 async function visibleSessions(ctx: SessionToolContext): Promise<SessionInfo[]> {
-  const scoped = filterSessionsForUser(await listAllSessions(), ctx.user);
+  // A chat that moved between engines in place is one row: the session it runs on now.
+  const scoped = filterSessionsForUser(collapseThreadSessions(await listAllSessions()), ctx.user);
   const allowed = ctx.restrictToUnowned
     ? scoped.filter((session) => getSessionOwner(session.id) === null)
     : scoped;
@@ -148,6 +151,9 @@ type Resolution = { id: string } | { candidates: string } | null;
 function resolveTarget(query: string | undefined, sessions: SessionInfo[], ctx: SessionToolContext): Resolution {
   if (!query) return ctx.defaultSessionId ? { id: ctx.defaultSessionId } : null;
   if (sessions.some((session) => session.id === query)) return { id: query };
+  // An old id of a chat that moved between engines names the chat, wherever it runs now.
+  const now = currentSegmentId(query);
+  if (now !== query && sessions.some((session) => session.id === now)) return { id: now };
   const needle = query.trim().toLowerCase();
   const matches = collapseContinuedSessions(sessions).filter((session) => (session.name ?? "").toLowerCase().includes(needle));
   if (matches.length > 1) return { candidates: formatCandidates(query, matches) };

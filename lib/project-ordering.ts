@@ -101,13 +101,22 @@ export function groupSessionsByProject(
  *  pending set. Returns `pending` unchanged (same identity) when nothing
  *  moved, so callers can store this in state without looping — the session
  *  list is replaced on every refresh. */
+/** Every id the server list accounts for: each row's own id plus the earlier chat ids it stands in for (lib/threads). */
+export function reportedSessionIds(sessions: readonly SessionInfo[]): Set<string> {
+  const known = new Set<string>();
+  for (const session of sessions) {
+    known.add(session.id);
+    for (const earlier of session.standsInFor ?? []) known.add(earlier);
+  }
+  return known;
+}
+
 export function retainPendingSessions(
   pending: readonly SessionInfo[],
   incoming: SessionInfo | null | undefined,
   sessions: readonly SessionInfo[],
 ): readonly SessionInfo[] {
-  const known = new Set<string>();
-  for (const session of sessions) known.add(session.id);
+  const known = reportedSessionIds(sessions);
   const next = pending.filter((session) => !known.has(session.id));
   if (incoming && !known.has(incoming.id) && !next.some((session) => session.id === incoming.id)) {
     next.push(incoming);

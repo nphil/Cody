@@ -1,4 +1,5 @@
 "use client";
+import { THREAD_ENTRY_PREFIX } from "@/lib/threads/compose";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { CompactionProgress } from "@/components/CompactionProgress";
 import { NoticeActions } from "@/components/NoticeActions";
@@ -33,7 +34,6 @@ import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useForkAvailable } from "@/hooks/useForkChat";
 import { useSessionEngine } from "@/hooks/useSessionEngine";
-import { markHandoffPickApplied, useContinuedFrom, useHandoffDraft } from "@/hooks/useHandoff";
 import { engineIdOfProvider } from "@/lib/engine-capabilities";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
@@ -68,8 +68,6 @@ interface Props {
   onSessionNamed?: () => void;
   onSessionCreated?: (session: SessionInfo) => void;
   onSessionForked?: (newSessionId: string) => void;
-  /** Open a new chat in this folder ("Continue in a new chat" in the model picker). */
-  onOpenNewChat?: (cwd: string) => void;
   modelsRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
@@ -636,11 +634,16 @@ const CommittedTranscript = memo(function CommittedTranscript({
   // have no entry id yet, so they key by index until the reload gives them one
   // — those rows are AT the bottom, so remounting them never moves a reader.
   const turnKeyOf = (idx: number) => entryIds[idx] ?? `idx-${idx}`;
+  // An earlier engine's messages in a switched chat have no entry of this session to fork, navigate or distill from.
+  const ownEntryId = (idx: number): string | undefined => {
+    const id = entryIds[idx];
+    return id?.startsWith(THREAD_ENTRY_PREFIX) ? undefined : id;
+  };
   const renderMessage = (idx: number, options: { keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean } = {}): ReactNode => {
     const msg = options.messageOverride ?? messages[idx];
     const prevAssistantEntryId =
       msg.role === "user" && idx > 0 && messages[idx - 1].role === "assistant"
-        ? entryIds[idx - 1]
+        ? ownEntryId(idx - 1)
         : undefined;
     const keyPrefix = options.keyPrefix ?? "message";
     let showTimestamp = false;
@@ -665,10 +668,10 @@ const CommittedTranscript = memo(function CommittedTranscript({
         modelNames={modelNames}
         cwd={messageCwd}
         onOpenFile={onOpenFile}
-        entryId={entryIds[idx]}
+        entryId={ownEntryId(idx)}
         onFork={!canFork || sessionBusy || isNew || (idx === 0 && msg.role === "user") ? undefined : handleFork}
         onForkHere={!canForkHere || sessionBusy || isNew ? undefined : handleForkHere}
-        forking={forkingEntryId === entryIds[idx]}
+        forking={forkingEntryId !== null && forkingEntryId === ownEntryId(idx)}
         onNavigate={sessionBusy ? undefined : handleNavigate}
         prevAssistantEntryId={sessionBusy ? undefined : prevAssistantEntryId}
         onEditContent={handleEditContent}
@@ -829,7 +832,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
     </>
   );
 });
-export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, onOpenNewChat, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
+export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
 /** Memoized: AppShell holds ~60 state values (git badge polls, update checks,
  *  the context-usage tick ChatWindow itself pushes up), and each of those
  *  re-renders would otherwise rebuild this whole tree. */
@@ -938,14 +941,6 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
   // The engine this chat runs on: its own facts once read, else the app-wide answer.
   const engineView = useSessionEngine(session?.id ?? sessionIdRef.current ?? null, session?.engine);
   const canForkHere = forkAvailable && engineView.gating.fork;
-  // "Continue in a new chat": the person's pick travels with the new chat and is put into its composer once.
-  const handoffDraft = useHandoffDraft(isNew ? newSessionCwd : null);
-  useEffect(() => {
-    if (!handoffDraft || handoffDraft.pickApplied || !isNew) return;
-    markHandoffPickApplied();
-    void handleModelChange(handoffDraft.pick.provider, handoffDraft.pick.modelId);
-  }, [handoffDraft, isNew, handleModelChange]);
-  const continuedFrom = useContinuedFrom(session?.id ?? sessionIdRef.current ?? null);
   // The topics are shown in the Side Bar, not under this composer: hand them over.
   usePublishSideQuestions(sideQuestionsBridge, sideQuestions);
   // `/btw <question>` typed here: ask, then bring the Side Bar up on the answer.
@@ -1447,8 +1442,6 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       thinkingLevelTarget={thinkingLevelTarget}
       onThinkingLevelChange={(chatExtras || pickedEngineModel !== null) && (session || isNew) ? handleThinkingLevelChange : undefined}
       engineView={engineView}
-      onOpenNewChat={onOpenNewChat}
-      sessionTitle={session?.name || session?.firstMessage || null}
       availableModes={availableModes}
       currentModeId={currentModeId}
       onModeChange={availableModes.length > 0 ? handleModeChange : undefined}
@@ -1562,7 +1555,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {(engineView.gating.badge !== null || continuedFrom !== null) && (
+      {engineView.gating.badge !== null && (
         <div data-testid="chat-engine-strip" style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0, minWidth: 0, padding: "4px 16px", fontSize: 11, color: "var(--text-dim)" }}>
           {engineView.gating.badge !== null && (
             <span
@@ -1572,17 +1565,6 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
             >
               {engineView.gating.badge}
             </span>
-          )}
-          {continuedFrom !== null && (
-            <button
-              type="button"
-              data-testid="continued-from"
-              onClick={() => onSessionForked?.(continuedFrom.fromId)}
-              className="ui-focus-ring"
-              style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", padding: 0, border: "none", background: "transparent", color: "var(--text-dim)", fontSize: 11, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 2 }}
-            >
-              {continuedFrom.title ? t("chatWindow.continuedFrom", { title: continuedFrom.title }) : t("chatWindow.continuedFromEarlier")}
-            </button>
           )}
         </div>
       )}

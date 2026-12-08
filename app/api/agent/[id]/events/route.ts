@@ -4,6 +4,7 @@ import { getRequestUser } from "@/lib/auth/guard";
 import { canAccessSession } from "@/lib/auth/session-owners";
 import { engineForSession } from "@/lib/harness/session-engine";
 import { getEngineSession } from "@/lib/harness/engine-sessions";
+import { currentSegmentId } from "@/lib/threads/store";
 
 export const dynamic = "force-dynamic";
 
@@ -151,6 +152,16 @@ export async function GET(
         closed = true;
       }
       encode({ type: "connected", sessionId: id, running: alive ? alive.isRunning() : false });
+
+      // A chat that went on to another engine (lib/threads) keeps one row: a page
+      // still on an earlier segment's id is told where the chat runs now, and the
+      // earlier session is not started again for it.
+      const threadHead = currentSegmentId(id);
+      if (threadHead !== id) {
+        encode({ type: "cody_session_moved", sessionId: threadHead, previousSessionId: id, reason: "switched" });
+        cleanup();
+        return;
+      }
 
       void (async () => {
         let session = alive;

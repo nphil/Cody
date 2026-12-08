@@ -5,6 +5,7 @@ import type { EngineSession } from "../harness/types";
 import { interactiveOnlyRefusal } from "../interactive-only";
 import { clipChars, singleLine } from "../notifications/compose";
 import { getRpcSession, unrestorableModelOf } from "../rpc-manager";
+import { currentSegmentId } from "../threads/store";
 import { acquireSession, isSessionUnavailableError } from "../session-acquire";
 import { getSessionEntries, resolveSessionPath } from "../session-reader";
 import { ownerTimeZone } from "../time-zone-prefs";
@@ -49,7 +50,7 @@ export function streamingBehaviorOf(urgency: ChatMessageUrgency): "steer" | "fol
 export function deliveryRefusal(toSessionId: string, urgency: ChatMessageUrgency): string | null {
   const interactiveOnly = interactiveOnlyRefusal(toSessionId);
   if (interactiveOnly) return interactiveOnly;
-  const live = getRpcSession(toSessionId);
+  const live = getRpcSession(currentSegmentId(toSessionId));
   const running = live?.isAlive() === true && live.isRunning();
   if (!commandStartsNewWork({ type: "prompt", streamingBehavior: streamingBehaviorOf(urgency) }, running)) return null;
   return checkDiskForNewTurn()?.message ?? null;
@@ -138,7 +139,7 @@ const TRANSCRIPT_MAX_USER_MESSAGES = 5_000;
  */
 async function inTranscript(record: ChatMessageRecord): Promise<boolean | null> {
   try {
-    const file = await resolveSessionPath(record.toSessionId);
+    const file = await resolveSessionPath(sessionHoldingMessage(record));
     if (!file) return null;
     const entries = getSessionEntries(file);
     const marker = `ref ${record.id}]`;
@@ -175,6 +176,11 @@ export interface ChatMessageProgress {
   error?: string;
 }
 
+/** Where the message went: the session it was handed to, else the one the addressed chat runs on now. */
+function sessionHoldingMessage(record: ChatMessageRecord): string {
+  return record.deliveredTo ?? currentSegmentId(record.toSessionId);
+}
+
 const ENGINE_LOST = "The chat's engine stopped before it read this message.";
 
 /**
@@ -187,7 +193,7 @@ const ENGINE_LOST = "The chat's engine stopped before it read this message.";
 export async function chatMessageProgress(record: ChatMessageRecord): Promise<ChatMessageProgress> {
   if (record.state === "failed") return { phase: "failed", error: record.error };
   if (record.state === "sending") return { phase: "sending" };
-  const session = getRpcSession(record.toSessionId);
+  const session = getRpcSession(sessionHoldingMessage(record));
   if (session?.isAlive()) {
     const ledger = readLedger(session, clientMessageIdForChatMessage(record.id));
     if (!ledger.available) return { phase: "delivered" };
@@ -227,13 +233,19 @@ async function markAnswered(answer: ChatMessageRecord): Promise<void> {
 /** Never rejects: the record says how it went. */
 async function deliver(record: ChatMessageRecord, body: string): Promise<void> {
   try {
+    // The chat may have moved to another engine in place while the message waited: it goes to the
+    // session the chat runs on NOW, and an engine that takes only typed messages refuses it as a fresh send would.
+    const target = currentSegmentId(record.toSessionId);
+    const refused = interactiveOnlyRefusal(target);
+    if (refused) throw new Error(refused);
     const timeZone = ownerTimeZone(record.toSessionId);
-    const session = await acquireSession(record.toSessionId, timeZone);
+    const session = await acquireSession(target, timeZone);
     const behavior = streamingBehaviorOf(record.urgency);
     const text = chatMessageText(chatMessageHeader({ id: record.fromSessionId, title: record.fromTitle }, record.id), body);
     // The safety net the composer's own prompt gets, and like its steer, none for a steer into a running turn: it exists to interrupt, the workspace is mid-edit, and it must not wait on a workspace scan first. Never allowed to hold the message back.
     if (!(session.isRunning() && behavior === "steer")) await createCheckpoint(session.cwd, checkpointLabel(record, body)).catch(() => null);
     await handOver(session, record, text, behavior, timeZone);
+    record.deliveredTo = target;
     record.state = "accepted";
     record.acceptedAt = Date.now();
     await markAnswered(record).catch(() => undefined);

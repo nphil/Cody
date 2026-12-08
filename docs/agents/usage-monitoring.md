@@ -150,6 +150,22 @@ auto-thinking, the unexpected-stop judge) as well as Cody's background jobs.
   hook is `recordOneShotUsage` (`lib/statistics/oneshot.ts`, called from
   `lib/model-plan/one-shot.ts` with each finished assistant message); it appends
   to a monthly JSONL log in the same dir (`joblog.ts`) that the indexer folds in.
+- **Chats on an ACP engine** (Claude Code, Codex, Antigravity) keep their
+  transcripts in their own formats, so the same log holds their turns:
+  `AcpEngineSession.accountUsage` hands each finished turn's
+  `PromptResponse.usage` to `recordEngineChatUsage`
+  (`lib/statistics/engine-usage.ts`), a line with purpose `engine-chat`, the
+  chat's directory and tokens only (the engine reports no price). The indexer
+  files it under an `engine` source as the chat's own work (`main`), so the chat
+  gets its project, title (`listEngineSessions`) and deep dive like any other.
+  The provider is `statisticsProviderFor(engineId)` (claude→`anthropic`,
+  codex→`openai-codex`, antigravity→`antigravity`, anything else its own id):
+  plan logins read "Plan · estimate" when the same model's price was learnt from
+  omp transcripts, otherwise "Price unknown"; a price is never invented. An
+  engine that reports no per-turn usage (whether Antigravity does is not known)
+  leaves its chats out of Statistics. The log is pruned whole months at a time
+  (`pruneJobLogFiles`) by the indexer and, so it stops growing on an install
+  nobody opens Statistics on, by `statisticsLogs` in `lib/harness/housekeeping.ts`.
 - **Honest figures** (`billing.ts`). A subscription login (Claude plan, ChatGPT
   plan, Copilot, …) shows what the usage WOULD cost on the API and is labelled
   "Plan · estimate"; pay-as-you-go (API keys, gateways, Claude API credits) is

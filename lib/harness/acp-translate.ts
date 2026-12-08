@@ -1,3 +1,5 @@
+import type { RpcAvailableSlashCommand } from "../pi-types";
+import { unifiedPatch } from "./acp-diff";
 import type { EngineEvent } from "./types";
 
 /**
@@ -163,6 +165,41 @@ export function toolOutputText(update: Record<string, unknown>): string {
   return clip(parts.join("\n"));
 }
 
+/**
+ * Raster types only: a tool-result image is served back by the media route from
+ * the chat's own origin, and an SVG there could run script when opened.
+ */
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/** The image blocks a tool call produced, in omp's `{type, data, mimeType}` shape so the chat draws and defers them as it does omp's. */
+export function toolResultImages(update: Record<string, unknown>): { type: "image"; data: string; mimeType: string }[] {
+  const images: { type: "image"; data: string; mimeType: string }[] = [];
+  if (!Array.isArray(update.content)) return images;
+  for (const entry of update.content) {
+    if (!isRecord(entry)) continue;
+    const block = isRecord(entry.content) ? entry.content : entry;
+    if (block.type !== "image" || typeof block.data !== "string" || !block.data || typeof block.mimeType !== "string") continue;
+    if (IMAGE_MIMES.has(block.mimeType.toLowerCase())) images.push({ type: "image", data: block.data, mimeType: block.mimeType.toLowerCase() });
+  }
+  return images;
+}
+
+/** Past this a patch is not attached: the card would be a wall and the plain `- `/`+ ` text already carries the change. */
+const MAX_PATCH_CHARS = 100_000;
+
+/** The file edits a tool call reported, as one unified patch for the chat's diff card; "" when it reported none (or too much). */
+export function toolResultPatch(update: Record<string, unknown>): string {
+  if (!Array.isArray(update.content)) return "";
+  const patches: string[] = [];
+  for (const entry of update.content) {
+    if (!isRecord(entry) || entry.type !== "diff" || typeof entry.path !== "string" || typeof entry.newText !== "string") continue;
+    const patch = unifiedPatch(entry.path, typeof entry.oldText === "string" ? entry.oldText : "", entry.newText);
+    if (patch) patches.push(patch);
+  }
+  const joined = patches.join("\n");
+  return joined.length <= MAX_PATCH_CHARS ? joined : "";
+}
+
 /** Where an agent says a frame belongs to one of its helper agents, or null. */
 export function subagentMarker(update: unknown): string | null {
   if (!isRecord(update)) return null;
@@ -319,6 +356,8 @@ function finishTool(update: Record<string, unknown>, toolCallId: string, options
   const isError = update.status === "failed";
   const text = toolOutputText(update);
   const toolName = info?.name ?? (typeof update.title === "string" ? update.title : "");
+  const images = toolResultImages(update);
+  const patch = toolResultPatch(update);
   return [
     {
       type: "message_end",
@@ -327,11 +366,38 @@ function finishTool(update: Record<string, unknown>, toolCallId: string, options
         role: "toolResult",
         toolCallId,
         toolName,
-        content: text ? [{ type: "text", text }] : [],
+        content: [...(text ? [{ type: "text", text }] : []), ...images],
+        ...(patch ? { details: { diff: patch } } : {}),
         isError,
         timestamp: Date.now(),
       },
     },
     { type: "tool_execution_end", toolCallId, toolName, isError },
   ];
+}
+
+/**
+ * The commands an agent lists in `available_commands_update`, in the shape the
+ * composer's `/` menu reads. They are the AGENT's own (its built-ins and skills):
+ * Cody lists them and puts the typed text in the message as it is; it never runs
+ * one itself. A name arrives without the slash; a repeat keeps its first entry.
+ */
+export function readAvailableCommands(raw: unknown): RpcAvailableSlashCommand[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const commands: RpcAvailableSlashCommand[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry) || typeof entry.name !== "string") continue;
+    const name = entry.name.replace(/^\/+/, "").trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const hint = isRecord(entry.input) && typeof entry.input.hint === "string" ? entry.input.hint : "";
+    commands.push({
+      name,
+      source: "engine",
+      ...(typeof entry.description === "string" && entry.description ? { description: entry.description } : {}),
+      ...(hint ? { input: { hint } } : {}),
+    });
+  }
+  return commands;
 }

@@ -1,18 +1,25 @@
 /**
- * The usage log of Cody's own background jobs (chat titles, Distill, the plan
- * keeper, the onboarding planner, web research).
+ * The usage log of calls no omp transcript holds: Cody's own background jobs
+ * (chat titles, Distill, the plan keeper, the onboarding planner, web research)
+ * and the turns of chats on an ACP engine (Claude Code, Codex, Antigravity).
  *
- * These run `omp -p --no-session`, so the engine keeps no transcript of them and
- * their tokens exist nowhere else. `lib/model-plan/one-shot.ts` hands each
+ * The jobs run `omp -p --no-session`, so the engine keeps no transcript of them
+ * and their tokens exist nowhere else. `lib/model-plan/one-shot.ts` hands each
  * finished assistant message to `recordOneShotUsage` (./oneshot), which appends a
- * line here; the indexer folds the lines into the same index the chat
- * transcripts feed. This file is only the format and the append.
+ * line here. An ACP engine keeps its transcript in its own format, so
+ * `lib/harness/acp-session.ts` hands each turn's usage to
+ * `recordEngineChatUsage` (./engine-usage), which appends a line with the
+ * reserved purpose `ENGINE_CHAT_PURPOSE`. The indexer folds the lines into the
+ * same index the chat transcripts feed. This file is only the format, the
+ * append and the pruning.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { asNumber, asString, isRecord } from "../type-guards";
+import { daysBetween } from "./days";
 import { readUsage, UNKNOWN_LABEL, usageTokens, type RawUsage } from "./scan";
+import { RETAIN_DAYS } from "./store";
 
 /** Which kind of background job made a call; this is what the page shows as the worker. */
 export type OneShotPurpose = "title" | "distill" | "plan-keeper" | "planner" | "research";
@@ -23,6 +30,9 @@ export interface OneShotUsageTag {
   sessionId?: string;
 }
 
+/** The `purpose` of a line that is a chat turn of an ACP engine rather than a background job. */
+export const ENGINE_CHAT_PURPOSE = "engine-chat";
+
 export interface JobLogEntry {
   /** When the call finished (ms). */
   ts: number;
@@ -32,6 +42,8 @@ export interface JobLogEntry {
   provider: string;
   model: string;
   usage: RawUsage;
+  /** Engine turns only: the chat's working directory, which decides its project. */
+  cwd?: string;
 }
 
 const LOG_PREFIX = "oneshot-";
@@ -76,6 +88,7 @@ export function parseJobLogLine(line: string): JobLogEntry | null {
   const purpose = asString(parsed.purpose);
   const usage = readUsage(parsed.usage);
   if (!ts || ts <= 0 || !purpose || !usage) return null;
+  const cwd = asString(parsed.cwd);
   return {
     ts,
     purpose,
@@ -83,6 +96,7 @@ export function parseJobLogLine(line: string): JobLogEntry | null {
     provider: asString(parsed.provider) || UNKNOWN_LABEL,
     model: asString(parsed.model) || UNKNOWN_LABEL,
     usage,
+    ...(cwd ? { cwd } : {}),
   };
 }
 
@@ -95,6 +109,7 @@ export function appendJobLog(dir: string, entry: JobLogEntry): void {
     chat: entry.chat,
     provider: entry.provider,
     model: entry.model,
+    ...(entry.cwd ? { cwd: entry.cwd } : {}),
     usage: {
       input: usage.input,
       output: usage.output,
@@ -105,4 +120,30 @@ export function appendJobLog(dir: string, entry: JobLogEntry): void {
   });
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.appendFileSync(path.join(dir, jobLogName(entry.ts)), `${line}\n`, { mode: 0o600 });
+}
+
+/** A log is kept this long past retention, so a month the index still reads from is never cut short. */
+const LOG_GRACE_DAYS = 62;
+
+/**
+ * Deletes the logs whose whole month is past retention. `today` is YYYY-MM-DD.
+ * Returns the names removed. The indexer runs it with every pass; the server's
+ * housekeeping runs it on its own, so logs of an install nobody opens
+ * Statistics on still stop growing.
+ */
+export function pruneJobLogFiles(dir: string, today: string): string[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const name of names) {
+    const month = jobLogMonth(name);
+    if (month === null || daysBetween(month, today) <= RETAIN_DAYS + LOG_GRACE_DAYS) continue;
+    fs.rmSync(path.join(dir, name), { force: true });
+    removed.push(name);
+  }
+  return removed;
 }

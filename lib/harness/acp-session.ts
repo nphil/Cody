@@ -5,16 +5,19 @@ import { Readable, Writable } from "stream";
 import { ClientApp, ndJsonStream, PROTOCOL_VERSION, type AnyMessage, type ClientConnection } from "@agentclientprotocol/sdk";
 import type { EngineEvent, EngineSession, EngineSessionOptions, EngineUsage } from "./types";
 import { engineSessionTitle, getEngineSession, touchEngineSession, upsertEngineSession } from "./engine-sessions";
-import { ACP_UPDATE_KINDS, closeMessage, translateSessionUpdate, type AcpStreamState, type AcpToolInfo } from "./acp-translate";
+import { ACP_UPDATE_KINDS, closeMessage, readAvailableCommands, translateSessionUpdate, type AcpStreamState, type AcpToolInfo } from "./acp-translate";
 import { recordAcpFrame } from "./acp-trace";
 import { AcpSubagents } from "./acp-subagents";
 import { AcpHistoryBuilder } from "./acp-replay";
 import { writeEngineTranscript } from "./engine-transcript-cache";
 import { EngineCommandError } from "./errors";
 import { engineChildEnv } from "./provider-keys";
+import { BrowserHostCalls, type BrowserToolResult } from "../browser-host-calls";
+import { recordEngineChatUsage } from "../statistics/engine-usage";
+import { statisticsProviderFor } from "../usage/provider-map";
 import { normalizeTimeZone } from "../time-zone";
 import { validateAgentImages } from "../image-attachments";
-import type { TodoPhase } from "../pi-types";
+import type { RpcAvailableSlashCommand, TodoPhase } from "../pi-types";
 import { isRecord } from "../type-guards";
 import packageJson from "../../package.json";
 
@@ -172,7 +175,7 @@ export type AcpMcpServer = AcpStdioMcpServer | AcpHttpMcpServer;
  * "unsupported" per session when the agent published no model selector (see
  * setModel). A command in this set is a promise about Cody, not about the
  * engine on the other end of the pipe. */
-const SUPPORTED_COMMANDS = new Set(["prompt", "steer", "abort", "get_state", "get_messages", "respond_permission", "set_model", "set_mode"]);
+const SUPPORTED_COMMANDS = new Set(["prompt", "steer", "abort", "get_state", "get_messages", "get_commands", "respond_permission", "set_model", "set_mode", "host_tool_result"]);
 interface AcpPromptCapabilities {
   image: boolean;
   steering: boolean;
@@ -579,6 +582,8 @@ export class AcpEngineSession implements EngineSession {
   private listeners: Array<(event: EngineEvent) => void> = [];
   /** Server-side observers (lib/notifications). A set of its own, never `listeners`: an observer is not a viewer. */
   private observers = new Set<(event: EngineEvent) => void>();
+  /** Calls the agent made to Cody's browser window through the MCP bridge (open_url, notify, open_file). */
+  private readonly browserCalls = new BrowserHostCalls({ hasViewer: () => this.listeners.length > 0, emit: (event) => this.emit(event) });
   private messages: AcpMessage[] = [];
   /** Collects the history a `session/load` replays; null outside a load. */
   private replay: AcpHistoryBuilder | null = null;
@@ -638,6 +643,8 @@ export class AcpEngineSession implements EngineSession {
   private plan: TodoPhase[] = [];
   /** Context gauge from `usage_update` (spec.usageUpdates). */
   private contextUsage: { tokens: number; contextWindow: number; percent: number } | null = null;
+  /** The commands the agent itself offers in its `/` menu (`available_commands_update`), as the composer reads them. */
+  private availableCommands: RpcAvailableSlashCommand[] = [];
   /** `session/prompt` requests not yet answered: more than one while a steering prompt is out. */
   private promptsInFlight = 0;
   private deliveries = new Map<string, AcpDeliveryEntry>();
@@ -713,6 +720,8 @@ export class AcpEngineSession implements EngineSession {
     return () => {
       const index = this.listeners.indexOf(listener);
       if (index !== -1) this.listeners.splice(index, 1);
+      // Nobody left to answer: a waiting call must not hold the agent's turn open.
+      if (this.listeners.length === 0) this.browserCalls.rejectAll("The web UI disconnected while the agent was waiting for this host tool");
     };
   }
 
@@ -780,6 +789,9 @@ export class AcpEngineSession implements EngineSession {
         return this.abort();
       case "respond_permission":
         return this.respondPermission(command);
+      case "host_tool_result":
+        this.browserCalls.answer(command);
+        return null;
       case "set_model":
         return this.setModel(command);
       case "set_mode":
@@ -788,6 +800,8 @@ export class AcpEngineSession implements EngineSession {
         return this.setThinkingLevel(command);
       case "get_state":
         return this.buildState();
+      case "get_commands":
+        return { commands: this.availableCommands.map((command) => ({ ...command })) };
       case "get_subagents":
         return { subagents: this.subagents?.snapshot() ?? [] };
       case "get_subagent_messages":
@@ -901,6 +915,15 @@ export class AcpEngineSession implements EngineSession {
     });
   }
 
+  /**
+   * The agent asks Cody's browser window to do something only a page can (the
+   * roster in lib/browser-host-tools.ts), through the MCP bridge. Refused at
+   * once when no page is attached. Not a prompt: it puts nothing into the chat.
+   */
+  callBrowserTool(name: string, args: unknown, signal?: AbortSignal): Promise<BrowserToolResult> {
+    return this.browserCalls.request(name, args, signal);
+  }
+
   destroy(): void {
     void this.destroyAndWait();
   }
@@ -913,6 +936,7 @@ export class AcpEngineSession implements EngineSession {
     // blocked requests, and the UI listener is still attached to hear that
     // the cards are gone.
     this.cancelPendingPermissions();
+    this.browserCalls.rejectAll("The chat closed while the agent was waiting for this host tool");
     const pending = this.childExit ?? Promise.resolve();
     this.destroyPromise = pending;
     try {
@@ -1122,15 +1146,15 @@ export class AcpEngineSession implements EngineSession {
 
   /**
    * One update of a replay. Transcript kinds go to the history; the few
-   * state kinds (plan, context gauge, title) are applied without a word, as
-   * they would be live; everything else (model and mode changes, commands)
-   * is left to the load response, which is the agent's current truth.
+   * state kinds (plan, context gauge, title, the agent's command list) are
+   * applied without a word, as they would be live; everything else (model and
+   * mode changes) is left to the load response, which is the agent's current truth.
    */
   private absorbReplayUpdate(update: unknown, kind: string): void {
     this.replayFrames += 1;
     this.lastReplayFrameAt = Date.now();
     if (this.replay?.add(update)) return;
-    if (kind !== "plan" && kind !== "plan_update" && kind !== "plan_removed" && kind !== "usage_update" && kind !== "session_info_update") return;
+    if (kind !== "plan" && kind !== "plan_update" && kind !== "plan_removed" && kind !== "usage_update" && kind !== "session_info_update" && kind !== "available_commands_update") return;
     this.muted = true;
     try {
       this.handleExtendedUpdate(update);
@@ -1572,6 +1596,9 @@ export class AcpEngineSession implements EngineSession {
     } else if (frame.sessionUpdate === "session_info_update" && this.spec.titleUpdates) {
       const title = typeof frame.title === "string" ? engineSessionTitle(frame.title) : "";
       if (title && getEngineSession(this._sessionId)) upsertEngineSession(this._sessionId, { engine: this.spec.id, title });
+    } else if (frame.sessionUpdate === "available_commands_update") {
+      this.availableCommands = readAvailableCommands(frame.availableCommands);
+      this.emit({ type: "available_commands_update", commands: this.availableCommands.map((command) => ({ ...command })) });
     }
   }
 
@@ -1804,7 +1831,7 @@ export class AcpEngineSession implements EngineSession {
       delivery.accept();
       const usage = readPromptUsage((result as { usage?: unknown }).usage);
       if (!settle()) {
-        if (usage) this.emit({ type: "usage_event", usage });
+        if (usage) this.accountUsage(usage);
         await this.turnSettled?.promise;
         return;
       }
@@ -1812,7 +1839,7 @@ export class AcpEngineSession implements EngineSession {
       const stopReason = (result as { stopReason?: unknown }).stopReason;
       const reason = typeof stopReason === "string" ? stopReason : "end_turn";
       this.finishTurn(reason === "cancelled");
-      if (usage) this.emit({ type: "usage_event", usage });
+      if (usage) this.accountUsage(usage);
       // A turn that ends having said NOTHING leaves the user staring at their
       // own message wondering if anything happened. It is the normal shape of
       // an agent that has no model configured yet — the ACP layer sees a clean
@@ -1941,6 +1968,19 @@ export class AcpEngineSession implements EngineSession {
         options: entry.options,
       })),
     };
+  }
+
+  /**
+   * A finished turn's tokens: shown to the open page, and written to Cody's own
+   * usage log (lib/statistics/engine-usage) so Statistics counts the chat. The
+   * engine's transcript is in its own format, so this is the only record.
+   */
+  private accountUsage(usage: EngineUsage): void {
+    this.emit({ type: "usage_event", usage });
+    recordEngineChatUsage(
+      { chat: this._sessionId, provider: statisticsProviderFor(this.spec.id), model: this.resolvedModel()?.id ?? "", cwd: this.cwd },
+      usage,
+    );
   }
 
   private emit(event: EngineEvent): void {

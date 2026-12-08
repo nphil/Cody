@@ -52,6 +52,11 @@ const RETIRED_SUBSCRIPTION_IDS: Record<string, true> = {
   "google-gemini-cli": true,
 };
 
+/** Provider ids Cody files an ACP engine's turns under (`statisticsProviderFor`) that no settings table lists: Antigravity's consumer sign-in is a plan. */
+const ENGINE_SUBSCRIPTION_IDS: Record<string, true> = {
+  antigravity: true,
+};
+
 const listed = (table: Record<string, true>, id: string): boolean => Object.hasOwn(table, id);
 
 /**
@@ -65,7 +70,7 @@ const listed = (table: Record<string, true>, id: string): boolean => Object.hasO
 export function billingKind(provider: string): BillingKind {
   if (claudeCreditsSlot(provider) !== null) return "payg";
   if (LOCAL_IDS.has(provider) || listed(EXTRA_LOCAL_IDS, provider)) return "local";
-  if (SUBSCRIPTION_IDS.has(provider) || listed(RETIRED_SUBSCRIPTION_IDS, provider)) return "subscription";
+  if (SUBSCRIPTION_IDS.has(provider) || listed(RETIRED_SUBSCRIPTION_IDS, provider) || listed(ENGINE_SUBSCRIPTION_IDS, provider)) return "subscription";
   if (GATEWAY_IDS.has(provider) || KEY_IDS.has(provider) || listed(EXTRA_KEY_IDS, provider)) return "payg";
   return "unknown";
 }

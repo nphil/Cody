@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { BROWSER_HOST_TOOLS } from "../browser-host-tools";
 import { SERVER_TOOLS } from "../server-host-tools";
 import { devicesInternalEndpoint, displayInternalEndpoint, extrasInternalEndpoint, issueDisplayCapability, messagingInternalEndpoint, modelSwitchInternalEndpoint, scheduledInternalEndpoint, serverToolsInternalEndpoint, sessionsInternalEndpoint, workersInternalEndpoint } from "./capability";
 
@@ -12,7 +13,7 @@ export interface DisplayMcpLaunch {
   modelSwitchEndpoint: string;
   workersEndpoint: string;
   serverToolsEndpoint: string;
-  /** JSON of the definitions of the tools the server settles (lib/server-host-tools.ts); the bridge registers exactly these. */
+  /** JSON of the definitions of the tools the server settles (lib/server-host-tools.ts) and of the ones the chat's browser window answers (lib/browser-host-tools.ts); the bridge registers exactly these. */
   serverTools: string;
   capability: string;
   engineLabel: string;
@@ -30,7 +31,7 @@ export function createDisplayMcpLaunch(sessionId: string, engineLabel = "Cody"):
     modelSwitchEndpoint: modelSwitchInternalEndpoint(),
     workersEndpoint: workersInternalEndpoint(),
     serverToolsEndpoint: serverToolsInternalEndpoint(),
-    serverTools: JSON.stringify(SERVER_TOOLS.map((tool) => tool.definition)),
+    serverTools: JSON.stringify([...SERVER_TOOLS.map((tool) => tool.definition), ...BROWSER_HOST_TOOLS]),
     capability: issueDisplayCapability(sessionId),
     engineLabel,
   };

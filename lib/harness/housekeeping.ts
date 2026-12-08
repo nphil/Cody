@@ -3,6 +3,11 @@ import type { DiskAreaId } from "../disk/status";
 import { pruneUsageCache } from "../disk/usage";
 import { formatBytes } from "../format-bytes";
 import { pruneHandoffFiles } from "../handoff/store";
+import { pruneJobLogFiles } from "../statistics/joblog";
+import { statisticsDir } from "../statistics/paths";
+import { sessionExists } from "../threads/messages";
+import { settlePendingSwitches } from "../threads/switch";
+import { pruneThreads } from "../threads/store";
 import { pruneAcpTraces } from "./acp-trace";
 import { pruneEngineTranscripts } from "./engine-transcript-cache";
 import { checkEngineDbIfDue, watchEngineCrashesForDbCheck } from "../omp/engine-db";
@@ -38,6 +43,10 @@ export interface HousekeepingJobs {
   acpTraces?: () => Promise<{ removed: number; bytes: number }>;
   /** Removes saved engine chat transcripts (lib/harness/engine-transcript-cache) untouched for 30 days. */
   engineTranscripts?: () => Promise<{ removed: number; bytes: number }>;
+  /** Finishes or drops unsettled engine switches, and forgets chats-that-moved-between-engines (lib/threads) whose every session is gone. Returns how many. */
+  threads?: () => Promise<number>;
+  /** Removes Statistics usage logs (background jobs and ACP-engine chat turns) whose month is past retention. Returns how many. */
+  statisticsLogs?: () => Promise<number>;
 }
 
 const DEFAULT_JOBS: HousekeepingJobs = {
@@ -51,6 +60,8 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   handoffs: () => pruneHandoffFiles(),
   acpTraces: async () => pruneAcpTraces(),
   engineTranscripts: () => pruneEngineTranscripts(),
+  threads: async () => (await settlePendingSwitches()) + (await pruneThreads(sessionExists)),
+  statisticsLogs: async () => pruneJobLogFiles(statisticsDir(), new Date().toISOString().slice(0, 10)).length,
 };
 
 const AREA_LABELS: Record<DiskAreaId, string> = { tmp: "temp disk", data: "data disk" };
@@ -119,6 +130,18 @@ async function runOnce(trigger: JanitorTrigger, jobs: HousekeepingJobs): Promise
     if (pruned && pruned.removed > 0) console.log(`[Cody] housekeeping: removed ${pruned.removed} old saved engine transcript(s)`);
   } catch (error) {
     console.warn(`[Cody] engine transcript cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const dropped = await jobs.threads?.();
+    if (dropped) console.log(`[Cody] housekeeping: forgot ${dropped} engine-switch record(s) of deleted chats`);
+  } catch (error) {
+    console.warn(`[Cody] engine-switch record cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const removed = await jobs.statisticsLogs?.();
+    if (removed) console.log(`[Cody] housekeeping: removed ${removed} old Statistics usage log(s)`);
+  } catch (error) {
+    console.warn(`[Cody] Statistics log cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
     await jobs.engineDb?.();

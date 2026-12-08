@@ -10,6 +10,7 @@
  * something other than omp's rpc-ui protocol.
  */
 import type { UsageAccountService } from "../usage/types";
+import type { BrowserToolResult } from "../browser-host-calls";
 
 export interface HarnessCapabilities {
   /** Live chat via a child process (send prompts, stream events). */
@@ -429,6 +430,14 @@ export interface EngineSession {
   getPendingUiRequest?(id: string): EngineEvent | null;
   /** The approval (ACP `permission_request`) still waiting on this id, or null. */
   getPendingPermission?(requestId: string): { requestId: string; toolCall: unknown; options: unknown[] } | null;
+  /**
+   * Ask this chat's browser window to do one of the things only a page can
+   * (lib/browser-host-tools.ts: open_url, notify, open_file). For an engine
+   * that reaches Cody through the MCP bridge; omp gets the same tools as its
+   * own host tools. Refused at once while no page is attached. Optional: an
+   * engine without the bridge has no way to ask.
+   */
+  callBrowserTool?(name: string, args: unknown, signal?: AbortSignal): Promise<BrowserToolResult>;
   start(): void;
   /** Resolves once identity is known and the session accepts commands. */
   waitUntilReady(): Promise<void>;

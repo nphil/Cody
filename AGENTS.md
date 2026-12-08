@@ -176,7 +176,6 @@ app/api/
   disk/route.ts  GET disk meters; POST clean, PUT (admin)
   engine-db/route.ts  GET status / POST check|repair of omp's agent.db (admin, omp only)
   engines/per-chat/route.ts  GET/POST per-chat engines (Antigravity): status, install, update, refresh_models (admin)
-  handoff/route.ts  GET ?from= condensed transcript seed for "continue on another model"
   claude-credits/route.ts  GET/PUT/DELETE Claude backup keys (omp, admin)
 lib/
   omp/  shared omp foundations: paths, CLI probe, RpcProcess, marketplace.ts, plugin-cli.ts, isolated-agent-dir.ts, homelabber-base.ts, cody-launch-defaults.ts (+ .yml layers), gc-strip.ts (omp gc --strip), services.ts (omp ps), foreign-config.ts (omp 19.3 dropped foreign-config import: `readsForeignConfig(version)`)
@@ -217,7 +216,8 @@ lib/
   engine-guard.ts  requireEngine()/requireCapability(): omp-only routes 400
   interactive-only.ts  409 `interactive_only` refusal for server-originated prompts into Antigravity chats
   subagent-usage-service.ts  async /subagents usage scan: slices, shared in-flight scan, stale total, persisted `cody-subagent-usage.json`
-  handoff/  index.ts `prepareHandoff`/`handoffPromptParts`; store.ts `cody-handoffs/` files, 14-day pruner
+  handoff/  index.ts `writeHandoff`/`handoffPromptParts`; store.ts `cody-handoffs/` files, 14-day pruner
+  threads/  in-place engine switching: store (`cody-threads.json`), compose, list, transcript, switch; rules in `docs/agents/threads.md`
   file-access.ts  allowed file roots for /api/files and worktrees
   distill/  Distill server half
     config.ts  cody-distill.json: fallback chain
@@ -225,7 +225,7 @@ lib/
     cache.ts  finished summaries per session
     runner.ts  engine support, fallback chain, queue
   distill-preferences.ts  browser-local Distill preferences
-  harness/  pluggable engine seam: adapters, transports, probe/install (docs/harnesses.md)
+  harness/  pluggable engine seam: adapters, transports, probe/install (docs/harnesses.md); optional-command.ts finds an optional per-chat engine's binary without ever failing
     engine-mcp.ts  the one builder of ACP `mcpServers` (bridge, cody_extras, user mcp.json)
     engine-extras.ts  server side of cody_extras (mounts singleton, skills lookup)
     housekeeping.ts  hourly cleanup: lib/disk/janitor.ts, lib/omp/temp-files.ts
@@ -253,6 +253,8 @@ lib/
   preview-autoopen.ts  when a mentioned URL auto-opens Preview
   preview-screenshot.ts  server-side Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot/read_app_logs/forge: one definition + handler for omp AND the ACP bridge
+  browser-host-calls.ts  one pending-call table for open_url/notify/open_file: omp's wrapper and every ACP session use it
+  engine-markdown.ts  an ACP-engine chat as Markdown (the export route's non-omp branch); acp-diff.ts (lib/harness) makes the unified patch a tool result's DiffView draws
   project-ordering.ts  pure project sort/group/activity helpers
   page-wake.ts  one debounced "page woke up" event (visible/focus/pageshow/online/resume/clock jump)
   live-stream.ts  EventSource that reopens after refusal/silence; reopen() on wake
@@ -313,7 +315,7 @@ lib/
   types.ts  shared TypeScript types
   normalize.ts  normalizeToolCalls() field-name fix
   worktree.ts  project/worktree resolution, git worktree ops
-  statistics/  Statistics page server half; scan.ts, indexer.ts, joblog.ts, oneshot.ts, query.ts, days.ts, sunburst.ts, workers.ts, test-helpers.mjs (plus access/billing/labels/paths/present/rates/request/service/store/types)
+  statistics/  Statistics page server half; scan.ts, indexer.ts, joblog.ts, oneshot.ts, engine-usage.ts, query.ts, days.ts, sunburst.ts, workers.ts, test-helpers.mjs (plus access/billing/labels/paths/present/rates/request/service/store/types)
   usage/  quota readers; client-merge.ts (browser keeps last good), credential-health.ts (ended logins), last-good.ts (server keeps last good), quota-copy.ts (plain words), reading-age.ts (how old a reading is, when it is out of date)
   model-switch/  agent-requested model switch: resolve.ts (pure), switch.ts, tool.ts
   engine-crash.ts / engine-crash-events.ts / engine-crash-host.ts / engine-crash-log.ts  why an engine stopped on its own; who hears it; cgroup facts; the chat's crash line
@@ -430,7 +432,7 @@ hooks/
   useConfigWriter.ts  sole writer of omp config.yml; useNativeSettings
   useSchemaIndex.ts  indexed engine settings schema; Behavior + search
   useSettingsNewKeys.ts  "New" badge seen/changed reporters
-  useSessionEngine.ts  capabilities of a chat's own engine; useHandoff.ts  handoff seed fetch; useHelperLimitConfig.test.mjs  helper limit chip config
+  useSessionEngine.ts  capabilities of a chat's own engine; useThreadSwitch.ts  pending engine-switch pick of an open chat; useHelperLimitConfig.test.mjs  helper limit chip config
   useModelCatalog.ts  Settings Models row shape
   useLocalAiScan.ts  client for /api/local-ai
   useSettingsHistory.ts  phone settings stack in browser history
@@ -505,7 +507,10 @@ Details: docs/agents/engines.md
 - Not installed or `CODY_SECONDARY_ENGINES=0` means zero per-request work. Tests use the stub (`CODY_AGY_BIN`), never the real `agy` on Nitin's login.
 - Claude Code and Codex are per-chat engines too (`perChat.appWide: true`, `interactiveOnly: false`, full bridge tools, npm install/Remove via `per-chat-npm.ts`, models cached by `per-chat-models.ts`). They can still be the app-wide engine (existing installs, `CODY_HARNESS`; `canBeAppWide`), but the app-wide picker (`appWideChoices`) offers only omp and pi, plus the active one. Only `appWide: false` engines (Antigravity) are refused app-wide. Picker: each per-chat engine is ONE collapsed row.
 - Antigravity replays its whole history on `session/load`: `replaysHistory` keeps it as chat history (`acp-replay.ts`, never a run), saves it in `cody-engine-transcripts/`, and `readEngineMessages(id, { coldStart: true })` (session detail + context routes) starts an ended chat to read it. Details in engines.md.
+- Tool-result pictures on ACP chats go through the media route's `entryId=sha256(toolCallId)[:16]` path and omp's `omitToolResultBase64Images`, never inline in history; edits carry a generated patch in `details.diff`; export is `app/api/sessions/[id]/export/route.ts` (Markdown, from `readEngineMessagesNoStart`). Details in engines.md.
 - Antigravity modes come from agy's `mode` option and are never forced; only a person's pick is remembered. The Approvals setting writes only `agentMode`/`toolPermission`. Its quota is display only (never in `usageProviderFor`). ACP frame-shape tracing is on by default for Antigravity only (`CODY_ACP_TRACE=0` off; `=1` for other ACP engines; see engines.md).
+- The `/` menu lists an ACP agent's own commands and skills (`available_commands_update` → `get_commands`, source `engine`); Cody lists, never runs or expands them, so they are allowed in interactive-only chats. Browser tools (`open_url`/`notify`/`open_file`) reach every ACP engine through the bridge (engines.md item 6).
+- A chat switches engine in place: the model menu of an open chat lists the other engines' models, the person's Send starts or resumes that session and attaches the conversation (`lib/threads/`, `lib/handoff`). A thread is a chain of segments in `cody-threads.json`; the sidebar row is the current segment (earlier ids in `standsInFor`); the server composes one transcript with a divider per move. The move is noted `pending` before the send and committed after delivery (`settlePendingSwitches` repairs a crash). Chat-messages and scheduled sends resolve the CURRENT segment at delivery, so `interactive_only` follows the switch. Archive refuses the whole thread when any segment is engine-owned; export is the whole thread through `renderEngineMarkdown`. Rules in docs/agents/threads.md.
 - Details: docs/agents/engines.md
 
 ## Settings shell (`components/settings/`)
@@ -571,7 +576,7 @@ Details: docs/agents/session-runtime.md
 - Retired sign-ins stay billable as plan logins for old transcripts: `RETIRED_SUBSCRIPTION_IDS` in `lib/statistics/billing.ts` (`google` and `google-vertex` pay per use, `antigravity-cli` subscription); `antigravity-cli` turns cost $0 ("included") and read as "Price unknown" in Statistics, a known low gap.
 - A `wait` call in flight gets the six-hour silence bound in `lib/run-recovery/supervisor.ts` (`waitInFlight`): omp 19.4 stretches an idle `wait` to 30 minutes and `wait.idleTimeout` `1h`/`none` can be silent longer, with no frame in between. `lib/openrouter/key.ts` reads `agent.db` with SQL and cannot read a credential omp sealed with `auth.encrypt` (OS-vault machines only; this host has none).
 - Ask decks (omp 19.4): `parseHtmlForm(html, decks)` / `askFormHasDecks(version)` (true from 19.4.0); answers are booleans and a skipped card is omitted; fixtures `lib/fixtures/omp-19.{4.0,2.1}-ask-*.json` are recorded by `lib/omp/fixtures/ask-forms/record.mjs`, and `lib/omp/ask-forms.test.mjs` replays every case on the real `CODY_OMP_BIN`. Details: docs/agents/approvals.md.
-- The request prefix must be byte-identical at every spawn of a chat: the host-tool roster Cody publishes NEVER depends on an attached browser. `lib/browser-host-tools.ts` is the one list (browser and server import it); a browser's `set_host_tools` can only ADD. A roster that shrank at a restart re-wrote whole chats into the 1 h prompt cache (44 of 49 losses after 4-60 min idle, ~17M tokens in 12 days). Regression: `lib/omp/restart-cache-prefix.test.mjs`. omp's idle cache warming never covers the 1 h tier (30 min window, no warm-now RPC): keep-warm was replayed and left alone (docs/agents/session-runtime.md "Restarts and the prompt cache").
+- The request prefix must be byte-identical at every spawn of a chat: the host-tool roster Cody publishes NEVER depends on an attached browser. `lib/browser-host-tools.ts` is the one list (browser and server import it); a browser's `set_host_tools` can only ADD. A roster that shrank at a restart re-wrote whole chats into the 1 h prompt cache (44 of 49 losses after 4-60 min idle, ~17M tokens in 12 days). Regression: `lib/omp/restart-cache-prefix.test.mjs`. omp's idle cache warming never covers the 1 h tier (30 min window, no warm-now RPC): keep-warm was replayed and left alone (docs/agents/session-runtime.md "Restarts and the prompt cache"). The browser tools' round trip (`lib/browser-host-calls.ts`) serves omp and every ACP engine alike (bridge route `/api/internal/server-tools`); a call with no page attached is refused, never reshapes the roster.
 Details: docs/agents/session-runtime.md
 
 ### Push notifications (`lib/notifications/`)
@@ -649,6 +654,7 @@ Details: docs/agents/workers.md
 ### Statistics page (`lib/statistics/`, `components/statistics/`, `app/statistics/`)
 - Index `cody-statistics/index.json` is derived state; rows and read offsets share one file so a crash never counts bytes twice.
 - Subscription = "Plan · estimate"; unknown price = tokens + "Price unknown", never 0 (`billing.ts`, prices learnt in `rates.ts`).
+- ACP-engine chats are counted from Cody's own per-turn log (`engine-usage.ts` → `joblog.ts`, `engine` source), pruned by the indexer and by housekeeping `statisticsLogs`.
 - `access.ts`: only own chats, others' answer 404; `service.ts` never throws; chart needs its `StatsTable.tsx` twin.
 Details: docs/agents/usage-monitoring.md
 

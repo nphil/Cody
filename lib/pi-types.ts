@@ -230,7 +230,9 @@ export type AvailableSlashCommandSource =
   | "extension"
   | "custom"
   | "mcp_prompt"
-  | "file";
+  | "file"
+  /** A command an ACP agent itself offers (`available_commands_update`): its own built-ins and skills. */
+  | "engine";
 
 /** Mirror of omp's RpcAvailableSlashCommand (`get_available_commands`). */
 export interface RpcAvailableSlashCommand {

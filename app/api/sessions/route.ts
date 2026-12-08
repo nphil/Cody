@@ -7,6 +7,9 @@ import { filterSessionsForUser } from "@/lib/auth/session-owners";
 import { getHarness } from "@/lib/harness";
 import { perChatEngines } from "@/lib/harness/session-engine";
 import { listEngineSessions } from "@/lib/harness/engine-sessions";
+import { collapseThreadSessions } from "@/lib/threads/list";
+import { settlePendingSwitches } from "@/lib/threads/switch";
+import { listPendingSwitches } from "@/lib/threads/store";
 import type { SessionInfo } from "@/lib/types";
 
 // The session list mixes on-disk sessions with the live runningSessionIds set,
@@ -57,6 +60,10 @@ export async function GET(req: Request) {
     // (absent = the active one). Empty, and free, when none is installed.
     const extra = perChatEngines().flatMap((adapter) => listActiveEngineSessions(adapter.id, true));
     if (extra.length > 0) listed = [...listed, ...extra].sort((a, b) => b.modified.localeCompare(a.modified));
+    // A chat that moved to another engine in place is one row: its current session.
+    // A switch whose send was never settled (a crash, a failed write) is finished or dropped as the list is read.
+    if (listPendingSwitches().length > 0) void settlePendingSwitches();
+    listed = collapseThreadSessions(listed);
     const sessions = filterSessionsForUser(listed, getRequestUser(req));
     const visible = new Set(sessions.map((session) => session.id));
     const runningSessionIds = getRunningRpcSessionIds().filter((id) => visible.has(id));

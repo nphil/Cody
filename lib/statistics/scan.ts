@@ -98,6 +98,7 @@ const FILE_WORKERS: Record<SourceKind, string> = {
   advisor: WORKER_ADVISOR,
   subagent: WORKER_SUBAGENT,
   oneshot: WORKER_BACKGROUND,
+  engine: WORKER_MAIN,
 };
 
 /** The worker a call belongs to, decided by where its transcript sits. */

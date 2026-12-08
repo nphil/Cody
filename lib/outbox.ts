@@ -25,6 +25,15 @@ export interface OutboxImage {
   name?: string;
 }
 
+/** The engine and model this message moves the chat onto (the server's `switchTo`, lib/threads/switch.ts). */
+export interface OutboxSwitch {
+  engine: string;
+  provider?: string;
+  modelId: string;
+  modelName?: string;
+  thinkingLevel?: string;
+}
+
 export interface OutboxEntry {
   /** Also the wire clientMessageId: the server's idempotency key. */
   id: string;
@@ -56,6 +65,8 @@ export interface OutboxEntry {
    *  on its own. An attempt whose outcome is unknown stops as a failed row with a
    *  manual Retry instead of a timer, and a reload settles it by lookup only. */
   interactiveOnly?: boolean;
+  /** This send also moves the chat onto another engine. Kept on the entry, so a retry or a resume after a reload sends the same request under the same id. */
+  switchTo?: OutboxSwitch;
 }
 
 /** Whitespace outside a submitted message is not significant in a transcript. */
@@ -81,6 +92,7 @@ export function createOutboxEntry(input: {
   id?: string;
   now?: number;
   interactiveOnly?: boolean;
+  switchTo?: OutboxSwitch;
 }): OutboxEntry {
   const now = input.now ?? Date.now();
   return {
@@ -95,6 +107,7 @@ export function createOutboxEntry(input: {
     retryingSince: now,
     createdAt: now,
     ...(input.interactiveOnly ? { interactiveOnly: true } : {}),
+    ...(input.switchTo ? { switchTo: input.switchTo } : {}),
   };
 }
 

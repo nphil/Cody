@@ -38,6 +38,8 @@ import { forgetSessionPreset } from "@/lib/model-presets/overlay";
 import { forgetSessionToolsets } from "@/lib/omp/on-demand-chats";
 import { removeSessionItems } from "@/lib/scheduled/store";
 import { readEngineMessages, withCrashRows } from "@/lib/engine-transcript";
+import { getThreadOf, removeThread, renameThread, threadSessionIds } from "@/lib/threads/store";
+import { withThreadRows } from "@/lib/threads/transcript";
 import { applyPlanOverlay } from "@/lib/plan-keeper/fold";
 import { readPlanOverlay } from "@/lib/plan-keeper/overlay";
 import { aggregateModelUsage, usageTokenTotal } from "@/lib/session-usage";
@@ -187,7 +189,7 @@ async function engineSessionResponse(
     }
   }
 
-  const fullContext: SessionContext = {
+  const fullContext: SessionContext = await withThreadRows(id, {
     messages,
     // Entry ids are omp session-file entry ids; a turn-based engine has none,
     // and the client already tolerates a short/empty array (it only feeds
@@ -196,7 +198,7 @@ async function engineSessionResponse(
     thinkingLevel: "off",
     model: null,
     todoPhases: [],
-  };
+  }, { withIds: false });
   // A paged window of an engine transcript is cursored by message index
   // (`m:<n>`): the turn log is append-only, so an index never moves.
   let context: SessionContext & Partial<HistoryPageFields> = fullContext;
@@ -223,7 +225,7 @@ async function engineSessionResponse(
     leafId: null,
     tree: [],
     context,
-    ...(page ? { historyStats: computeHistoryStats(messages) } : {}),
+    ...(page ? { historyStats: computeHistoryStats(fullContext.messages) } : {}),
     ...(agent ? { agent } : {}),
     // The engine had not replayed its history yet: what is shown is Cody's saved copy, or nothing.
     ...(historyPending ? { historyPending } : {}),
@@ -322,7 +324,7 @@ export async function GET(
       path: filePath,
       id: header.id,
       cwd: header.cwd ?? "",
-      name: header.title,
+      name: getThreadOf(id)?.title || header.title,
       created: header.timestamp,
       modified,
       messageCount: context.messages.length,
@@ -360,7 +362,8 @@ export async function GET(
     // engine keeps that in memory), so the keeper's own record supplies it —
     // otherwise every reload would show those tasks unfinished again.
     const planOverlay = readPlanOverlay(header.id);
-    const fullContext = withCrashRows(id, { ...context, todoPhases: applyPlanOverlay(context.todoPhases, planOverlay) });
+    // Earlier segments of a chat that moved between engines come first (lib/threads), then the crash lines among them.
+    const fullContext = withCrashRows(id, await withThreadRows(id, { ...context, todoPhases: applyPlanOverlay(context.todoPhases, planOverlay) }, { withIds: true }));
     let responseContext: typeof fullContext & Partial<HistoryPageFields> = fullContext;
     if (page) {
       const paged = pageSessionContext(fullContext, page);
@@ -406,6 +409,7 @@ export async function PATCH(
       const engine = resolveEngineSessionOr404(id, req);
       if ("response" in engine) return engine.response;
       upsertEngineSession(id, { engine: engine.row.engine, title: name.trim() });
+      renameThread(id, name.trim());
       return NextResponse.json({ ok: true });
     }
     // A running omp process owns its session file; route the rename through it
@@ -428,6 +432,8 @@ export async function PATCH(
       const filePath = resolved.filePath;
       setSessionTitle(filePath, name.trim(), "user");
     }
+    // A chat that moved between engines keeps one name across its sessions.
+    renameThread(id, name.trim());
     invalidateSessionListCache();
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -442,34 +448,20 @@ export async function DELETE(
 ) {
   const { id } = await params;
   try {
-    // Non-omp engine: Cody deletes its own bookkeeping (index row, ownership)
-    // and stops the live session. The engine's native transcript is its own
-    // format and is deliberately left untouched.
-    if (engineForSession(id).createSession) {
-      const engine = resolveEngineSessionOr404(id, req);
-      if ("response" in engine) return engine.response;
-      await getRpcSession(id)?.destroyAndWait?.("the chat was deleted");
-      await forgetWirelessSession(id);
-      removeEngineSession(id);
-      forgetSession(id);
-      forgetSessionLocalRouting(id);
-      forgetSessionPreset(id);
-      forgetSessionToolsets(id);
-      removeSessionItems(id);
-      await removeDeletedSessionScratch(id);
-      return NextResponse.json({ ok: true });
+    // The sessions of a chat that moved between engines in place (lib/threads),
+    // read before anything is removed.
+    const chatSessions = threadSessionIds(id);
+    const deleted = await deleteSession(id, req);
+    if ("response" in deleted) return deleted.response;
+    const skippedChildren = deleted.skippedChildren;
+    // The chat is one row, so Delete takes every session it ran on. One that is
+    // already gone is not an error: the chat is being removed either way.
+    for (const other of chatSessions) {
+      if (other === id) continue;
+      const more = await deleteSession(other, req);
+      if (!("response" in more)) skippedChildren.push(...more.skippedChildren);
     }
-
-    const resolved = await resolveSessionPathOr404(id, req);
-    if ("response" in resolved) return resolved.response;
-
-    // A chat omp moved to a new file (18.13.2+) is one row that stands in for
-    // every earlier copy still on disk. They go with it, or the list would show
-    // the chat again the moment the newer copy is gone. Newest first, so each
-    // delete hands the forks it inherited one step further up the chain.
-    const earlierCopies = await listSupersededCopies(id);
-    const skippedChildren = await deleteSessionAndRelink(id, resolved.filePath);
-    for (const copy of earlierCopies) skippedChildren.push(...(await deleteSessionAndRelink(copy.id, copy.path)));
+    removeThread(id);
     return NextResponse.json({
       ok: true,
       ...(skippedChildren.length > 0 ? { skippedChildren } : {}),
@@ -477,6 +469,42 @@ export async function DELETE(
   } catch (error) {
     return apiErrorResponse(error);
   }
+}
+
+/** Delete one session: its engine, its file or index row, and everything Cody filed under its id. */
+async function deleteSession(
+  id: string,
+  req: Request,
+): Promise<{ skippedChildren: Array<{ id: string; reason: string }> } | { response: NextResponse }> {
+  // Non-omp engine: Cody deletes its own bookkeeping (index row, ownership)
+  // and stops the live session. The engine's native transcript is its own
+  // format and is deliberately left untouched.
+  if (engineForSession(id).createSession) {
+    const engine = resolveEngineSessionOr404(id, req);
+    if ("response" in engine) return engine;
+    await getRpcSession(id)?.destroyAndWait?.("the chat was deleted");
+    await forgetWirelessSession(id);
+    removeEngineSession(id);
+    forgetSession(id);
+    forgetSessionLocalRouting(id);
+    forgetSessionPreset(id);
+    forgetSessionToolsets(id);
+    removeSessionItems(id);
+    await removeDeletedSessionScratch(id);
+    return { skippedChildren: [] };
+  }
+
+  const resolved = await resolveSessionPathOr404(id, req);
+  if ("response" in resolved) return resolved;
+
+  // A chat omp moved to a new file (18.13.2+) is one row that stands in for
+  // every earlier copy still on disk. They go with it, or the list would show
+  // the chat again the moment the newer copy is gone. Newest first, so each
+  // delete hands the forks it inherited one step further up the chain.
+  const earlierCopies = await listSupersededCopies(id);
+  const skippedChildren = await deleteSessionAndRelink(id, resolved.filePath);
+  for (const copy of earlierCopies) skippedChildren.push(...(await deleteSessionAndRelink(copy.id, copy.path)));
+  return { skippedChildren };
 }
 
 /**

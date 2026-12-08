@@ -50,6 +50,7 @@ const BRANDS: Record<string, ProviderBrand> = {
   "google-vertex": { name: "Vertex AI", icon: "gemini" },
   vertex: { name: "Vertex AI", icon: "gemini" },
   "antigravity-cli": { name: "Antigravity", icon: "antigravity" },
+  antigravity: { name: "Antigravity", icon: "antigravity" },
   "github-copilot": { name: "Copilot", icon: "copilot" },
   copilot: { name: "Copilot", icon: "copilot" },
   azure: { name: "Azure OpenAI", icon: "azure" },

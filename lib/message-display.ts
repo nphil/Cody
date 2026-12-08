@@ -1,4 +1,5 @@
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ThinkingContent, ToolCallContent, ToolResultMessage, ActivityDisplayMode } from "./types";
+import { THREAD_DIVIDER_CUSTOM_TYPE } from "./threads/compose";
 
 interface DisplayOptions {
   isStreaming?: boolean;
@@ -270,7 +271,7 @@ export function isVisibleTranscriptMessage(message: AgentMessage, mode: Activity
       : !isEmptyThinkingBlock(block));
   }
   if (message.role === "custom") {
-    return message.customType === "compaction" || message.attribution === "user" || isActionableCustomDetails(message.details);
+    return message.customType === "compaction" || message.customType === THREAD_DIVIDER_CUSTOM_TYPE || message.attribution === "user" || isActionableCustomDetails(message.details);
   }
   if (message.role === "bashExecution") return Boolean(message.cancelled || (message.exitCode !== undefined && message.exitCode !== 0));
   return false;

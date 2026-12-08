@@ -504,6 +504,9 @@ export interface SessionInfo {
    *  The sidebar list hides the earlier copy once this one has taken over; see
    *  collapseContinuedSessions. */
   continuationOf?: string;
+  /** The earlier sessions of a chat that moved between engines in place, which this
+   *  row stands in for (lib/threads). A page holding one of these ids follows to this row. */
+  standsInFor?: string[];
   /** Main repo root shared by all worktrees of this cwd (cwd itself for non-git dirs).
    *  Always set by the server; optional because the client builds transient
    *  SessionInfo objects before the first refresh. Fall back to cwd. */

@@ -14,9 +14,9 @@ import { zoneForMessage } from "@/lib/time-zone-prefs";
 import { setSessionOwner } from "@/lib/auth/session-owners";
 import { getHarness } from "@/lib/harness";
 import { ANTIGRAVITY_ENGINE_ID, engineForNewChat, OMP_ANTIGRAVITY_PROVIDER, OMP_ANTIGRAVITY_REFUSAL } from "@/lib/harness/session-engine";
-import { handoffPromptParts, prepareHandoff } from "../../../../lib/handoff";
 import { engineSessionTitle, getEngineSession, upsertEngineSession } from "@/lib/harness/engine-sessions";
 import { EngineCommandError } from "@/lib/harness/errors";
+import { sendOptionalSetup } from "@/lib/harness/optional-command";
 import { configuredLocalRoutingModels, renameSessionLocalRouting, setSessionLocalOnly } from "@/lib/local-model-routing";
 import { checkDiskForNewTurn } from "@/lib/disk/gate";
 import { forgetSessionPreset, setSessionPreset } from "@/lib/model-presets/overlay";
@@ -45,20 +45,6 @@ function newSessionErrorResponse(error: unknown) {
   }
   return apiErrorResponse(error);
 }
-/**
- * Send a setup command an engine may not offer: "unsupported" is a no-op, and
- * so is a thinking level the chosen model does not offer (a stale picker row
- * for a model without levels): the chat starts on that model's own default
- * instead of failing the whole first message.
- */
-async function sendOptional(session: { send(command: Record<string, unknown>): Promise<unknown> }, command: Record<string, unknown>): Promise<void> {
-  try {
-    await session.send(command);
-  } catch (error) {
-    if (error instanceof EngineCommandError && (error.code === "unsupported" || (error.code === "invalid_level" && command.type === "set_thinking_level"))) return;
-    throw error;
-  }
-}
 
 // POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }
 // Spawns a brand-new omp session. Most calls immediately send the first command;
@@ -84,7 +70,7 @@ export async function POST(req: Request) {
     }
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames, thinkingLevel, advisor, localOnly, kind, contextSessionId, presetId, engine: requestedEngine, handoffFrom, ...promptCommand } = command as { engine?: unknown; handoffFrom?: unknown; provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: string; advisor?: boolean; localOnly?: boolean; kind?: "sidebar"; contextSessionId?: string | null; presetId?: string | null; [key: string]: unknown };
+    const { provider, modelId, toolNames, thinkingLevel, advisor, localOnly, kind, contextSessionId, presetId, engine: requestedEngine, ...promptCommand } = command as { engine?: unknown; provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: string; advisor?: boolean; localOnly?: boolean; kind?: "sidebar"; contextSessionId?: string | null; presetId?: string | null; [key: string]: unknown };
     // A stale or forged sessionId must never reach the child RPC.
     delete promptCommand.sessionId;
     if (typeof promptCommand.type !== "string" || !promptCommand.type.trim()) {
@@ -93,9 +79,6 @@ export async function POST(req: Request) {
 
     if (requestedEngine !== undefined && requestedEngine !== null && typeof requestedEngine !== "string") {
       return NextResponse.json({ error: "engine must be an engine id", code: "engine_unavailable" }, { status: 400 });
-    }
-    if (handoffFrom !== undefined && handoffFrom !== null && (typeof handoffFrom !== "string" || !handoffFrom)) {
-      return NextResponse.json({ error: "handoffFrom must be a session id", code: "invalid_handoff" }, { status: 400 });
     }
     // The engine this chat starts on: the active one, or a per-chat engine
     // (Antigravity) the person picked. An unknown or unavailable one is refused
@@ -168,21 +151,6 @@ export async function POST(req: Request) {
     const timeZone = zoneForMessage(actor, command.timeZone);
     promptCommand.timeZone = timeZone;
 
-    // "Continue on another model": a seed of the earlier chat rides the first
-    // prompt. omp gets a visible lead line in the text; an ACP engine gets the
-    // seed as an attached document.
-    if (typeof handoffFrom === "string" && promptCommand.type === "prompt") {
-      let seed: Awaited<ReturnType<typeof prepareHandoff>>;
-      try {
-        seed = await prepareHandoff(handoffFrom, actor);
-      } catch (error) {
-        return NextResponse.json({ error: error instanceof Error ? error.message : String(error), code: "handoff_failed" }, { status: 400 });
-      }
-      const parts = handoffPromptParts(seed, harness.id);
-      const text = typeof promptCommand.message === "string" ? promptCommand.message : "";
-      if (parts.omp) promptCommand.message = text ? `${parts.omp.leadLine}\n\n${text}` : parts.omp.leadLine;
-      if (parts.acp) promptCommand.resources = [parts.acp.resource];
-    }
     let started: Awaited<ReturnType<typeof startRpcSession>>;
     try {
       started = await startRpcSession(
@@ -240,8 +208,8 @@ export async function POST(req: Request) {
       // engine keeps today's behaviour (neither is applied). An engine that
       // offers no selector answers "unsupported", which leaves it on its own default.
       if (harness.perChat && harness.id !== getHarness().id) {
-        if (modelId) await sendOptional(session, { type: "set_model", provider: provider || harness.id, modelId });
-        if (thinkingLevel) await sendOptional(session, { type: "set_thinking_level", level: thinkingLevel });
+        if (modelId) await sendOptionalSetup(session, { type: "set_model", provider: provider || harness.id, modelId });
+        if (thinkingLevel) await sendOptionalSetup(session, { type: "set_thinking_level", level: thinkingLevel });
       }
     } else {
       // Apply pre-selected model before sending the prompt. Both commands are
