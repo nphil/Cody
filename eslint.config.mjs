@@ -5,6 +5,8 @@ const eslintConfig = [
   // The desktop shell is Rust; its build tree (desktop/src-tauri/target)
   // contains generated JS fixtures that are not ours to lint.
   { ignores: ["desktop/**"] },
+  // A stand-in for omp's own memory modules, loaded by Bun in tests: loosely typed on purpose.
+  { ignores: ["lib/fixtures/memory/fake-omp/**"] },
   ...coreWebVitals,
   ...typescript,
   {

@@ -200,37 +200,6 @@ export function toolResultPatch(update: Record<string, unknown>): string {
   return joined.length <= MAX_PATCH_CHARS ? joined : "";
 }
 
-/** Where an agent says a frame belongs to one of its helper agents, or null. */
-export function subagentMarker(update: unknown): string | null {
-  if (!isRecord(update)) return null;
-  const keyOk = (key: string) => /^sub[-_]?agent([-_]?id)?$/i.test(key);
-  const idOf = (value: unknown): string | null => {
-    if (typeof value === "string" && value) return value;
-    if (isRecord(value)) {
-      for (const key of ["id", "subagent_id", "subagentId", "agent_id", "agentId", "name"]) {
-        if (typeof value[key] === "string" && value[key]) return value[key] as string;
-      }
-    }
-    return null;
-  };
-  const scan = (node: unknown, depth: number): string | null => {
-    if (!isRecord(node)) return null;
-    for (const [key, value] of Object.entries(node)) {
-      if (keyOk(key)) {
-        const id = idOf(value);
-        if (id) return id;
-      }
-    }
-    if (depth === 0) return null;
-    for (const value of Object.values(node)) {
-      const found = scan(value, depth - 1);
-      if (found) return found;
-    }
-    return null;
-  };
-  return scan(update, 0) ?? scan(update._meta, 3);
-}
-
 type Block = Record<string, unknown>;
 
 function assistantMessage(state: AcpStreamState, options: AcpTranslateOptions, extra: Block[]): Record<string, unknown> | null {

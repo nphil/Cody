@@ -145,8 +145,8 @@ export async function answerFromToken(token: unknown, deps: AnswerDeps): Promise
         ? refuse(503, "session_restarting", "The chat is restarting. Try again in a moment.")
         : refuse(502, "answer_failed", "The answer could not be delivered.");
     }
-    // ACP says so when the approval was settled in between.
-    if (payload.k === "permission" && isRecord(result) && result.answered === false) return GONE;
+    // ACP says so when the approval or question was settled in between.
+    if (isRecord(result) && result.answered === false) return GONE;
 
     // The observer takes the notification down on every device: answering
     // settles the request in-process (cody_ui_request_resolved /

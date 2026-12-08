@@ -289,6 +289,7 @@ lib/
   workers/             `run_on_worker`: heavy commands on another machine ("Workers: heavy jobs on other
                        machines"). Nothing here may use `@/`.
     definition.ts      the tool words the agent reads (pure; the omp extension and bin/cody-display-mcp.js repeat them)
+    jobs.ts            start-then-wait registry for engines with a tool-call time limit (wait_for_worker_job)
     access.ts          the CODY_WORKERS_* env an omp engine gets (a scratch-folder capability)
     tool.ts            the argument parser + `runOnWorker` (every harness calls it)
     run.ts             one job from start to result: pick a worker, copy in, run, copy back, clean up,
@@ -336,11 +337,13 @@ lib/
   distill-preferences.ts  browser-local Distill preferences (`cody:distill`):
                        reply verbosity, collapsed-thinking summaries, plain
                        language, normalizer
+  memory/              shared Mnemopi memory for non-omp engines: settings.ts, client.ts + worker.mjs (Bun child over omp's modules), tools.ts, retention.ts, definition.ts; docs/agents/memory.md
   harness/             pluggable engine seam: adapters (omp/pi/claude/codex),
                        runtime selection state, three transports (rpc-ui, ACP,
                        per-turn), session index, binary probe + on-demand install
                        (docs/harnesses.md); optional-command.ts finds an optional
                        per-chat engine's binary without ever failing
+      acp-subagents.ts the engine-neutral helper chips/pages for an ACP engine; antigravity-helpers.ts reads agy's brain logs for it
       engine-mcp.ts    the ONE builder of ACP `mcpServers` for a chat: cody_display,
                        cody_extras and the user's mcp.json servers
       engine-extras.ts the server side of cody_extras: mounts singleton, skills lookup
@@ -411,7 +414,7 @@ lib/
   preview-screenshot.ts server-side headless-Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot, read_app_logs and forge: ONE definition + handler each, used by omp's host tools AND the ACP bridge (via /api/internal/server-tools)
   browser-host-calls.ts  pending table + round trip for open_url/notify/open_file (BrowserHostCalls): omp's wrapper and every AcpEngineSession share it
-  engine-markdown.ts  an ACP-engine chat as Markdown for the export route (readEngineMessagesNoStart in engine-transcript.ts feeds it); harness/acp-diff.ts builds the unified patch for details.diff
+  engine-markdown.ts  an ACP-engine chat as Markdown for the export route (readEngineMessagesNoStart in engine-transcript.ts feeds it); harness/acp-elicitation.ts turns an ACP question (`elicitation/create` form) into the form card HTML and its answer into typed content; harness/acp-diff.ts builds the unified patch for details.diff
   project-ordering.ts  pure project sort/group/activity helpers (client + tests)
   project-registry.ts  on-disk managed-project registry (~/.omp/agent/projects.json)
   provider-brand.ts    provider id → product brand + which vendored mark to draw;

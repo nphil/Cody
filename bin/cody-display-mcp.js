@@ -14,6 +14,10 @@ async function main() {
   const messagingEndpoint = process.env.CODY_MESSAGING_ENDPOINT;
   const modelSwitchEndpoint = process.env.CODY_MODEL_SWITCH_ENDPOINT;
   const workersEndpoint = process.env.CODY_WORKERS_ENDPOINT;
+  // An engine that ends any one tool call after a fixed time (Antigravity: 180 s) sets this. A worker job then answers
+  // "still running, job J" 30 s before that, keeps running on the server, and is collected with wait_for_worker_job.
+  const callLimitSeconds = Number(process.env.CODY_MCP_CALL_LIMIT_SECONDS) || 0;
+  const yieldSeconds = callLimitSeconds > 0 ? Math.max(10, callLimitSeconds - 30) : 0;
   const capability = process.env.CODY_DISPLAY_CAPABILITY;
   const sessionId = process.env.CODY_DISPLAY_SESSION_ID;
   if (!endpoint || !capability) throw new Error("Cody display capability is unavailable");
@@ -86,7 +90,7 @@ async function main() {
    * {"type":"result","text","isError"}. A plain JSON {text} or {error} answer is accepted too. Progress goes
    * on as MCP progress notifications when the client asked for them; cancelling the MCP request (extra.signal)
    * aborts the fetch, which makes the server stop the job and clean up. */
-  async function callWorkersTool(toolArgs, extra) {
+  async function callWorkersTool(toolArgs, extra, tool = "run_on_worker") {
     if (!workersEndpoint || !sessionId) throw new Error("Cody worker capability is unavailable");
     const progressToken = extra?._meta?.progressToken;
     let ticks = 0;
@@ -102,7 +106,7 @@ async function main() {
     const response = await fetch(workersEndpoint, {
       method: "POST",
       headers: { Authorization: "Bearer " + capability, "Content-Type": "application/json", Accept: "application/x-ndjson, application/json" },
-      body: JSON.stringify({ sessionId, tool: "run_on_worker", arguments: toolArgs }),
+      body: JSON.stringify({ sessionId, tool, arguments: toolArgs, ...(yieldSeconds > 0 ? { yieldSeconds } : {}) }),
       signal: extra?.signal,
     });
     if (!(response.headers.get("content-type") ?? "").includes("application/x-ndjson") || !response.ok || !response.body) {
@@ -404,6 +408,24 @@ async function main() {
       return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to run the command on a worker" }] };
     }
   });
+  // Offered only to an engine that ends long calls early (see callLimitSeconds). Written once in lib/workers/definition.ts; the test fails when this copy drifts.
+  if (yieldSeconds > 0) {
+    server.registerTool("wait_for_worker_job", {
+      description: "Keep waiting for a worker job that run_on_worker reported as still running. Returns the job's result as soon as it ends, or says it is still running (call this again, as often as needed). "
+        + "Do not start the command again. With cancel=true it stops the job and reports how it ended.",
+      inputSchema: {
+        jobId: z.string().describe("The job id run_on_worker gave."),
+        cancel: z.boolean().optional().describe("Stop the job instead of waiting for it."),
+      },
+    }, async (input, extra) => {
+      try {
+        const { text, isError } = await callWorkersTool(input, extra, "wait_for_worker_job");
+        return isError ? { isError: true, content: [{ type: "text", text }] } : { content: [{ type: "text", text }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to wait for the worker job" }] };
+      }
+    });
+  }
   server.registerTool("device_list", {
     description: "List the Android tablet selected for this chat's server-side wireless tools, and the devices and capabilities of its attached browser (USB, serial and Bluetooth)."
       + (lazyHardware ? " Call this first when a task involves USB, serial, Bluetooth or an Android device: the hardware tools (device_open, device_flash, ble_gatt and the rest) appear in your tool list once hardware is attached." : ""),

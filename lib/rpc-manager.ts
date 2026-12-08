@@ -4951,7 +4951,8 @@ async function startEngineSession(
     if (event.type === "agent_start" || event.type === "agent_end") {
       touchScratch();
       notifyRunningChange({ refreshSessionList: true });
-    } else if (event.type === "permission_request" || event.type === "permission_resolved") {
+    } else if (event.type === "permission_request" || event.type === "permission_resolved" || event.type === "extension_ui_request") {
+      // A question (`elicitation/create`, shown as a form card) also holds the turn on the person, like an approval.
       notifyRunningChange();
     }
   });

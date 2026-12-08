@@ -3,6 +3,7 @@ import { homedir } from "os";
 import path from "path";
 import { codyAcpMcpServers } from "./engine-mcp";
 import { AcpEngineSession } from "./acp-session";
+import { antigravityHelperSource } from "./antigravity-helpers";
 import { agyBinLink, installAgy, removeAgy } from "./antigravity-install";
 import {
   ANTIGRAVITY_SIGN_IN_HINT,
@@ -38,6 +39,8 @@ const ENGINE_ID = "antigravity";
 const ENGINE_NAME = "Antigravity";
 const MODELS_FILE = "cody-antigravity-models.json";
 const MODE_FILE = "cody-antigravity-mode.json";
+/** agy's MCP client gives every tool call 3 minutes ("MCP tool call to server ... timed out after 3m0s"); not configurable through ACP. */
+const AGY_MCP_CALL_LIMIT_SECONDS = 180;
 
 
 /** Antigravity's binary: CODY_AGY_BIN, then <toolsDir>/bin/agy, then PATH. */
@@ -120,21 +123,28 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
       // None of them can prompt this chat: every tool that targets a chat
       // refuses an Antigravity one where it acts (lib/interactive-only.ts), so
       // there is no list of tools to keep in step with that rule. agy honours
-      // tools/list_changed, so the hardware tools wait for hardware.
-      mcpServers: (id) => codyAcpMcpServers(id, { engineLabel: "Antigravity", extras: true, lazyDeviceTools: true }),
+      // tools/list_changed, so the hardware tools wait for hardware. agy ends any one
+      // MCP tool call at 3 minutes (its client's fixed deadline, which ACP cannot
+      // change), so a worker job is handed back before that and collected with
+      // wait_for_worker_job (lib/workers/jobs.ts).
+      mcpServers: (id) => codyAcpMcpServers(id, { engineLabel: "Antigravity", extras: true, lazyDeviceTools: true, callLimitSeconds: AGY_MCP_CALL_LIMIT_SECONDS }),
       clientName: "Cody",
       thoughtLevelOption: true,
       planUpdates: true,
       usageUpdates: true,
       titleUpdates: true,
       promptSteers: true,
+      // agy's questions arrive as `elicitation/create` forms when the client advertises them; Cody shows each as the
+      // question card an omp `ask` gets and answers the request, never with a prompt.
+      elicitation: true,
       // agy's own approval modes, set through its `mode` config option. Only a mode the
       // person picked in Cody is re-applied; otherwise agy's own settings decide.
       modeConfigOption: true,
       preferredMode: rememberedMode,
       onModeChosen: rememberMode,
       modeNames: { auto: "Auto: no approvals" },
-      subagentEvents: true,
+      // agy's helpers run inside agy and are logged under its own brain directory (antigravity-helpers.ts).
+      helperSource: (parentId) => antigravityHelperSource({ provider: ENGINE_ID, parentId }),
       replaysHistory: true,
       traceByDefault: true,
       authRequiredMessage: ANTIGRAVITY_SIGN_IN_HINT,

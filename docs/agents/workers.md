@@ -168,3 +168,10 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   writable copy on its disk. Its sshd answers on a Unix socket in a folder both containers share (no network port), it has
   its own memory limit with swap 0, and every job is niced. It shares Cody's boot id, so it is `sameHost`. Setup, limits
   and undo: docs/unraid.md › Build worker.
+
+### Long jobs through an engine's tool timeout (`lib/workers/jobs.ts`)
+- Antigravity ends every MCP tool call after 3 minutes (`MCP tool call to server "cody_display" timed out after 3m0s`) and ACP cannot change it; Codex has a default tool timeout too (about 60 s, NOT verified, so not changed).
+- An engine that has such a limit tells the bridge (`CODY_MCP_CALL_LIMIT_SECONDS`; `AGY_MCP_CALL_LIMIT_SECONDS = 180` in `antigravity.ts`). `bin/cody-display-mcp.js` then asks the server to hand back after limit − 30 s (`yieldSeconds` in the body of `/api/internal/workers`). The job keeps running on its worker; the answer says "still running" with a job id and the engine calls `wait_for_worker_job {jobId, cancel?}` to keep waiting or stop it. The tool is offered only to such engines (definition: `lib/workers/definition.ts`, same drift test).
+- `WorkerJobs` keeps the job: an attached call that is cancelled stops it; a job nobody waits for is stopped after 15 min; a finished result is kept 30 min; at most 8 per chat. With no `yieldSeconds` the route behaves exactly as before (omp, Claude Code).
+- Verified against both real workers: Proxmox ran a 200 s job (handback at 150 s, result at 203 s, exit 0) and the Unraid worker a 25 s job with an 8 s handback (4 calls, exit 0).
+- `include` copies only what is named: "copied 1 file (87 MB)" in Nitin's failing chat was one APK he listed, not the whole repository.

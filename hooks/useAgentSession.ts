@@ -325,6 +325,8 @@ type AgentStateResponse = {
   // Only ACP engines report it; every other engine leaves it undefined, and
   // undefined must never be read as "nothing is pending".
   pendingPermissions?: unknown;
+  // Questions the engine is blocked on (ACP `elicitation/create`, drawn as form cards). Same rules as pendingPermissions.
+  pendingUiRequests?: unknown;
   // omp only reports a count; the queued texts are tracked client-side.
   queuedMessageCount?: number;
   todoPhases?: TodoPhase[];
@@ -2277,6 +2279,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     ));
   }, []);
 
+  /**
+   * Adopt a `get_state.pendingUiRequests` snapshot: the question cards an ACP engine is blocked on. The stream
+   * replays them too, but a page that reads state first (a new chat, a reload) must not depend on that race. The
+   * open card of the same id is kept as it is (its walk and settling flags); a form card the engine no longer
+   * lists was answered or withdrawn elsewhere, so it goes. Undefined (an engine that reports none) changes nothing.
+   */
+  const adoptPendingUiRequests = useCallback((raw: unknown) => {
+    if (!Array.isArray(raw)) return;
+    const first = raw.find((item) => isRecord(item) && item.method === "form" && typeof item.id === "string" && typeof item.html === "string");
+    const next: ExtensionUiDialogRequest | null = first ? { type: "extension_ui_request", id: first.id, method: "form", html: first.html } : null;
+    setExtensionDialog((current) => (next ? (current?.id === next.id ? current : next) : current?.method === "form" ? null : current));
+  }, []);
+
   // Ref, not a dependency: loadSession must stay identity-stable across a
   // preference toggle (a new identity would re-run the mount effect and
   // reload the open session mid-run).
@@ -2453,6 +2468,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // nothing to click. Engines with no approval channel omit the field
         // entirely, and undefined must not be read as "none pending".
         if (liveState.pendingPermissions !== undefined) adoptPermissionRequests(liveState.pendingPermissions);
+        adoptPendingUiRequests(liveState.pendingUiRequests);
         if (liveState.todoPhases !== undefined) setTodoPhases(liveState.todoPhases ?? []);
         if (liveState.planOverlay !== undefined) setPlanOverlay(readPlanOverlay(liveState.planOverlay) ?? null);
         adoptGoalState(liveState, sid);
@@ -2476,7 +2492,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Failed to load agent state:", e);
       return null;
     }
-  }, [sessionKind, refreshSubagentUsage, adoptFastModeState, adoptGoalState, adoptThinkingLevel, applyAuthoritativeModel, beginAuthoritativeModelSync, adoptPermissionRequests, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities]);
+  }, [sessionKind, refreshSubagentUsage, adoptFastModeState, adoptGoalState, adoptThinkingLevel, applyAuthoritativeModel, beginAuthoritativeModelSync, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities]);
 
   /** Load another branch's newest page and make it the window. Resolves true once it is in place. */
   const loadContext = useCallback(async (sid: string, leafId: string | null): Promise<boolean> => {
@@ -3810,6 +3826,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // the reload case is handled in loadSession, which does not require a
       // run to be in flight at all.
       if (state?.pendingPermissions !== undefined) adoptPermissionRequests(state.pendingPermissions);
+      adoptPendingUiRequests(state?.pendingUiRequests);
       // And the only reliable re-sync for a missed subagent lifecycle frame.
       void refreshSubagentRoster(sid);
       const busy = data.running && state
@@ -3825,7 +3842,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [finishPromptWithoutStream, refreshSubagentRoster, adoptPermissionRequests, adoptSessionPromptCapabilities, adoptGoalState]);
+  }, [finishPromptWithoutStream, refreshSubagentRoster, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionPromptCapabilities, adoptGoalState]);
 
   // todo_auto_update means "todoPhases (and planOverlay) changed, go
   // refetch" — unlike todo_reminder/todo_auto_clear (omp-native frames that

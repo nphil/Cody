@@ -4,6 +4,8 @@ import { verifyDisplayCapability } from "@/lib/display/capability";
 import { findRpcSessionByScratch, getRpcSession } from "@/lib/rpc-manager";
 import { isRecord } from "@/lib/type-guards";
 import { scratchKeyOf } from "@/lib/workers/access";
+import { RUN_ON_WORKER_NAME, WAIT_FOR_WORKER_JOB_NAME } from "@/lib/workers/definition";
+import { startJobCall, waitJobCall, workerJobs } from "@/lib/workers/jobs";
 import { runOnWorker } from "@/lib/workers/tool";
 
 export const dynamic = "force-dynamic";
@@ -13,14 +15,15 @@ const MAX_INTERNAL_WORKERS_BODY_BYTES = 256 * 1024;
 /** A quiet job (a long compile) must not look like a dead connection to a proxy or the bridge. */
 const HEARTBEAT_MS = 15_000;
 const NO_STORE = { "Cache-Control": "no-store" };
-const TOOL_NAME = "run_on_worker";
+/** The longest a call may be asked to wait before it answers "still running". */
+const MAX_YIELD_SECONDS = 600;
 
 function invalidResponse(error: string, status = 400) {
   return NextResponse.json({ error }, { status, headers: NO_STORE });
 }
 
 /**
- * POST /api/internal/workers — run_on_worker for engines reached over MCP (bin/cody-display-mcp.js) and for omp's agents, helpers included (lib/omp/extensions/cody-run-on-worker.ts).
+ * POST /api/internal/workers — run_on_worker (and wait_for_worker_job) for engines reached over MCP (bin/cody-display-mcp.js) and for omp's agents, helpers included (lib/omp/extensions/cody-run-on-worker.ts).
  *
  * The answer is application/x-ndjson, one JSON object per line:
  *   {"type":"progress","text":"..."}   the first non-empty line of text is a one-line status
@@ -53,8 +56,13 @@ export async function POST(request: Request) {
   if (body.sessionId !== capability.sid) {
     return invalidResponse("Session does not match the session capability", 403);
   }
-  if (body.tool !== TOOL_NAME) {
+  if (body.tool !== RUN_ON_WORKER_NAME && body.tool !== WAIT_FOR_WORKER_JOB_NAME) {
     return invalidResponse("Unknown worker tool");
+  }
+  // Set by the bridge of an engine that ends a tool call after a fixed time: answer "still running" before that, keep the job.
+  const yieldMs = typeof body.yieldSeconds === "number" && body.yieldSeconds > 0 ? Math.min(body.yieldSeconds, MAX_YIELD_SECONDS) * 1000 : undefined;
+  if (body.tool === WAIT_FOR_WORKER_JOB_NAME && yieldMs === undefined) {
+    return invalidResponse("wait_for_worker_job is only for engines that end long calls early");
   }
 
   // The chat comes from the verified token, never from the request body. An
@@ -88,15 +96,15 @@ export async function POST(request: Request) {
         }
       };
       heartbeat = setInterval(() => send({ type: "heartbeat" }), HEARTBEAT_MS);
-      void runOnWorker(toolArgs, {
-        cwd,
-        sessionId,
-        scratchDir,
-        signal,
-        onProgress: (text) => send({ type: "progress", text }),
-      }).then(
+      const onProgress = (text: string) => send({ type: "progress", text });
+      const run: Promise<{ text: string; isError: boolean }> = yieldMs === undefined
+        ? runOnWorker(toolArgs, { cwd, sessionId, scratchDir, signal, onProgress })
+        : body.tool === RUN_ON_WORKER_NAME
+          ? startJobCall(workerJobs, { owner: sessionId, yieldMs, signal, onProgress }, (jobSignal, jobProgress) => runOnWorker(toolArgs, { cwd, sessionId, scratchDir, signal: jobSignal, onProgress: jobProgress }))
+          : waitJobCall(workerJobs, { owner: sessionId, yieldMs, signal, onProgress }, typeof toolArgs.jobId === "string" ? toolArgs.jobId : "", toolArgs.cancel === true);
+      void run.then(
         (result) => send({ type: "result", text: result.text, isError: result.isError }),
-        // runOnWorker never rejects; this keeps the contract if that ever slips.
+        // None of these reject; this keeps the contract if that ever slips.
         (error) => send({ type: "result", text: error instanceof Error ? error.message : String(error), isError: true }),
       ).finally(() => {
         clearInterval(heartbeat);

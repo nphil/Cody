@@ -31,6 +31,8 @@ export interface CodyMcpOptions {
   extras?: boolean;
   /** List the hardware tools only once hardware exists (needs an engine that honours tools/list_changed). */
   lazyDeviceTools?: boolean;
+  /** The longest this engine lets one tool call run (seconds); a worker job answers "still running" before it. Unset: no limit. */
+  callLimitSeconds?: number;
 }
 
 /** Names the two Cody bridges answer to; a user server must not shadow them. */
@@ -88,7 +90,7 @@ export function codyAcpMcpServers(sessionId: string, options: CodyMcpOptions): A
       // This part is unavailable; the chat and the other parts are not.
     }
   };
-  add(() => [displayMcpAcpServer(sessionId, options.engineLabel, { lazyDeviceTools: options.lazyDeviceTools })]);
+  add(() => [displayMcpAcpServer(sessionId, options.engineLabel, { lazyDeviceTools: options.lazyDeviceTools, callLimitSeconds: options.callLimitSeconds })]);
   if (options.extras) add(() => [extrasMcpAcpServer(sessionId)]);
   add(() => planUserMcpServers().servers);
   return servers;

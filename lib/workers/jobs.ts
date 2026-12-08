@@ -1,0 +1,192 @@
+import type { RunOnWorkerResult } from "./tool";
+
+/**
+ * Worker jobs that outlive one tool call.
+ *
+ * Some engines end any single tool call after a fixed time (Antigravity: 3 minutes, whatever the tool says),
+ * and a build or test run takes longer. For those engines the bridge asks the server to answer "still running,
+ * job J" after a shorter time than the engine allows; the job keeps going here, and the agent comes back for it
+ * with `wait_for_worker_job`. An engine with no such limit never sets a yield time and never reaches this file:
+ * its job lives and dies with its one call, as before.
+ *
+ * A call that is cancelled while attached (the agent gave up, or its own timer fired) stops the job, the same as
+ * a cancelled call always has. A job nobody comes back for is stopped after ORPHAN_MS.
+ */
+
+/** A detached job with nobody waiting for it is stopped after this long. */
+export const ORPHAN_MS = 15 * 60_000;
+/** A finished job's result stays available this long, so a repeated wait still gets it. */
+export const KEEP_RESULT_MS = 30 * 60_000;
+/** Running or unfetched jobs one chat may hold. */
+export const MAX_JOBS_PER_OWNER = 8;
+
+export type JobRunner = (signal: AbortSignal, onProgress: (text: string) => void) => Promise<RunOnWorkerResult>;
+
+export type JobOutcome =
+  | { state: "done"; jobId: string; result: RunOnWorkerResult }
+  | { state: "running"; jobId: string; elapsedSeconds: number; status: string }
+  /** The caller's signal ended the wait; the job has been stopped. */
+  | { state: "cancelled"; jobId: string };
+
+interface Job {
+  id: string;
+  owner: string;
+  startedAt: number;
+  /** First non-empty line of the latest progress text. */
+  status: string;
+  result: RunOnWorkerResult | undefined;
+  readonly controller: AbortController;
+  readonly done: Promise<RunOnWorkerResult>;
+  readonly listeners: Set<(text: string) => void>;
+  orphanTimer: NodeJS.Timeout | undefined;
+  keepTimer: NodeJS.Timeout | undefined;
+}
+
+export interface WaitOptions {
+  /** Ends the wait and stops the job. */
+  signal?: AbortSignal;
+  onProgress?: (text: string) => void;
+  /** How long to wait before answering "still running". */
+  yieldMs: number;
+}
+
+export class WorkerJobs {
+  private readonly jobs = new Map<string, Job>();
+  private counter = 0;
+
+  constructor(private readonly options: { orphanMs?: number; keepMs?: number; maxPerOwner?: number; now?: () => number } = {}) {}
+
+  private now(): number {
+    return this.options.now ? this.options.now() : Date.now();
+  }
+
+  /** Starts a job for `owner` (the chat). Returns null when the chat already holds the most it may. */
+  start(owner: string, run: JobRunner): string | null {
+    const limit = this.options.maxPerOwner ?? MAX_JOBS_PER_OWNER;
+    let held = 0;
+    for (const job of this.jobs.values()) if (job.owner === owner) held += 1;
+    if (held >= limit) return null;
+    this.counter += 1;
+    const id = `job-${this.counter.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const controller = new AbortController();
+    const listeners = new Set<(text: string) => void>();
+    const { promise: done, resolve: finish } = Promise.withResolvers<RunOnWorkerResult>();
+    const job: Job = {
+      id,
+      owner,
+      startedAt: this.now(),
+      status: "starting",
+      result: undefined,
+      controller,
+      listeners,
+      orphanTimer: undefined,
+      keepTimer: undefined,
+      done,
+    };
+    const onProgress = (text: string) => {
+      const line = text.split("\n").find((entry) => entry.trim());
+      if (line) job.status = line.trim().slice(0, 300);
+      for (const listener of listeners) listener(text);
+    };
+    run(controller.signal, onProgress)
+      .catch(
+        // A runner is meant never to reject; this keeps the contract if that ever slips.
+        (error): RunOnWorkerResult => ({ text: error instanceof Error ? error.message : String(error), isError: true }),
+      )
+      .then((result) => {
+        job.result = result;
+        clearTimeout(job.orphanTimer);
+        job.keepTimer = setTimeout(() => this.jobs.delete(id), this.options.keepMs ?? KEEP_RESULT_MS);
+        job.keepTimer.unref();
+        finish(result);
+      });
+    this.jobs.set(id, job);
+    return id;
+  }
+
+  /** Stops a job. The result of the stopped job is still reported by the next wait. */
+  cancel(owner: string, id: string): void {
+    const job = this.jobs.get(id);
+    if (job?.owner === owner) job.controller.abort();
+  }
+
+  /** Waits for the job's result, but only for `yieldMs`; then says it is still running. */
+  async wait(owner: string, id: string, options: WaitOptions): Promise<JobOutcome | null> {
+    const job = this.jobs.get(id);
+    if (!job || job.owner !== owner) return null;
+    if (job.result) return { state: "done", jobId: id, result: job.result };
+    clearTimeout(job.orphanTimer);
+    if (options.onProgress) job.listeners.add(options.onProgress);
+    const { promise: ended, resolve } = Promise.withResolvers<"yield" | "cancelled">();
+    const timer = setTimeout(() => resolve("yield"), options.yieldMs);
+    const onAbort = () => resolve("cancelled");
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const winner = await Promise.race([job.done.then(() => "done" as const), ended]);
+      if (winner === "done" && job.result) return { state: "done", jobId: id, result: job.result };
+      if (winner === "cancelled") {
+        job.controller.abort();
+        return { state: "cancelled", jobId: id };
+      }
+      job.orphanTimer = setTimeout(() => job.controller.abort(), this.options.orphanMs ?? ORPHAN_MS);
+      job.orphanTimer.unref();
+      return { state: "running", jobId: id, elapsedSeconds: Math.round((this.now() - job.startedAt) / 1000), status: job.status };
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      if (options.onProgress) job.listeners.delete(options.onProgress);
+    }
+  }
+
+  /** Tests: stop everything and forget it. */
+  clear(): void {
+    for (const job of this.jobs.values()) {
+      job.controller.abort();
+      clearTimeout(job.orphanTimer);
+      clearTimeout(job.keepTimer);
+    }
+    this.jobs.clear();
+  }
+}
+
+export const workerJobs = new WorkerJobs();
+
+/** What the agent reads when a call returned before the job ended. */
+export function stillRunningText(outcome: Extract<JobOutcome, { state: "running" }>): string {
+  const minutes = Math.floor(outcome.elapsedSeconds / 60);
+  const seconds = outcome.elapsedSeconds % 60;
+  const elapsed = minutes > 0 ? `${minutes} min ${seconds} s` : `${seconds} s`;
+  return [
+    `The job is still running (${elapsed} so far; last status: ${outcome.status}). It keeps running on the worker and nothing is lost.`,
+    `Call wait_for_worker_job with {"jobId":"${outcome.jobId}"} to keep waiting; it returns the result as soon as the job ends. Pass "cancel": true to stop it.`,
+  ].join("\n");
+}
+
+export interface JobCall {
+  owner: string;
+  /** Answer "still running" after this long. */
+  yieldMs: number;
+  signal?: AbortSignal;
+  onProgress?: (text: string) => void;
+}
+
+/** Starts a job and waits for it up to the yield time. The text is what the agent reads. */
+export async function startJobCall(jobs: WorkerJobs, call: JobCall, run: JobRunner): Promise<RunOnWorkerResult> {
+  const id = jobs.start(call.owner, run);
+  if (!id) return { text: `This chat already has ${MAX_JOBS_PER_OWNER} worker jobs running or waiting to be collected. Wait for one with wait_for_worker_job (or cancel it) before starting another.`, isError: true };
+  return answer(await jobs.wait(call.owner, id, call), id);
+}
+
+/** Waits for an earlier job, or stops it (`cancel`) and reports how it ended. */
+export async function waitJobCall(jobs: WorkerJobs, call: JobCall, id: string, cancel: boolean): Promise<RunOnWorkerResult> {
+  if (cancel) jobs.cancel(call.owner, id);
+  return answer(await jobs.wait(call.owner, id, cancel ? { ...call, yieldMs: Math.max(call.yieldMs, 30_000) } : call), id);
+}
+
+function answer(outcome: JobOutcome | null, id: string): RunOnWorkerResult {
+  if (!outcome) return { text: `No worker job ${id} in this chat (it may have ended long ago or been stopped). Start the work again with run_on_worker.`, isError: true };
+  if (outcome.state === "done") return outcome.result;
+  if (outcome.state === "cancelled") return { text: `The call was cancelled and job ${id} was stopped.`, isError: true };
+  return { text: stillRunningText(outcome), isError: false };
+}

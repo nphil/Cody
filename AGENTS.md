@@ -254,7 +254,7 @@ lib/
   preview-screenshot.ts  server-side Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot/read_app_logs/forge: one definition + handler for omp AND the ACP bridge
   browser-host-calls.ts  one pending-call table for open_url/notify/open_file: omp's wrapper and every ACP session use it
-  engine-markdown.ts  an ACP-engine chat as Markdown (the export route's non-omp branch); acp-diff.ts (lib/harness) makes the unified patch a tool result's DiffView draws
+  engine-markdown.ts  an ACP-engine chat as Markdown (the export route's non-omp branch); acp-elicitation.ts (lib/harness) turns an agent's question schema into the form card and its answer back into typed content; acp-diff.ts (lib/harness) makes the unified patch a tool result's DiffView draws
   project-ordering.ts  pure project sort/group/activity helpers
   page-wake.ts  one debounced "page woke up" event (visible/focus/pageshow/online/resume/clock jump)
   live-stream.ts  EventSource that reopens after refusal/silence; reopen() on wake
@@ -492,6 +492,8 @@ Details: docs/agents/accounts-auth.md
 ## Pluggable engines (`lib/harness/`)
 - Engine-neutral code never imports `lib/omp/*`; go through `@/lib/harness` (CI: `lib/architecture.test.mjs`); prefer an adapter method over `getHarness()` id branches.
 - Capability flags only hide UI; the ROUTE is the boundary (`lib/engine-guard.ts`): use an adapter method or refuse 400 `unsupported`, else omp's data is served as another engine's.
+- Antigravity's helpers are read from agy's own brain logs (`lib/harness/antigravity-helpers.ts` → engine-neutral `acp-subagents.ts`); ACP carries none of their work. Details: docs/agents/engines.md.
+- Shared memory: `recall`/`retain` for every non-omp engine through a Bun child over omp's Mnemopi store (`lib/memory/`), never `agent.db`. Details: docs/agents/memory.md.
 - Transports: omp rpc-ui; ACP (`acp-session.ts`, `AcpEngineSpec` data; Claude Code/Codex; only one with approvals). Per-turn (`turn-session.ts`) is dead code.
 - Cody state lives in the instance `getAgentDir()`, never the adapter's; engine-named browser keys use `engineScopedKey()`.
 - Two-package engines (ACP adapter + CLI): show `engineOwnVersion()`, check both registries, revert pins both. After login/key removal call `settleProviderChange`.
@@ -509,6 +511,7 @@ Details: docs/agents/engines.md
 - Antigravity replays its whole history on `session/load`: `replaysHistory` keeps it as chat history (`acp-replay.ts`, never a run), saves it in `cody-engine-transcripts/`, and `readEngineMessages(id, { coldStart: true })` (session detail + context routes) starts an ended chat to read it. Details in engines.md.
 - Tool-result pictures on ACP chats go through the media route's `entryId=sha256(toolCallId)[:16]` path and omp's `omitToolResultBase64Images`, never inline in history; edits carry a generated patch in `details.diff`; export is `app/api/sessions/[id]/export/route.ts` (Markdown, from `readEngineMessagesNoStart`). Details in engines.md.
 - Antigravity modes come from agy's `mode` option and are never forced; only a person's pick is remembered. The Approvals setting writes only `agentMode`/`toolPermission`. Its quota is display only (never in `usageProviderFor`). ACP frame-shape tracing is on by default for Antigravity only (`CODY_ACP_TRACE=0` off; `=1` for other ACP engines; see engines.md).
+- An ACP agent's questions (`elicitation/create` form, advertised via `AcpEngineSpec.elicitation`) are the omp `ask` form card: `acp-elicitation.ts` converts schema <-> HTML, the answer is the request's reply (accept/decline/cancel), never a prompt (docs/agents/engines.md item 11).
 - The `/` menu lists an ACP agent's own commands and skills (`available_commands_update` → `get_commands`, source `engine`); Cody lists, never runs or expands them, so they are allowed in interactive-only chats. Browser tools (`open_url`/`notify`/`open_file`) reach every ACP engine through the bridge (engines.md item 6).
 - A chat switches engine in place: the model menu of an open chat lists the other engines' models, the person's Send starts or resumes that session and attaches the conversation (`lib/threads/`, `lib/handoff`). A thread is a chain of segments in `cody-threads.json`; the sidebar row is the current segment (earlier ids in `standsInFor`); the server composes one transcript with a divider per move. The move is noted `pending` before the send and committed after delivery (`settlePendingSwitches` repairs a crash). Chat-messages and scheduled sends resolve the CURRENT segment at delivery, so `interactive_only` follows the switch. Archive refuses the whole thread when any segment is engine-owned; export is the whole thread through `renderEngineMarkdown`. Rules in docs/agents/threads.md.
 - Details: docs/agents/engines.md
@@ -650,6 +653,7 @@ Details: docs/agents/usage-monitoring.md
 - Sibling Cargo path dependencies outside the repository are copied too: each sibling git repository whole, or only its crates when the whole would pass the 1 GiB / 100,000-file limit.
 - A worker beside Cody = Cody's image with entrypoint `docker/worker/cody-worker` (+ `listen.py`, template `docker/unraid-worker-template.xml`): Cody's home read-only, caches in its OWN list writable, sshd on a Unix socket. A remote worker's toolchains: `scripts/sync-worker-mirror.sh` (needs rsync both ends).
 Details: docs/agents/workers.md
+- Engines with a tool-call time limit (agy: 3 min) get `wait_for_worker_job`: the bridge hands a long job back after limit − 30 s and the job keeps running (`lib/workers/jobs.ts`). Details: docs/agents/workers.md.
 
 ### Statistics page (`lib/statistics/`, `components/statistics/`, `app/statistics/`)
 - Index `cody-statistics/index.json` is derived state; rows and read offsets share one file so a crash never counts bytes twice.
@@ -748,6 +752,7 @@ Details: docs/agents/turn-flow.md
 
 ### Approval prompts: inline, and the agent owns the buttons
 - ACP turn truly blocks on the card; `permission_resolved` is the single removal path; `get_state.pendingPermissions` is the reload path — adopt in `loadSession` and in `reconcileAgentState` BEFORE busy return.
+- ACP questions (`elicitation/create`, a `form` card) use the same two paths: stream replay on attach AND `get_state.pendingUiRequests` (`adoptPendingUiRequests`, same two sites); never rely on the stream alone.
 - Render agent's options in its order; `kind` is styling only, `optionId` is identity (two share `allow_always`) — never dedupe/reorder by kind.
 - Double-click latch is a ref, not `disabled` state (3 answers measured); read `toolCall` fields defensively.
 - omp 18.20 `ask` selects carry the form text before the last title line plus `initialIndex` / `selectionMarker` / `checkedIndices` / `markableCount`; `lib/ask-walk.ts` reads them (ticks come from `checkedIndices`, never guessed). The dock is ONE scroll area with sticky Cancel/Done. The ask is `write xd://ask` on engines that mount it there: test `isAskToolCall` (live) / `askCallInput` (transcript card), never `toolName === "ask"` alone.

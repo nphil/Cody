@@ -1,4 +1,4 @@
-import { closeMessage, contentBlockText, subagentMarker, translateSessionUpdate, type AcpStreamState, type AcpToolInfo, type AcpTranslateOptions } from "./acp-translate";
+import { closeMessage, contentBlockText, translateSessionUpdate, type AcpStreamState, type AcpToolInfo, type AcpTranslateOptions } from "./acp-translate";
 
 /**
  * The history an agent replays when a session is loaded (`session/load`): the
@@ -30,22 +30,12 @@ export class AcpHistoryBuilder {
   private readonly options: AcpTranslateOptions;
   private user: { text: string; messageId?: string } | null = null;
 
-  /**
-   * `isHelperInvocation`: true for a tool call that starts one of the agent's
-   * helper agents. That call stays a row of the main chat (as it does live)
-   * even though it can carry the helper's marker; other marked frames are the
-   * helper's own output.
-   */
-  constructor(
-    options: Omit<AcpTranslateOptions, "tools"> = {},
-    private readonly isHelperInvocation: (frame: Record<string, unknown>) => boolean = () => false,
-  ) {
+  constructor(options: Omit<AcpTranslateOptions, "tools"> = {}) {
     this.options = { ...options, tools: this.tools };
   }
 
   /**
-   * Take one update. True when it was a transcript kind (kept, or deliberately
-   * left out because it belongs to a helper agent); false when it is something
+   * Take one update. True when it was a transcript kind (kept); false when it is something
    * else (a plan, usage, the title) that the caller handles as it always did.
    */
   add(update: unknown): boolean {
@@ -69,8 +59,6 @@ export class AcpHistoryBuilder {
       return true;
     }
 
-    // A helper agent's own output is its panel's, never the main transcript.
-    if (!this.isHelperInvocation(frame) && subagentMarker(frame)) return true;
     this.flushUser();
     for (const event of translateSessionUpdate(frame, this.stream, this.options)) {
       if (event.type === "message_end" && event.message && typeof event.message === "object") this.messages.push(event.message as ReplayedMessage);
