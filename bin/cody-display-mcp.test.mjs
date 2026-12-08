@@ -14,7 +14,7 @@ const { DEVICE_WIRELESS_TOOLS } = await jiti.import("../lib/devices/wireless-too
 const { SCHEDULE_TOOLS } = await jiti.import("../lib/scheduled/tools.ts");
 const { CHAT_MESSAGE_TOOLS } = await jiti.import("../lib/chat-messages/tools.ts");
 const { MODEL_SWITCH_TOOLS } = await jiti.import("../lib/model-switch/tool.ts");
-const { RUN_ON_WORKER_TOOL } = await jiti.import("../lib/workers/definition.ts");
+const { RUN_ON_WORKER_TOOL, WAIT_FOR_WORKER_JOB_TOOL } = await jiti.import("../lib/workers/definition.ts");
 const { SERVER_TOOLS } = await jiti.import("../lib/server-host-tools.ts");
 
 /**
@@ -24,7 +24,7 @@ const { SERVER_TOOLS } = await jiti.import("../lib/server-host-tools.ts");
  * stand-in for Cody's device endpoint, so what an engine can discover and what
  * reaches the server is observed rather than read from source.
  */
-async function withBridge(run, { scheduled = true, messaging = true, modelSwitch = true, workers = true, lazyDevices = false, hardware = false, serverTools = true } = {}) {
+async function withBridge(run, { scheduled = true, messaging = true, modelSwitch = true, workers = true, lazyDevices = false, hardware = false, serverTools = true, callLimit = 0 } = {}) {
   const calls = [];
   const events = [];
   const paths = [];
@@ -93,6 +93,7 @@ async function withBridge(run, { scheduled = true, messaging = true, modelSwitch
       ...(workers ? { CODY_WORKERS_ENDPOINT: `http://127.0.0.1:${port}/workers` } : {}),
       CODY_DISPLAY_CAPABILITY: "capability-token",
       CODY_DISPLAY_SESSION_ID: "session-1",
+      ...(callLimit ? { CODY_MCP_CALL_LIMIT_SECONDS: String(callLimit) } : {}),
       ...(lazyDevices ? { CODY_DISPLAY_DEVICE_TOOLS: "when-attached" } : {}),
       ...(serverTools ? { CODY_SERVER_TOOLS_ENDPOINT: `http://127.0.0.1:${port}/server-tools`, CODY_SERVER_TOOLS: JSON.stringify(SERVER_TOOLS.map((tool) => tool.definition)) } : {}),
     },
@@ -477,6 +478,34 @@ test("cancelling a worker call through the MCP bridge hangs up on the server so 
   });
 });
 
+test("an engine that ends long calls early is offered wait_for_worker_job, written as the host defines it, and its worker calls ask for an early answer", async () => {
+  await withBridge(async ({ client, calls }) => {
+    const hosted = WAIT_FOR_WORKER_JOB_TOOL;
+    const exposed = (await client.listTools()).tools.find((tool) => tool.name === hosted.name);
+    assert.ok(exposed, "wait_for_worker_job is missing from the bridge");
+    assert.equal(exposed.description, hosted.description);
+    assert.deepEqual(Object.keys(exposed.inputSchema.properties).sort(), Object.keys(hosted.parameters.properties).sort());
+    assert.deepEqual(exposed.inputSchema.required, hosted.parameters.required);
+    for (const [name, spec] of Object.entries(hosted.parameters.properties)) {
+      assert.equal(exposed.inputSchema.properties[name].type, spec.type);
+      assert.equal(exposed.inputSchema.properties[name].description, spec.description);
+    }
+    await client.callTool({ name: "run_on_worker", arguments: { command: "ls" } });
+    await client.callTool({ name: "wait_for_worker_job", arguments: { jobId: "job-1", cancel: true } });
+    // The limit is 180 s; the answer is asked for 30 s sooner.
+    assert.deepEqual(calls.map((call) => [call.body.tool, call.body.yieldSeconds]), [["run_on_worker", 150], ["wait_for_worker_job", 150]]);
+    assert.deepEqual(calls[1].body.arguments, { jobId: "job-1", cancel: true });
+  }, { callLimit: 180 });
+});
+
+test("an engine with no call limit is not offered wait_for_worker_job and never asks for an early answer", async () => {
+  await withBridge(async ({ client, calls }) => {
+    assert.equal((await client.listTools()).tools.some((tool) => tool.name === "wait_for_worker_job"), false);
+    await client.callTool({ name: "run_on_worker", arguments: { command: "ls" } });
+    assert.equal("yieldSeconds" in calls[0].body, false);
+  });
+});
+
 test("an engine started without a workers endpoint is told so plainly instead of hanging", async () => {
   await withBridge(async ({ client, calls }) => {
     const result = await client.callTool({ name: "run_on_worker", arguments: { command: "ls" } });
@@ -523,10 +552,10 @@ test("with lazy hardware and nothing attached the device tools stay hidden, and 
   }, { lazyDevices: true, hardware: false });
 });
 
-test("preview_screenshot, read_app_logs and forge are on the MCP bridge exactly as the server defines them for omp", async () => {
+test("preview_screenshot, read_app_logs, forge, recall and retain are on the MCP bridge exactly as the server defines them for omp", async () => {
   await withBridge(async ({ client }) => {
     const bridge = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
-    assert.deepEqual(SERVER_TOOLS.map((tool) => tool.definition.name), ["preview_screenshot", "read_app_logs", "forge"]);
+    assert.deepEqual(SERVER_TOOLS.map((tool) => tool.definition.name), ["preview_screenshot", "read_app_logs", "forge", "recall", "retain"]);
     for (const { definition } of SERVER_TOOLS) {
       const exposed = bridge.get(definition.name);
       assert.ok(exposed, `${definition.name} is defined for the host but missing from the MCP bridge`);

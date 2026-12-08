@@ -11,6 +11,7 @@
  */
 
 export const RUN_ON_WORKER_NAME = "run_on_worker";
+export const WAIT_FOR_WORKER_JOB_NAME = "wait_for_worker_job";
 
 export const DEFAULT_TIMEOUT_SECONDS = 1800;
 export const MAX_TIMEOUT_SECONDS = 7200;
@@ -84,5 +85,25 @@ export const RUN_ON_WORKER_TOOL: RunOnWorkerDefinition = {
       },
     },
     required: ["command"],
+  },
+};
+
+/**
+ * Only the MCP bridge of an engine that ends any one tool call after a fixed time offers this (Antigravity: 3
+ * minutes). There `run_on_worker` answers "still running" with a job id before that time and the job carries on;
+ * this is how the agent collects it. omp and engines with no such limit never see it.
+ */
+export const WAIT_FOR_WORKER_JOB_TOOL: RunOnWorkerDefinition = {
+  name: WAIT_FOR_WORKER_JOB_NAME,
+  description:
+    "Keep waiting for a worker job that run_on_worker reported as still running. Returns the job's result as soon as it ends, or says it is still running (call this again, as often as needed). "
+    + "Do not start the command again. With cancel=true it stops the job and reports how it ended.",
+  parameters: {
+    type: "object",
+    properties: {
+      jobId: { type: "string", description: "The job id run_on_worker gave." },
+      cancel: { type: "boolean", description: "Stop the job instead of waiting for it." },
+    },
+    required: ["jobId"],
   },
 };

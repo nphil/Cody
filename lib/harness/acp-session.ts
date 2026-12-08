@@ -7,13 +7,15 @@ import type { EngineEvent, EngineSession, EngineSessionOptions, EngineUsage } fr
 import { engineSessionTitle, getEngineSession, touchEngineSession, upsertEngineSession } from "./engine-sessions";
 import { ACP_UPDATE_KINDS, closeMessage, readAvailableCommands, translateSessionUpdate, type AcpStreamState, type AcpToolInfo } from "./acp-translate";
 import { recordAcpFrame } from "./acp-trace";
-import { AcpSubagents } from "./acp-subagents";
+import { AcpSubagents, type AcpHelperSource } from "./acp-subagents";
+import { elicitationCard, elicitationContent, type ElicitationCard } from "./acp-elicitation";
 import { AcpHistoryBuilder } from "./acp-replay";
 import { writeEngineTranscript } from "./engine-transcript-cache";
 import { EngineCommandError } from "./errors";
 import { engineChildEnv } from "./provider-keys";
 import { BrowserHostCalls, type BrowserToolResult } from "../browser-host-calls";
 import { recordEngineChatUsage } from "../statistics/engine-usage";
+import { retainFinishedTurns } from "../memory/retention";
 import { statisticsProviderFor } from "../usage/provider-map";
 import { normalizeTimeZone } from "../time-zone";
 import { validateAgentImages } from "../image-attachments";
@@ -69,12 +71,11 @@ export interface AcpEngineSpec {
    */
   readonly toolNameMetaPath?: readonly string[];
   /**
-   * Map the agent's own helper agents (Orchestrator hand-offs, invoke_subagent,
-   * browser_subagent, /teamwork) onto Cody's Subagents panel frames. The mapping
-   * is a tolerant guess at undocumented shapes (acp-subagents.ts); set only for
-   * an engine whose helpers have been seen to use it.
+   * Where the agent's own helper agents can be read, so they show as Cody's helper chips and
+   * windows. ACP carries nothing of their work, so an engine that keeps their logs says how to
+   * read them (acp-subagents.ts); `parentId` is the agent's own session id, known once it starts.
    */
-  readonly subagentEvents?: boolean;
+  readonly helperSource?: (parentId: () => string | null) => AcpHelperSource;
   /** Record the shape-only ACP trace unless CODY_ACP_TRACE=0 (an engine whose owner cannot set env vars). Others need CODY_ACP_TRACE=1. */
   readonly traceByDefault?: boolean;
   /**
@@ -112,6 +113,11 @@ export interface AcpEngineSpec {
   /** A `session/prompt` sent while a turn runs steers that turn (the agent's
    * documented behavior) instead of being refused as busy. */
   readonly promptSteers?: boolean;
+  /** The agent's questions (`elicitation/create`, form mode) become the same
+   * question card an omp `ask` gets: advertised at initialize, answered with the
+   * card's answer, declined when the form cannot be shown. Without it the agent
+   * asks in the chat text. */
+  readonly elicitation?: boolean;
   /** Plain words shown instead of the raw error when the agent answers
    * JSON-RPC -32000 "Authentication required". */
   readonly authRequiredMessage?: string;
@@ -175,7 +181,7 @@ export type AcpMcpServer = AcpStdioMcpServer | AcpHttpMcpServer;
  * "unsupported" per session when the agent published no model selector (see
  * setModel). A command in this set is a promise about Cody, not about the
  * engine on the other end of the pipe. */
-const SUPPORTED_COMMANDS = new Set(["prompt", "steer", "abort", "get_state", "get_messages", "get_commands", "respond_permission", "set_model", "set_mode", "host_tool_result"]);
+const SUPPORTED_COMMANDS = new Set(["prompt", "steer", "abort", "get_state", "get_messages", "get_commands", "respond_permission", "extension_ui_response", "set_model", "set_mode", "host_tool_result"]);
 interface AcpPromptCapabilities {
   image: boolean;
   steering: boolean;
@@ -218,6 +224,20 @@ interface PendingPermission {
   options: AcpPermissionOption[];
   /** Settles the JSON-RPC request the agent is blocked on. */
   settle: (outcome: PermissionOutcome) => void;
+}
+
+/** The protocol's three answers to a question; `accept` carries the typed field values. */
+type ElicitationReply =
+  | { action: "accept"; content: Record<string, string | number | boolean | string[]> }
+  | { action: "decline" }
+  | { action: "cancel" };
+
+/** A question waiting on a human: the card shown and how to settle the agent's request. */
+interface PendingElicitation {
+  id: string;
+  card: ElicitationCard;
+  event: EngineEvent;
+  settle: (reply: ElicitationReply) => void;
 }
 
 /** Only the shapes Cody can render; an option missing a field is dropped
@@ -593,7 +613,7 @@ export class AcpEngineSession implements EngineSession {
   private muted = false;
   /** Tool calls in flight, so an update names its call and a result carries its tool. */
   private readonly tools = new Map<string, AcpToolInfo>();
-  /** The agent's helper agents, when the engine's spec maps them (subagentEvents). */
+  /** The agent's helper agents, when the engine's spec says where they are logged (helperSource). */
   private readonly subagents: AcpSubagents | null;
   /** Update kinds Cody did not render, counted so a missing feature shows up in one log line instead of as silence. */
   private readonly droppedKinds = new Map<string, number>();
@@ -627,6 +647,9 @@ export class AcpEngineSession implements EngineSession {
   /** Permission requests the agent is blocked on, by request id. */
   private pendingPermissions = new Map<string, PendingPermission>();
   private nextPermissionId = 1;
+  /** Questions (`elicitation/create`) waiting on a human, by the id of the card shown. */
+  private pendingElicitations = new Map<string, PendingElicitation>();
+  private nextElicitationId = 1;
   /** Assistant text of the turn in flight, accumulated for get_messages. */
   private stream: AcpStreamState = { open: false, text: "" };
   /** The agent's own model selector for THIS session, or null when it
@@ -665,7 +688,15 @@ export class AcpEngineSession implements EngineSession {
     if (known?.engineSessionId) this.acpSessionId = known.engineSessionId;
     // Rejected when the first start fails, whether or not anything was waiting on it.
     this.connected.promise.catch(() => {});
-    this.subagents = spec.subagentEvents ? new AcpSubagents({ provider: spec.id, toolNameMetaPath: spec.toolNameMetaPath }) : null;
+    this.subagents = spec.helperSource
+      ? new AcpSubagents({
+          source: spec.helperSource(() => this.acpSessionId),
+          emit: (events) => {
+            for (const event of events) this.emit(event);
+          },
+          turnOpen: () => this.turnOpen,
+        })
+      : null;
   }
 
   /** What a translated update needs to know about this session. */
@@ -704,7 +735,7 @@ export class AcpEngineSession implements EngineSession {
   }
 
   hasPendingInput(): boolean {
-    return this.pendingPermissions.size > 0;
+    return this.pendingPermissions.size > 0 || this.pendingElicitations.size > 0;
   }
 
   start(): void {
@@ -717,6 +748,8 @@ export class AcpEngineSession implements EngineSession {
 
   onEvent(listener: (event: EngineEvent) => void): () => void {
     this.listeners.push(listener);
+    // A page that attaches while a question is open (a reload, a second tab) is shown the card again, as omp does for its dialogs.
+    for (const pending of this.pendingElicitations.values()) listener(pending.event);
     return () => {
       const index = this.listeners.indexOf(listener);
       if (index !== -1) this.listeners.splice(index, 1);
@@ -789,6 +822,8 @@ export class AcpEngineSession implements EngineSession {
         return this.abort();
       case "respond_permission":
         return this.respondPermission(command);
+      case "extension_ui_response":
+        return this.respondElicitation(command);
       case "host_tool_result":
         this.browserCalls.answer(command);
         return null;
@@ -932,6 +967,9 @@ export class AcpEngineSession implements EngineSession {
     if (this.destroyPromise) return this.destroyPromise;
     if (!this._alive) return;
     this._alive = false;
+    this.subagents?.dispose();
+    // Whatever was said since the last save goes into the shared memory now; the chat has no later turn to carry it.
+    retainFinishedTurns({ chatId: this._sessionId, cwd: this.cwd, messages: this.messages, force: true });
     // Before the connection closes: settling these resolves the agent's own
     // blocked requests, and the UI listener is still attached to hear that
     // the cards are gone.
@@ -1047,7 +1085,8 @@ export class AcpEngineSession implements EngineSession {
       // An engine may ignore clientCapabilities and use its own file
       // tools, but this transport exists to carry engines that do not. fs and
       // terminals land here when phase 2 wires their handlers.
-      clientCapabilities: {},
+      // Questions are the one thing the card pipeline can answer; advertised only for an engine whose spec opts in.
+      clientCapabilities: this.spec.elicitation ? { elicitation: { form: {} } } : {},
       ...(this.spec.clientName
         ? { clientInfo: { name: this.spec.clientName, title: this.spec.clientName, version: packageJson.version } }
         : {}),
@@ -1075,7 +1114,7 @@ export class AcpEngineSession implements EngineSession {
       // A known session resumes; an agent without loadSession says so and the
       // catch falls through to a fresh session rather than failing the chat.
       const replay = this.spec.replaysHistory
-        ? new AcpHistoryBuilder({ toolNameMetaPath: this.spec.toolNameMetaPath, provider: this.spec.id }, this.replayInvocationCheck())
+        ? new AcpHistoryBuilder({ toolNameMetaPath: this.spec.toolNameMetaPath, provider: this.spec.id })
         : null;
       this.replay = replay;
       this.replayFrames = 0;
@@ -1110,17 +1149,6 @@ export class AcpEngineSession implements EngineSession {
       upsertEngineSession(this._sessionId, { engine: this.spec.id, engineSessionId: newId, cwd: this.cwd });
       await this.applyPreferredMode();
     }
-  }
-
-  /** The replay's own view of which tool calls start a helper agent (the live one tracks real chips). */
-  private replayInvocationCheck(): (frame: Record<string, unknown>) => boolean {
-    if (!this.spec.subagentEvents) return () => false;
-    const helpers = new AcpSubagents({ provider: this.spec.id, toolNameMetaPath: this.spec.toolNameMetaPath });
-    return (frame) => {
-      if (!helpers.isInvocation(frame)) return false;
-      helpers.noteInvocation(frame);
-      return true;
-    };
   }
 
   /** Keep what the load replayed as the chat's history, once the replay has stopped arriving. */
@@ -1191,6 +1219,7 @@ export class AcpEngineSession implements EngineSession {
   /** Client-side ACP methods the agent may call on Cody. */
   private registerHandlers(app: ClientApp): void {
     app.onRequest("session/request_permission", (ctx: unknown) => this.requestPermission(ctx));
+    if (this.spec.elicitation) app.onRequest("elicitation/create", (ctx: unknown) => this.requestElicitation(ctx));
   }
 
   /**
@@ -1238,6 +1267,64 @@ export class AcpEngineSession implements EngineSession {
     return promise;
   }
 
+  /**
+   * The agent asks the person something (`elicitation/create`, form mode) and its
+   * JSON-RPC request stays open until they answer: the question is shown as the
+   * card an omp `ask` form gets (`extension_ui_request` `form`), and the answer
+   * is the REPLY to this request, never a prompt. Like an approval it has no
+   * timeout; the turn ending, a Stop or the chat closing settles it as
+   * cancelled. A form that cannot be shown faithfully is declined with a notice
+   * rather than shown with a field missing.
+   */
+  private requestElicitation(ctx: unknown): Promise<ElicitationReply> {
+    const params = isRecord(ctx) && isRecord(ctx.params) ? ctx.params : isRecord(ctx) ? ctx : {};
+    const signal = isRecord(ctx) && ctx.signal instanceof AbortSignal ? ctx.signal : null;
+    const card = params.mode === "form" && typeof params.message === "string" ? elicitationCard(params.message, params.requestedSchema) : null;
+    if (!card) {
+      this.emit({
+        type: "notice",
+        level: "warning",
+        message: `${this.spec.name} asked a question Cody cannot show as a form, so it was declined. Answer it in the chat if you can.`,
+      });
+      return Promise.resolve({ action: "decline" });
+    }
+    const id = `elicit-${this.nextElicitationId++}`;
+    const { promise, resolve } = Promise.withResolvers<ElicitationReply>();
+    const event: EngineEvent = { type: "extension_ui_request", id, method: "form", html: card.html };
+    const pending: PendingElicitation = {
+      id,
+      card,
+      event,
+      settle: (reply) => {
+        if (!this.pendingElicitations.delete(id)) return;
+        // The page and the notification observer both take the card down on `cancel`, whoever answered.
+        this.emit({ type: "extension_ui_request", id: `${id}-done`, method: "cancel", targetId: id });
+        resolve(reply);
+      },
+    };
+    this.pendingElicitations.set(id, pending);
+    // The agent withdrew it (its step ended without an answer): nothing waits on the card any more.
+    signal?.addEventListener("abort", () => pending.settle({ action: "cancel" }), { once: true });
+    this.emit(event);
+    return promise;
+  }
+
+  /** The card's answer: `data` accepts, `cancelled` declines. A stale or foreign id says so instead of throwing. */
+  private respondElicitation(command: Record<string, unknown>): { answered: boolean } {
+    const id = typeof command.id === "string" ? command.id : "";
+    const pending = this.pendingElicitations.get(id);
+    if (!pending) return { answered: false };
+    if (command.cancelled === true) pending.settle({ action: "decline" });
+    else if (isRecord(command.data)) pending.settle({ action: "accept", content: elicitationContent(pending.card, command.data) });
+    else return { answered: false };
+    return { answered: true };
+  }
+
+  /** The question still waiting on this card id, or null once it was answered or ended. */
+  getPendingUiRequest(id: string): EngineEvent | null {
+    return this.pendingElicitations.get(id)?.event ?? null;
+  }
+
   /** Answer one outstanding request. An unknown id is a stale click — the
    * request was already cancelled or answered in another tab — and says so
    * rather than throwing the whole command. */
@@ -1263,6 +1350,8 @@ export class AcpEngineSession implements EngineSession {
     for (const pending of [...this.pendingPermissions.values()]) {
       pending.settle({ outcome: "cancelled" });
     }
+    // A question dies with the turn or the session that asked it, the same way.
+    for (const pending of [...this.pendingElicitations.values()]) pending.settle({ action: "cancel" });
   }
 
   /**
@@ -1621,13 +1710,8 @@ export class AcpEngineSession implements EngineSession {
     this.handleModelUpdate(update);
     this.handleExtendedUpdate(update);
     const options = this.translateOptions();
-    let events: EngineEvent[];
-    if (frame && this.subagents?.isInvocation(frame)) {
-      // The call stays a tool row in the chat and starts (or settles) a chip.
-      events = [...translateSessionUpdate(update, this.stream, options), ...this.subagents.noteInvocation(frame)];
-    } else {
-      events = (frame && this.subagents?.scoped(frame)) || translateSessionUpdate(update, this.stream, options);
-    }
+    // A helper tool call stays a tool row in the chat; a helper's own work is followed from its log.
+    const events = translateSessionUpdate(frame && this.subagents ? this.subagents.observe(frame) : update, this.stream, options);
     if (events.length === 0 && frame) this.countDropped(kind, frame);
     for (const event of events) this.emitTranslated(event);
   }
@@ -1713,6 +1797,7 @@ export class AcpEngineSession implements EngineSession {
     this.turnVisible = false;
     this.turnSettled = Promise.withResolvers<void>();
     this.turnOpen = true;
+    this.subagents?.turnChanged();
     // Stamped before the event: the list refetch it triggers must already see it.
     this.noteActivity();
     this.emit({ type: "agent_start" });
@@ -1838,7 +1923,7 @@ export class AcpEngineSession implements EngineSession {
       const answered = this.turnVisible;
       const stopReason = (result as { stopReason?: unknown }).stopReason;
       const reason = typeof stopReason === "string" ? stopReason : "end_turn";
-      this.finishTurn(reason === "cancelled");
+      this.finishTurn();
       if (usage) this.accountUsage(usage);
       // A turn that ends having said NOTHING leaves the user staring at their
       // own message wondering if anything happened. It is the normal shape of
@@ -1872,11 +1957,13 @@ export class AcpEngineSession implements EngineSession {
    * permission still outstanding dies with the turn that raised it: nothing
    * will act on the answer now, and leaving the card on screen invites a
    * click that does nothing. */
-  private finishTurn(aborted = false): void {
+  private finishTurn(): void {
     this.cancelPendingPermissions();
     for (const event of closeMessage(this.stream, this.translateOptions())) this.emitTranslated(event);
     this.persistTranscript();
-    for (const event of this.subagents?.settleAll(aborted ? "aborted" : "completed") ?? []) this.emit(event);
+    // Saved into the shared long-term memory by Cody, on the server; nothing is sent to the engine, and a failure never reaches the turn.
+    retainFinishedTurns({ chatId: this._sessionId, cwd: this.cwd, messages: this.messages });
+    this.subagents?.turnChanged();
     this.tools.clear();
     if (this.droppedKinds.size > 0 && !this.droppedLogged) {
       this.droppedLogged = true;
@@ -1967,6 +2054,9 @@ export class AcpEngineSession implements EngineSession {
         toolCall: entry.toolCall,
         options: entry.options,
       })),
+      // The same for a question: the card's event is replayed to a stream that attaches later, but a page that
+      // loads its state first (a new chat, a reload) must be able to find the open question here too.
+      pendingUiRequests: [...this.pendingElicitations.values()].map((entry) => entry.event),
     };
   }
 

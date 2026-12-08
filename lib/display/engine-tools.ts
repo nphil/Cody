@@ -1,5 +1,7 @@
 import * as path from "node:path";
 import { BROWSER_HOST_TOOLS } from "../browser-host-tools";
+import { MEMORY_TOOL_NAMES } from "../memory/definition";
+import { resolveMemoryRuntime } from "../memory/client";
 import { SERVER_TOOLS } from "../server-host-tools";
 import { devicesInternalEndpoint, displayInternalEndpoint, extrasInternalEndpoint, issueDisplayCapability, messagingInternalEndpoint, modelSwitchInternalEndpoint, scheduledInternalEndpoint, serverToolsInternalEndpoint, sessionsInternalEndpoint, workersInternalEndpoint } from "./capability";
 
@@ -21,6 +23,8 @@ export interface DisplayMcpLaunch {
 
 export function createDisplayMcpLaunch(sessionId: string, engineLabel = "Cody"): DisplayMcpLaunch {
   const packageRoot = process.env.CODY_PACKAGE_DIR || process.cwd();
+  // recall and retain are offered only while omp's memory is on and runnable, so a chat without it carries no extra schema.
+  const memoryOffered = resolveMemoryRuntime().ok;
   return {
     serverPath: path.join(packageRoot, "bin", "cody-display-mcp.js"),
     endpoint: displayInternalEndpoint(),
@@ -31,7 +35,7 @@ export function createDisplayMcpLaunch(sessionId: string, engineLabel = "Cody"):
     modelSwitchEndpoint: modelSwitchInternalEndpoint(),
     workersEndpoint: workersInternalEndpoint(),
     serverToolsEndpoint: serverToolsInternalEndpoint(),
-    serverTools: JSON.stringify([...SERVER_TOOLS.map((tool) => tool.definition), ...BROWSER_HOST_TOOLS]),
+    serverTools: JSON.stringify([...SERVER_TOOLS.map((tool) => tool.definition).filter((definition) => memoryOffered || !MEMORY_TOOL_NAMES.includes(definition.name)), ...BROWSER_HOST_TOOLS]),
     capability: issueDisplayCapability(sessionId),
     engineLabel,
   };
@@ -89,7 +93,7 @@ export interface StdioMcpDescriptor {
  * the bridge then lists `device_list` alone until Cody reports hardware, the
  * same rule an omp chat follows.
  */
-export function displayMcpAcpServer(sessionId: string, engineLabel = "Cody", options: { lazyDeviceTools?: boolean } = {}): StdioMcpDescriptor {
+export function displayMcpAcpServer(sessionId: string, engineLabel = "Cody", options: { lazyDeviceTools?: boolean; callLimitSeconds?: number } = {}): StdioMcpDescriptor {
   const launch = createDisplayMcpLaunch(sessionId, engineLabel);
   return {
     name: "cody_display",
@@ -108,6 +112,7 @@ export function displayMcpAcpServer(sessionId: string, engineLabel = "Cody", opt
       { name: "CODY_SERVER_TOOLS_ENDPOINT", value: launch.serverToolsEndpoint },
       { name: "CODY_SERVER_TOOLS", value: launch.serverTools },
       { name: "CODY_ENGINE_LABEL", value: launch.engineLabel },
+      ...(options.callLimitSeconds ? [{ name: "CODY_MCP_CALL_LIMIT_SECONDS", value: String(options.callLimitSeconds) }] : []),
       ...(options.lazyDeviceTools ? [{ name: "CODY_DISPLAY_DEVICE_TOOLS", value: "when-attached" }] : []),
     ],
   };

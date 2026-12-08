@@ -1,6 +1,8 @@
 import type { HostToolDefinition } from "./pi-types";
 import { ForgeError } from "./forge/client";
 import { FORGE_HOST_TOOL, runForgeTool } from "./forge/tool";
+import { RECALL_TOOL, RETAIN_TOOL } from "./memory/definition";
+import { runRecall, runRetain } from "./memory/tools";
 import { APP_LOG_SHADOW_NOTE, DEFAULT_LIMIT, MAX_LIMIT, appLogNotice, formatAppLogDigest, markAppLogsRead, parseSince, readAppLogs } from "./logs/ring";
 import { APP_LOG_LEVELS, type AppLogQuery } from "./logs/types";
 import { captureLoopbackScreenshot, ScreenshotError } from "./preview-screenshot";
@@ -128,6 +130,10 @@ export const SERVER_TOOLS: readonly ServerTool[] = [
   { definition: PREVIEW_SCREENSHOT_TOOL, run: runPreviewScreenshot },
   { definition: READ_APP_LOGS_TOOL, run: runReadAppLogs },
   { definition: FORGE_HOST_TOOL, run: runForge },
+  // Shared long-term memory for the engines omp does not run (lib/memory). Offered to an engine only while omp's memory is on
+  // (lib/display/engine-tools.ts); omp chats never register them and keep their own recall and retain.
+  { definition: RECALL_TOOL, run: runRecall },
+  { definition: RETAIN_TOOL, run: runRetain },
 ];
 
 export function findServerTool(name: string): ServerTool | undefined {
