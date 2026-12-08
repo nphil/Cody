@@ -4,8 +4,7 @@
  * give the zone the index buckets days in.
  */
 
-import { addDays, customPeriod, isRangePreset, presetPeriod } from "./days";
-import { RETAIN_DAYS } from "./store";
+import { addDays, customPeriod, isRangePreset, presetPeriod, RETAIN_DAYS } from "./days";
 import { isGroupBy, type GroupBy, type PeriodInfo } from "./types";
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string; code: string };

@@ -18,15 +18,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "../type-guards";
 import { billingKind } from "./billing";
-import { addDays, dayToInt, intToDay, makeDayOf } from "./days";
+import { addDays, dayToInt, intToDay, makeDayOf, RETAIN_DAYS } from "./days";
 import { cacheSaving, estimateCost, learnRates, rateKey, type RateBook } from "./rates";
 import type { UsageRecord } from "./scan";
 import type { BillingKind, FileEntry, RateEntry, SourceKind, StatRow, TopTurn } from "./types";
 
 export const INDEX_FILE = "index.json";
 export const INDEX_VERSION = 1;
-/** Usage older than this many days is dropped from the index. */
-export const RETAIN_DAYS = 400;
 /** A hard ceiling so a pathological transcript set cannot grow the index forever. */
 export const MAX_ROWS = 400_000;
 /** Most-expensive-turn entries kept per transcript. */
