@@ -34,6 +34,9 @@ export interface ExtrasReply {
   skill?: { description: string };
 }
 
+/** The name engines know the bridge by (bin/cody-extras-mcp.js; lib/harness/engine-mcp.ts launches it under this name). */
+export const EXTRAS_SERVER_NAME = "cody_extras";
+
 const MAX_NOTES_CHARS = 1_500;
 
 function str(value: unknown): string {
@@ -77,7 +80,15 @@ export async function handleExtras(sessionId: string, body: unknown, deps: Extra
       if (!server) return fail(listing(deps, sessionId));
       try {
         const view = await deps.mounts.load(sessionId, server, deps.cwd(sessionId), signal);
-        const lines = [`Loaded "${server}": ${view.tools.length} tools are in your tool list now, for the rest of this chat. Call them like any other tool; they may take a moment to appear.`, `Tools: ${view.tools.map((tool) => tool.name).join(", ")}`];
+        // Some engines never put MCP tools in the model's own tool list and call them by server and tool name instead
+        // (Antigravity). There the server is this bridge and the tool keeps its whole prefixed name: an agent that
+        // split "mcp__homelabber_list_exposures" into server "homelabber" and tool "list_exposures" was refused.
+        const example = view.tools[0]?.name ?? `mcp__${server}_<tool>`;
+        const lines = [
+          `Loaded "${server}": ${view.tools.length} tools, for the rest of this chat. They are tools of the MCP server "${EXTRAS_SERVER_NAME}" under the exact names below, and may take a moment to appear.`,
+          `If you call MCP tools by server and tool name, the server is "${EXTRAS_SERVER_NAME}" and the tool is the whole name (for example "${example}"), never "${server}" plus a shortened name.`,
+          `Tools: ${view.tools.map((tool) => tool.name).join(", ")}`,
+        ];
         if (view.instructions) lines.push(`Server notes: ${view.instructions.slice(0, MAX_NOTES_CHARS)}`);
         return { text: lines.join("\n"), tools: view.tools };
       } catch (error) {

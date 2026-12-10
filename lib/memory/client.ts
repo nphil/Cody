@@ -45,7 +45,7 @@ function findBun(): string | null {
 }
 
 /** The installed omp package: the folder above omp's own bin that holds its `src/mnemopi`. */
-function findOmpPackage(): string | null {
+export function findOmpPackage(): string | null {
   const override = readEnv("MEMORY_OMP_DIR");
   if (override) return override;
   const bin = resolveOmpBin();

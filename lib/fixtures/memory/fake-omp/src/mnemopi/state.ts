@@ -3,14 +3,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-export async function loadMnemopi() {}
-export async function loadMnemopiCore() {}
-
-export function openBankMemory(config, bank) {
+export function openBank(config, bank) {
   const file = `${config.dbPath}.${bank}.json`;
   const read = () => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : []);
   return {
-    remember(content, options) {
+    async remember(content, options) {
       const rows = read();
       const id = `m${rows.length + 1}`;
       rows.push({ id, content, source: options.source, timestamp: new Date().toISOString(), importance: options.importance, metadata: options.metadata });
@@ -28,20 +25,11 @@ export function openBankMemory(config, bank) {
         .slice(0, limit);
     },
     async flushExtractions() {},
-    close() {},
-    beam: {
-      db: {
-        prepare() {
-          return {
-            get(sessionId) {
-              const turns = read()
-                .filter((row) => row.source === "coding-agent-transcript" && row.metadata?.session_id === sessionId)
-                .map((row) => row.metadata.retained_through_user_turn);
-              return { turns: Math.max(0, ...turns) };
-            },
-          };
-        },
-      },
+    async close() {},
+    async retentionCursorRows(sessionId) {
+      return read()
+        .filter((row) => row.source === "coding-agent-transcript" && row.metadata?.session_id === sessionId)
+        .map((row) => ({ content: row.content, sourceId: row.metadata.source_id ?? null, retainedThroughUserTurn: row.metadata.retained_through_user_turn ?? null }));
     },
   };
 }

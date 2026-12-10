@@ -11,3 +11,19 @@ One store: omp's Mnemopi (`<agent dir>/memories/mnemopi/mnemopi.db`, scoping fro
 - **Token cost**: the two tool definitions are 887 characters, about 222 tokens (the bridge's server+browser list went from about 1,479 to 1,701), only while memory is on. Nothing is injected into any prompt: the engine is told to call `recall` itself.
 - **agy's own memory**: nothing readable. `~/.gemini/antigravity-cli` has no `knowledge` folder; `annotations/*.pbtxt` hold only chat titles, `implicit/*.pb` is opaque binary, `conversation_summaries.db` and `brain/` duplicate the chats Cody already stores. So there is no import.
 - **Skills**: the one place is `/data/home/.agents/skills/<name>/SKILL.md` (omp and agy both read it). **Rules**: `~/.gemini/config/AGENTS.md` links to `/data/agent/RULES.md`; agy's `GEMINI.md` is where its engine-only lines go.
+
+## omp's memory modules are internal, and they move
+
+`lib/memory/worker.mjs` imports omp's own `src/mnemopi/{config,state,module}.ts`, `src/hindsight/content.ts` and
+`src/memory-backend/redact.ts`. They are not a public interface. omp 19.4.9 moved the loaders to
+`mnemopi/module.ts`, renamed `openBankMemory` to `openBank`, put the store on a worker thread (every call is
+asynchronous) and replaced the direct SQL cursor read with `retentionCursorRows`; the worker written against
+19.4.5 then died at start and every `recall`/`retain` of an ACP chat answered "Memory unavailable" (2026-12-09).
+
+- The worker speaks the current shape only (omp 19.4.9). A package that lacks one of the functions it needs ends
+  with one plain sentence ("this omp version keeps its memory modules somewhere Cody does not know"), never a
+  TypeError; memory is then unavailable and turns carry on.
+- `lib/memory/real-omp.test.mjs` runs the worker against the INSTALLED omp on a throwaway store (retain, recall,
+  retention cursor). It is part of every omp update audit: when it fails, adapt `worker.mjs` and the stand-in
+  package `lib/fixtures/memory/fake-omp/` together, so the stand-in keeps the shape of the real one.
+
