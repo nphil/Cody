@@ -370,7 +370,10 @@ class HttpTransport {
       return;
     }
     if (type.includes("application/json")) {
-      const body: unknown = await response.json();
+      // A notification is accepted with no body at all (202), and some servers still label that nothing as JSON.
+      const text = await response.text();
+      if (!text.trim()) return;
+      const body: unknown = JSON.parse(text);
       for (const item of Array.isArray(body) ? body : [body]) this.rpc.receive(item);
       return;
     }

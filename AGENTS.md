@@ -493,7 +493,7 @@ Details: docs/agents/accounts-auth.md
 - Engine-neutral code never imports `lib/omp/*`; go through `@/lib/harness` (CI: `lib/architecture.test.mjs`); prefer an adapter method over `getHarness()` id branches.
 - Capability flags only hide UI; the ROUTE is the boundary (`lib/engine-guard.ts`): use an adapter method or refuse 400 `unsupported`, else omp's data is served as another engine's.
 - Antigravity's helpers are read from agy's own brain logs (`lib/harness/antigravity-helpers.ts` → engine-neutral `acp-subagents.ts`); ACP carries none of their work. Details: docs/agents/engines.md.
-- Shared memory: `recall`/`retain` for every non-omp engine through a Bun child over omp's Mnemopi store (`lib/memory/`), never `agent.db`. Details: docs/agents/memory.md.
+- Shared memory: `recall`/`retain` for every non-omp engine through a Bun child over omp's Mnemopi store (`lib/memory/`), never `agent.db`. The worker imports omp's INTERNAL memory modules (19.4.9 moved them and broke it): `lib/memory/real-omp.test.mjs` runs it on the installed omp and belongs to every omp audit. Details: docs/agents/memory.md.
 - Transports: omp rpc-ui; ACP (`acp-session.ts`, `AcpEngineSpec` data; Claude Code/Codex; only one with approvals). Per-turn (`turn-session.ts`) is dead code.
 - Cody state lives in the instance `getAgentDir()`, never the adapter's; engine-named browser keys use `engineScopedKey()`.
 - Two-package engines (ACP adapter + CLI): show `engineOwnVersion()`, check both registries, revert pins both. After login/key removal call `settleProviderChange`.
