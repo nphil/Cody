@@ -5,6 +5,8 @@
 ## File Map
 
 ```
+docs/ARCHITECTURE.md              start-here architecture overview: topology, engine seam, life of a message, storage, tools, invariants, where to read next
+lib/docs-drift.test.mjs           guard test: cited paths in ARCHITECTURE.md exist, every app/api route is in docs/api.md, every bin/ file and top-level lib/ entry is named in this file
 app/api/
   sessions/route.ts               GET  list all sessions
   sessions/[id]/route.ts          GET/PATCH/DELETE session
@@ -884,3 +886,183 @@ WSL2 distro flattened from this image. Own CI
 
 ---
 
+
+## Inventory of top-level `bin/` and `lib/` entries
+
+`lib/docs-drift.test.mjs` requires every file in `bin/` and every top-level entry of `lib/` (a directory, or a non-test file)
+to be named in this file. When you add one, add a line here (and in AGENTS.md's File Map). Entries already described above
+are not repeated; this section holds the ones that had no line of their own. The system-level explanation is in
+`docs/ARCHITECTURE.md`.
+
+### `bin/`
+
+```
+bin/cody.js                      npm/launcher entry: starts the custom server (cody-server.js) so terminal WebSocket upgrades share the app's authenticated origin
+bin/cody-options.js              CommonJS twin of lib/env.ts for the launcher, which runs before jiti exists
+bin/node-version.js              minimum Node version check shared by the launcher
+bin/port-availability.js         finds a free port / reports one in use for the launcher
+bin/cody-disk-usage.mjs          separate process: the disk scan behind Settings > System > Disk space > "What is using space"
+bin/cody-engine-db.mjs           separate process: health check and guarded repair of omp's agent.db (never opened inside the server)
+bin/cody-omp-reset-credits.mjs   Bun bridge to omp's installed AuthStorage reset-credit API
+bin/cody-omp-unblock.mjs         Bun bridge that lifts omp's rate-limit block rows for ONE credential
+```
+
+### `lib/` directories
+
+```
+lib/auth/            accounts, password hashing, signed-cookie sessions, personal access tokens, request guard, session ownership
+lib/chat-messages/   send_to_chat / message_status: one chat messages another, held-delivery queue
+lib/daily-limit/     the daily active-time limit (visible+focused+input only), one union across devices
+lib/display/         preview/display surface: fidelity ladder, streaming providers, native gateway, shared browser, capability tokens
+lib/distill/         Distill: one-shot summaries of a chat through an isolated agent dir
+lib/engine-extras/   on-demand MCP servers and skills for ACP engines, mounted by the cody_extras bridge (credentials stay server-side)
+lib/fixtures/        recorded engine frames and stand-in packages used by tests (never shipped)
+lib/forge/           code-host (GitHub/Gitea) configuration, connection test and the forge tool
+lib/handoff/         carries a conversation into another engine's session (60k cap); used by lib/threads
+lib/i18n/            UI strings and language selection
+lib/logs/            bounded in-memory ring of the previewed app's console and failed requests (read_app_logs)
+lib/memory/          shared long-term memory (Mnemopi) for non-omp engines: Bun worker, client, tools, retention
+lib/model-plan/      the model-roles planner (reads omp's live registry, writes config.yml)
+lib/model-presets/   per-conversation role overlays and the web-researched preset planner
+lib/model-switch/    the switch_model tool: resolve a model by name and apply it to a chat
+lib/notifications/   push notifications, quota watch, answer buttons with signed single-use tokens
+lib/on-demand-mcp/   registry and mounting of "load on demand" MCP servers (load_tools)
+lib/openrouter/      OpenRouter account, keys and provider list
+lib/plan-keeper/     the live plan keeper: a small model proposes finished tasks, evidence.ts decides
+lib/refusal/         refusal-guard configuration (the omp extension reads it)
+lib/routing/         usage-aware routing: blackouts, role binding, credits cover, route memory
+lib/run-recovery/    run supervisor, restart recovery journal and the token-burn guard
+lib/statistics/      usage statistics: derived index, billing rules, job logs
+lib/usage/           provider quota windows, history and polling
+lib/workers/         run_on_worker: definition, remote copy/run/fetch, facts and scheduling
+```
+
+### `lib/` files
+
+```
+lib/agent-model-selector.ts          what a helper agent's model setting can hold, and how to read one
+lib/allowed-roots.ts                 in-memory extra roots the file browser may show
+lib/ansi.ts                          ANSI escape handling for terminal-style output
+lib/api-types.ts                     shared TypeScript shapes of API payloads
+lib/api-utils.ts                     small route helpers (history cursor errors, JSON parsing)
+lib/ask-dialog.ts                    browser model of omp's ask dialog
+lib/ask-form-dom.ts                  tolerant HTML tree for the ask form view
+lib/ask-form-entities.ts             character-reference table for the ask form parser
+lib/ask-form-parse.ts                reduces the model's form HTML to what Cody draws
+lib/ask-form-view.ts                 state the ask form keeps between renders and the answer it returns
+lib/ask-form.ts                      answers of a parsed ask form and the rule check
+lib/attach-replay.ts                 identity of a finished message across transcript and stream (mid-run attach)
+lib/bash-output.ts                   secure reader for omp's bash-output temp files
+lib/bounded-form-data.ts             JSON/body reading with a hard size limit, chunked bodies included
+lib/browser-host-tools.ts            the one list of browser tools (open_url, notify, open_file); browser and server import it
+lib/browser-notifications.ts         shows a completion Notification (title, body, click handler); returns false when the API throws
+lib/chat-attachments.ts              adds text-file attachments to a prompt with a clear boundary
+lib/chat-font-size-bootstrap.ts      pre-paint script for the chat font size
+lib/chat-font-size.ts                chat font size preference
+lib/chat-layout.ts                   width of the centred chat column
+lib/chat-lazy-load.ts                lazy loading of older chat turns
+lib/checkpoints.ts                   pre-prompt undo snapshots (shadow git repo) and their back-off
+lib/chromium-gpu.ts                  how Cody asks Chromium for the GPU
+lib/clipboard.ts                     clipboard helpers
+lib/compaction-status.ts             session-scoped reducer for compaction events
+lib/compaction-summary.ts            reads a compaction summary for display
+lib/comparable-path.ts               client-safe comparable form of project/session paths
+lib/composer-prefs.ts                composer preferences kept in localStorage
+lib/directory-browser.ts             directory listing for the folder picker
+lib/disk-space.ts                    free-space probing and EDQUOT/disk-full error description
+lib/engine-crash-events.ts           who hears that a chat's engine stopped on its own
+lib/engine-crash-host.ts             what the machine says about a dead engine (OOM, signal)
+lib/engine-crash-log.ts              the persistent crash line a chat keeps (cody-engine-crashes.json)
+lib/entry-name.ts                    structural checks of a new file/folder name
+lib/error-text.ts                    turns a raw provider/engine error into plain words plus a failure kind
+lib/fast-mode-state.ts               the composer's Fast control: two authorities, one derivation
+lib/fast-mode.ts                     catalog prediction of which models accept Fast
+lib/file-dirent.ts                   directory entry helpers
+lib/file-fuzzy.ts                    fuzzy file matching for @ mentions
+lib/file-links.ts                    file link parsing in transcript text
+lib/file-ops-client.ts               client helper for POST /api/files/ops
+lib/file-ops.ts                      create / rename / delete file operations
+lib/file-types.ts                    file type classification
+lib/file-upload.ts                   upload batching and name dedupe
+lib/fork-session.ts                  forking a chat with omp's own fork command
+lib/format-bytes.ts                  byte formatting
+lib/git-changes.ts                   branch, upstream and ahead/behind for HEAD
+lib/git-file-tree.ts                 nests the changed-file list into a tree
+lib/git-status.ts                    git status parsing
+lib/git-types.ts                     shapes shared by the git panel and its route
+lib/goal-state.ts                    native goal mode as the browser sees it
+lib/helper-agents.ts                 the helper-agent list behind Settings > Models > Helper agents
+lib/helper-tier.ts                   agent kinds that are expensive by definition
+lib/http-dispatcher.ts               undici dispatcher setup and internal error swallowing
+lib/initial-navigation.ts            Settings hub ids and first-navigation rules
+lib/interactive-only.ts              409 interactive_only for server-originated prompts into Antigravity chats
+lib/live-message-frames.ts           finished replies of the current run, replayed to a page that attaches mid-run
+lib/live-stream.ts                   self-healing server-sent-event client (watchdog, reopen)
+lib/live-tool-output.ts              bounded tail of a running tool call's output
+lib/local-ai.ts                      local-AI runtime discovery
+lib/local-model-profile-runtime.ts   whether a configured model is local/private
+lib/local-model-profile-store.ts     the user's manual prompt-profile override (cody-prompt-profile-overrides.json)
+lib/local-model-profile.ts           pure prompt-profile selection and compaction budgets for local models
+lib/local-model-routing-policy.ts    pure Local-only routing policy
+lib/local-model-routing.ts           Local-only routing state (cody-local-routing*.json, never config.yml)
+lib/mcp-secrets.ts                   keeps MCP headers/env secrets server-side behind a sentinel
+lib/message-display.ts               reasoning/visibility helpers for message rendering
+lib/message-update-coalescer.ts      batches streaming message updates to one flush per frame
+lib/model-catalog.ts                 models.dev catalog helpers
+lib/model-kinds.ts                   client-safe mirror of omp's model kind / api rules
+lib/model-pricing-overlay.ts         pay-as-you-go prices for models omp's catalog prices at zero
+lib/models-cache.ts                  cache and shape of the /api/models answer
+lib/models-config-drafts.ts          draft handling in the models.yml editor
+lib/npm-update.ts                    container/npm detection for the update notice
+lib/outbox.ts                        per-session client send outbox (sessionStorage)
+lib/page-wake.ts                     the one "page woke up" signal (visible/focus/online/resume)
+lib/path-security.ts                 path allow-list checks for the file routes
+lib/pending-input.ts                 multi-question ask dialog input state
+lib/project-todo-types.ts            shapes and limits of the project To-do document
+lib/prompt-asset-index.ts            inventory of cached prompt commands (cody-direct-prompt-assets.json)
+lib/queue-restore.ts                 restoring queued messages after Stop
+lib/reply-question.ts                does an assistant reply ask the user something (pauses the todo reminder)
+lib/request-security.ts              cross-site request guard for every route
+lib/safe-url.ts                      URL safety checks
+lib/session-file-references-core.ts  finds file references inside a session
+lib/session-file-references.ts       server half of file references
+lib/session-history-page.ts          server-side history paging for session detail and context
+lib/session-parse-cache.ts           weight-bounded LRU for parsed sessions
+lib/session-path.ts                  session path helpers
+lib/session-title.ts                 title sanitation and fallback title
+lib/session-transcript-cache.ts      per-session in-memory transcript cache (paint from cache on revisit)
+lib/session-usage.ts                 one place per-message usage becomes a session rollup
+lib/setup-status.ts                  "is this instance set up", derived from facts
+lib/show-in-files.ts                 "Show in Files" deep link
+lib/sidebar-prefs.ts                 sidebar view preferences kept in the browser
+lib/skill-lock.ts                    skill lock-file reading
+lib/skill-updates.ts                 "is this installed skill the newest" via git tree hash
+lib/slow-mode-state.ts               composer view of omp's slow mode and usage-limit stage
+lib/stream-recovery.ts               decisions that keep a turn from wedging when the engine dies
+lib/stream-reveal-split.ts           splits a growing markdown buffer into committed prefix and live tail
+lib/subagent-format.ts               helper context gauge formatting
+lib/subagent-history.ts              helper transcripts beside the parent session file
+lib/subagent-live-frames.ts          live helper roster from engine frames
+lib/subagent-types.ts                helper shapes and the lifecycle subscription level
+lib/subagent-usage-service.ts        helper usage totals (cody-subagent-usage.json)
+lib/syntax-highlight.ts              shared PrismLight setup
+lib/system-reminder.ts               folds omp developer reminders into slim transcript rows
+lib/task-result-details.ts           settled cost of a task (helper) result
+lib/terminal-input.ts                terminal input encoding
+lib/terminal-preferences.ts          terminal preferences parsing
+lib/theme-bootstrap.ts               inline script applying the theme before first paint
+lib/theme-catalog.ts                 theme swatches
+lib/thinking-levels.ts               thinking-level resolution for the current model
+lib/time-zone-options.ts             time-zone choices for Settings
+lib/tool-command.ts                  what the engine recorded for one tool command
+lib/tool-preset-preference.ts        remembered restricted tool preset
+lib/turn-height-estimate.ts          cheap height estimate for a chat turn wrapper
+lib/type-guards.ts                   shared type guards for untrusted JSON
+lib/web-auth.ts                      server-side CODY_PASSWORD check: constant-time HTTP Basic validation, fixed user "cody"
+lib/web-mode-state.ts                web-hosted goal for engines without native goals
+lib/web-slash-commands.ts            web-native slash commands
+lib/word-completion.ts               composer word-completion timing
+lib/workspace-memory.ts              last session per workspace, per engine
+lib/workspace-tasks-file.ts          hand-written workspace task configs
+lib/zip.ts                           minimal streaming ZIP writer
+```

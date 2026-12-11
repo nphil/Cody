@@ -5,8 +5,10 @@
 ## Pluggable engines (`lib/harness/`)
 
 The coding agent under the UI is a swappable **engine**: omp (founding,
-full-featured), plus pi, Claude Code and Codex (experimental). Full
-architecture: `docs/harnesses.md`. The load-bearing rules:
+full-featured), plus pi, Claude Code, Codex and Antigravity (experimental;
+Antigravity runs per chat only). The overview is `docs/ARCHITECTURE.md`; the
+adapter contract is `lib/harness/types.ts` (`docs/harnesses.md` is an older
+write-up). The load-bearing rules:
 
 - `getHarness()` resolves persisted selection (`cody-engine.json`) →
   `CODY_HARNESS` env → omp. `selectHarness(id)` persists a switch; the
@@ -558,7 +560,7 @@ architecture: `docs/harnesses.md`. The load-bearing rules:
 - **Daemons and brokers.** Cody starts and stops neither. omp ≤ 18 runs one service manager per project (`__omp_worker_daemon_broker`); omp 19 runs ONE per-user daemon (`__omp_worker_daemon`, state under `~/.omp/run/daemon/`) that the engine starts on demand, and `omp ps` reads its store offline (it never spawns it). The two do not see each other, which is why Settings › System › Services shows a "Stop old services" notice after an in-place update (docs/agents/disk.md). `omp auth-broker serve` is optional and user-run; Cody never launches it and its credential readers (`bin/cody-omp-*.mjs`) load `@oh-my-pi/pi-ai/auth-storage.js` through `require.resolve` exactly as before.
 - **Rollback.** Going back from 19 to 18.x lists `ida.enabled` / `ida.maxOpen` / `ida.idleCloseSec` again and the "New" diff marks those three once (19's snapshot lacks them): harmless. Nothing in Cody names them except the 18.19.0 floor fixture.
 
-## Per-chat engines: Antigravity (0.83.0)
+## Per-chat engines: Antigravity, Claude Code and Codex
 
 A chat can run on Google's Antigravity (`agy acp`) while omp stays the app-wide engine. Antigravity is a **per-chat** engine: it is not selectable app-wide, and every chat without a per-chat row uses `getHarness()` exactly as before.
 
@@ -611,6 +613,6 @@ A chat can run on Google's Antigravity (`agy acp`) while omp stays the app-wide 
 
 **Shared memory and long jobs.** Memory tools `recall`/`retain` and the 3-minute worker limit are in `docs/agents/memory.md` and `docs/agents/workers.md`.
 
-**Known gaps in v1.** No shared memory with omp; steering only, no follow-up queue; no fork or branch navigation; permission cards and question cards work (item 11); a question form with a field type outside item 11 is declined with a notice.
+**Known gaps in v1.** Shared memory works through the `recall`/`retain` bridge tools (docs/agents/memory.md); steering only, no follow-up queue; no fork or branch navigation; permission cards and question cards work (item 11); a question form with a field type outside item 11 is declined with a notice.
 
 **Claude Code and Codex as per-chat engines.** Both carry `perChat` with `appWide: true` and `interactiveOnly: false`, so scheduling, `send_to_chat` and recovery work for their chats and the bridge offers the full tool list (`displayMcpAcpServer`). While omp is active, an installed Claude Code or Codex owns its rows in the engine session index (old chats become listed and addressable); when one IS the active engine it is simply the active engine (`perChatEngines()` excludes it). Install/update/Remove reuse the app-wide npm install (`per-chat-npm.ts`; Remove acts only on a copy under Cody's tools folder, otherwise Settings omits it). Sign-in is their existing `providerLogins` through `?engine=` (status cached 30 s, cleared by login/logout). Picker models come from the selectors real sessions publish (`per-chat-models.ts`, `cody-<engine>-models.json`; "Refresh models" runs a prompt-less ACP probe). The app-wide switch (`/api/engines`) lists omp and pi, plus Claude/Codex only while one is active; `selectHarness`, `getHarness` and the select route still accept them (`canBeAppWide`). In the new-chat picker and "Continue in a new chat", every per-chat engine is one collapsed row that opens a sub-list of its models, so the main list stays omp's. Tests: `session-engine.test.mjs`, `engine-capabilities.test.mjs`, `per-chat-engines.test.mjs`.
