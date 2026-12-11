@@ -218,7 +218,7 @@ Error: `500` with `code: "info_unavailable"`.
 | `/api/accounts/login` | POST | public | `{username, password}` → `Set-Cookie` |
 | `/api/accounts/signup` | POST | public | `{username, fullName?, password}`; first human account becomes admin |
 | `/api/accounts/logout` | POST | any | clears the cookie; not on the public list, so a signed-out call is `401` |
-| `/api/accounts/me` | GET, PATCH | any | read profile (includes `theme`); `PATCH {fullName?, theme?}` — the theme is a `lib/theme-catalog` id, saved per account so it follows the user to every device |
+| `/api/accounts/me` | GET, PATCH | any | read profile (includes `theme`); `PATCH {fullName?, theme?}` — the theme is a `lib/theme-catalog.ts` id, saved per account so it follows the user to every device |
 | `/api/accounts/me/password` | POST | any | `{currentPassword, newPassword}`; bumps `tokenVersion` |
 | `/api/accounts/me/avatar` | POST, DELETE | any | upload / clear avatar image |
 | `/api/accounts/avatar/<id>` | GET | any | an account's avatar bytes |
@@ -581,7 +581,7 @@ notes are missing, and is what clients should key any "stale" caveat off.
 | `/api/sessions/<id>` | DELETE | delete session and artifacts, and the earlier copies its row stands in for (see `continuationOf`) |
 | `/api/sessions/<id>/state` | GET | `{running}` (+ `state` when live). `?fast=1`: a live session answers at once from the server's own run phase (`stale: true`, `state` = `isStreaming`/`isPromptRunning`/`isBashRunning`/`isCompacting` only), never waiting on `get_state` |
 | `/api/sessions/<id>/context` | GET | context window accounting |
-| `/api/sessions/<id>/export` | GET | transcript export |
+| `/api/sessions/<id>/export` | GET | transcript export. An omp chat: omp's own HTML export. An engine-owned chat (Claude Code, Codex, Antigravity) or a chat that moved between engines (a thread): Markdown rendered by Cody from the saved transcript (`Content-Type: text/markdown`, attachment); `?inline=1` returns the same text in a small HTML page for an iframe. `404` page when there is nothing saved yet |
 | `/api/sessions/<id>/auto-name` | POST | name a session: engine title, else a short model-written name, else a first-message truncation |
 | `/api/sessions/<id>/subagents` | GET | `subagentUsage`: tokens/cost summed from the subagents' own transcripts (usage only; the live roster is `get_subagents`) |
 | `/api/sessions/<id>/subagents/<subagentId>` | GET | one subagent's transcript, read by byte range (never the whole file): `?tail=1` newest page, `?beforeByte=N` the page before offset N, `?fromByte=N` the page from offset N; `?mode=completion` the final output |
@@ -590,6 +590,8 @@ notes are missing, and is what clients should key any "stale" caveat off.
 | `/api/sessions/<id>/detail` | GET | one 64 KiB page of an oversized thinking / tool-result / tool-argument text: `?entryId=&kind=thinking\|result\|arg&blockIndex=` (+ `&pointer=` for `arg`, `&page=`, `&limit=`); returns `{text, page, pages, total}`; `Cache-Control: private, no-store` |
 | `/api/sessions/<id>/archive` | POST | archive the session and its artifacts, and the earlier copies its row stands in for |
 | `/api/sessions/import` | POST | `{fileName, content}` (≤10 MB); the imported session becomes yours |
+
+A chat that moved to another engine in place (a *thread*, `lib/threads/`) is **one row** in `GET /api/sessions`: the row is the current session, and `standsInFor` lists the earlier session ids so a stale URL still finds it. `GET /api/sessions/<id>` and `/context` return one transcript composed on the server with a `cody-thread-divider` row at every move. Delete and rename act on the whole thread; Archive refuses (`409 session_not_archivable`, naming the engines) when any segment is engine-owned.
 
 ### `GET /api/sessions` — Stable envelope
 
@@ -784,6 +786,8 @@ where the worker shows a project at the same path as on the server).
 | `/api/agent/<id>` | GET | `{running}` (+ `state` when live) |
 | `/api/agent/<id>/events` | GET | **SSE stream** |
 | `/api/agent/<id>/recover-model` | POST | continue a chat whose saved model is gone on another model |
+| `/api/agent/<id>/switch-helper` | POST | move a running helper agent to another model (omp only) |
+| `/api/agent/<id>/display/events` | GET | SSE of preview/display requests for this chat (same ownership gate as the display socket) |
 | `/api/agent/<id>/bash-output` | GET | tail a long-running command's output |
 | `/api/agent/<id>/display` | GET, POST | the preview/display request for a session |
 | `/api/agent/running/events` | GET | SSE: which sessions are running |
@@ -904,6 +908,8 @@ session file, so every later start resumes normally. `{"success":true,
 success with `"alreadyRunning":true` and is not touched. Sidebar chats answer
 `400 unsupported`. A model that cannot start either answers the same
 `model_unrestorable` error as above.
+
+**Switching engine inside a chat.** A `type: "prompt"` body may carry `switchTo: {engine, modelId, provider?, modelName?, thinkingLevel?}` (`400 invalid_switch` without an engine and a model). Cody starts or resumes the target engine's session, attaches the conversation, sends the prompt there and answers `{success, sessionId, movedTo, engine, resumed, data, state?}` (`repeat: true` instead of `data` when the same `clientMessageId` was already handled). Related codes: `409 switch_in_progress` (a move from this chat is still open), `409 session_moved` with `movedTo` (a message was sent to an earlier id of a chat that has since moved; send it to `movedTo`), `409 interactive_only` (a server-originated prompt aimed at an Antigravity chat). A command that would start a new turn while a disk is nearly full answers `507 disk_full`; steers, stop and non-message commands are never gated. A message is sent with a `clientMessageId`; a repeat joins the first, and `GET /api/agent/<id>?clientMessageId=<id>` (repeatable) answers `{deliveries:[{clientMessageId,status}]}` with status `unknown` for an id the server has no record of. A send that the engine has not acknowledged within the server's bound answers `202 {pending:true}`.
 
 A `type: "prompt"` command takes a workspace checkpoint before the agent runs,
 so "restore to before that message" works. Checkpoint failure never blocks a
@@ -1600,7 +1606,7 @@ hardware video.
 
 The ACTIVE engine's own settings, derived from the engine itself (omp's
 TypeScript schema, the settings tables in pi's
-shipped `docs/settings.md`) — never a hand-kept list. Gated on
+shipped settings doc inside the pi package, not a file of this repo) — never a hand-kept list. Gated on
 `capabilities.nativeSettings`; any other engine gets `400 {code:"unsupported"}`.
 
 `GET` → `{path, harness:{id,shortName}, host:{platform}, schema, values, secretsSet}`.
@@ -1674,16 +1680,89 @@ is over 256 KiB, is `400 invalid_body`; a body without a usable `openId`, or
 with a malformed list, is `400 invalid_report`. Every answer carries
 `Cache-Control: no-store`.
 
+## Other routes
+
+Every route under `app/api/` is listed in this document (a test, `lib/docs-drift.test.mjs`, fails otherwise). The ones below are **Incidental**: they serve Cody's own web client and may change shape between releases. Unless a row says otherwise the usual rules apply: signed-in account (or an open instance), cross-site guard, per-chat routes owner-checked. "Admin" means `role: "admin"` or an instance with no accounts.
+
+| Route | Method | Notes |
+| --- | --- | --- |
+| `/api/claude-credits` | GET, PUT, DELETE | the Claude API-key backup behind the Claude plans (keys stay server-side; only ids and last four characters come back); omp only |
+| `/api/cwd/browse` | GET | `?path=` readable sub-directories, for the folder picker; limited to allowed roots |
+| `/api/cwd/mkdir` | POST | `{path, name}` create a directory inside an existing allowed parent |
+| `/api/cwd/validate` | POST | `{cwd}` check a candidate workspace before selecting it |
+| `/api/devices/artifacts/import` | GET | hand an already-authorized hardware artifact file to a browser once |
+| `/api/devices/artifacts/saves` | GET | `?sessionId=` finished artifact-vault saves (one zip each) this account may open |
+| `/api/devices/artifacts/saves/<saveId>` | GET | one saved archive |
+| `/api/devices/trust` | GET, PUT, DELETE | devices the agent may control without asking again; a bearer credential cannot grant trust |
+| `/api/devices/wireless` | GET, POST | wireless (ADB) pairing service. GET `?sessionId=` is that chat's page snapshot. POST `{action}`: `pair` (host, ports and the pairing code travel only in this body), `connect`, `disconnect`, `forget`, or `root` with `decision: approve\|deny` for a pending request. Pairing needs a direct loopback or pinned HTTPS origin |
+| `/api/devices/wireless/shell` | POST | `{sessionId, selectionId, command, rootCapableConfirmed}`: run one exact shell command a person approved in Devices on the selected paired device |
+| `/api/disk` | GET, POST, PUT | GET: disk state for any signed-in person (a member sees only titles of chats they may open; the removed-paths list is admin-only). POST runs the janitor and PUT sets its settings: admin, or anyone on an instance with no accounts |
+| `/api/disk/usage` | GET, POST | `?volume=data\|tmp` newest "what is using space" scan; POST starts one (admin) |
+| `/api/disk/chats` | GET | biggest / longest-untouched chat transcripts (admin) |
+| `/api/disk/blobs` | GET, POST | preview / run the engine's unreferenced-blob sweep (admin) |
+| `/api/disk/replay-data` | GET, POST | preview / free replay data (thinking signatures, cached replies) kept in idle chats (admin) |
+| `/api/engine-db` | GET, POST | health of omp's own database, last check and repair (admin) |
+| `/api/engines/per-chat` | GET, POST | engines that run a single chat beside the active engine (Antigravity, Claude Code, Codex): list installed or not, install/remove |
+| `/api/engines/antigravity/approvals` | GET, PUT | how much Antigravity asks before it acts (`agentMode`, `toolPermission` in agy's settings only) |
+| `/api/files/<path>` | GET, POST | file read (`?type=`) and mutations; see Files |
+| `/api/forge` | GET, PUT, DELETE | configured code hosts (GitHub/Gitea) and which one publishes Cody's updates (admin writes) |
+| `/api/forge/<id>/test` | POST | "Test connection": ask the host who the saved token belongs to |
+| `/api/local-model-profile` | GET, PUT | manual prompt-profile override for local models |
+| `/api/local-routing` | GET, PUT | Local-only routing state |
+| `/api/machines/memory` | GET | memory events and job placement shown under each machine |
+| `/api/model-plan` | GET, POST, PUT, DELETE | the model-roles planner (omp only) |
+| `/api/model-presets` | GET, POST | per-conversation role presets (omp only) |
+| `/api/model-presets/<id>` | PUT, DELETE | edit / delete one preset |
+| `/api/model-presets/research` | GET, POST | list / start a web-researched preset run |
+| `/api/model-presets/research/<runId>` | GET, DELETE | one run's state / cancel |
+| `/api/models-config/catalog` | GET | `?q=` search the models.dev catalog |
+| `/api/models-config/discover` | POST | `{baseUrl}` probe an OpenAI-compatible endpoint's model list |
+| `/api/models-config/test` | POST | check that a configured model resolves in the registry |
+| `/api/omp-agents` | GET, PUT | helper agents and their model overrides (omp only) |
+| `/api/openrouter/account` | GET | OpenRouter balance and spend (`?refresh=1`) |
+| `/api/openrouter/keys` | GET, PATCH | OpenRouter keys and spend caps |
+| `/api/openrouter/providers` | GET | provider slugs for routing autocomplete |
+| `/api/plan-keeper/config` | GET, PUT | whether the live plan keeper runs |
+| `/api/plugins/marketplace` | GET, POST | browse marketplaces (pure Node) / mutate through omp |
+| `/api/refusal/config` | GET, PUT | refusal-guard policy (omp extension reads it) |
+| `/api/routing` | GET, PUT | usage-aware routing memory: auto-bind on/off, blackouts, bound roles |
+| `/api/services` | GET, POST | background processes agents left running (admin) |
+| `/api/sessions/<id>/local-routing` | GET, PUT | Local-only routing for one chat |
+| `/api/sessions/<id>/preset` | GET, PUT | the model preset applied to one chat |
+| `/api/sessions/<id>/subagents/<subagentId>/media` | GET | one image from a helper transcript (`?offset=&entryId=&index=`) |
+| `/api/sidebar-chats` | GET | the small sidebar chats of the workspace |
+| `/api/sidebar-chats/<id>` | DELETE | delete one sidebar chat |
+| `/api/skills/check` | POST | is an installed skill still the newest |
+| `/api/skills/install` | POST | install a skill |
+| `/api/skills/store` | GET, POST | search / browse the skill store, install from it |
+| `/api/skills/update` | POST | update a skill |
+| `/api/terminals/<id>/continue` | POST | `{cols?, rows?}` resume an exited terminal |
+| `/api/todo` | GET, POST | the project To-do document (`?cwd=` absolute path, 16 KiB body limit) |
+| `/api/usage` | GET | plan-quota windows per signed-in provider account |
+| `/api/usage/reset-credits` | GET, POST | saved reset credits / spend one |
+| `/api/usage/unblock` | POST | `{provider, accountId}` "Retry now" for an account omp blocked |
+| `/api/skills` | GET, PATCH | list the skills the active engine sees; PATCH `{filePath, disableModelInvocation, cwd?}` enables or disables one (a `SKILL.md` under an allowed root) |
+
+### Internal routes (`/api/internal/*`)
+
+`display`, `sessions`, `devices`, `scheduled`, `messaging`, `model-switch`, `workers`, `extras` and `server-tools` exist only for Cody's own bundled MCP bridges (`bin/cody-display-mcp.js`, `bin/cody-extras-mcp.js`), which give Antigravity, Claude Code and Codex the same tools an omp chat has. **Never call them yourself and do not build on them.**
+
+Auth model: `proxy.ts` lists them as public (no cookie, no login), so the credential is a **per-session capability token**: `Authorization: Bearer <token>`, an HMAC-signed `{sessionId, expiry, nonce}` valid for 6 hours, signed with `CODY_INTERNAL_DISPLAY_SECRET`, a secret the server generates at boot (`lib/display/capability.ts`). The token names exactly one chat; a body that names another session is `403`. No token or a bad one is `401`. The caller is the chat's owner (an ACP engine's tool call has no browser request behind it): a chat with no recorded owner on an instance that has accounts sees only other unowned chats. `workers` answers NDJSON (progress lines, then the result). `server-tools` carries `preview_screenshot`, `read_app_logs`, `forge`, `open_url`, `notify`, `open_file`; `extras` carries `load_tools` and `skill`; `devices` carries hardware tool calls (still gated by the per-device trust card).
+
+| Route | Method | Tool it serves |
+| --- | --- | --- |
+| `/api/internal/display` | POST | publish a preview / display request; `shared: true` also starts the shared browser and returns its DevTools endpoint |
+| `/api/internal/sessions` | POST | cross-chat awareness tools (find, read and list chats) |
+| `/api/internal/devices` | POST | hardware tools (payloads travel as base64, size-capped) |
+| `/api/internal/scheduled` | POST | scheduled-message tools |
+| `/api/internal/messaging` | POST | `send_to_chat`, `message_status` |
+| `/api/internal/model-switch` | POST | `switch_model` |
+| `/api/internal/workers` | POST | `run_on_worker` (NDJSON answer) |
+| `/api/internal/extras` | POST | `load_tools`, `skill` |
+| `/api/internal/server-tools` | POST | `preview_screenshot`, `read_app_logs`, `forge`, `open_url`, `notify`, `open_file` |
+
 ## Not covered here
 
-These exist and are reachable, but are **not** part of the contract this
-document offers: `/api/skills/*`, `/api/plugins`, `/api/mcp`,
-`/api/omp-settings` (omp's hand-built config.yml editor), `/api/omp-update`, `/api/omp-version`, `/api/checkpoints`,
-`/api/worktrees`, `/api/projects`, `/api/cwd/*`, `/api/default-cwd`,
-`/api/home`, `/api/file-index`, `/api/local-ai`, `/api/app-update`,
-`/api/preview/screenshot`, and `/api/internal/display` (an internal
-loopback-only endpoint with its own secret — never call it).
+These exist and are reachable, but are **not** part of the contract this document offers: `/api/plugins`, `/api/mcp`, `/api/omp-settings` (omp's hand-built config.yml editor), `/api/omp-update`, `/api/omp-version`, `/api/checkpoints`, `/api/worktrees`, `/api/projects`, `/api/default-cwd`, `/api/home`, `/api/file-index`, `/api/local-ai`, `/api/app-update`, `/api/preview/screenshot`.
 
-Most are thin passthroughs to engine configuration whose shapes are the
-engine's, or workspace-picker helpers that only make sense to the web client.
-If you need one of them, read the route and expect it to move.
+Most are thin passthroughs to engine configuration whose shapes are the engine's, or workspace-picker helpers that only make sense to the web client. If you need one of them, read the route and expect it to move.

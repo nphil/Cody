@@ -2,7 +2,7 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md) | [日本語](./README.ja.md)
 
-Cody is a self-hosted web workspace for coding agents — an IDE you keep, with an **engine you can swap**. The interface stays constant (session browsing, real-time chat, files, git, persistent terminals, tasks, settings) while the coding agent underneath is chosen at onboarding and can be replaced any time: [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi) is the founding, fully-featured engine; **Pi** ([pi.dev](https://pi.dev), omp's ancestor), **Claude Code** and **Codex** are available as experimental engines. Agents evolve fast — Cody lets you switch the internals without giving up your workspace.
+Cody is a self-hosted web workspace for coding agents — an IDE you keep, with an **engine you can swap**. The interface stays constant (session browsing, real-time chat, files, git, persistent terminals, tasks, settings) while the coding agent underneath is chosen at onboarding and can be replaced any time: [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi) is the founding, fully-featured engine; **Pi** ([pi.dev](https://pi.dev)), **Claude Code**, **Codex** and **Antigravity** are available too. Besides the app-wide engine, individual chats can run on Claude Code, Codex or Antigravity, and a chat can move to another engine without leaving its window. Agents evolve fast — Cody lets you switch the internals without giving up your workspace. How it fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Cody is a fork of [kahme247/ompweb](https://github.com/kahme247/ompweb) — see [Credits](#credits).
 
@@ -138,6 +138,9 @@ NVIDIA GPU is optional, for local models running inside the distro.
 | **Pi** (pi.dev) | Experimental | Live chat over Pi's native RPC — streamed replies, tool activity, steering, aborts; a settings panel read from Pi's own docs, skills, provider sign-in (Claude Pro/Max, ChatGPT, GitHub Copilot) and API keys |
 | **Claude Code** | Experimental | Chat over ACP: streamed replies, tool activity, approvals in chat, the agent's own permission modes (Manual / Accept edits / Plan / Auto), model picker, session resume; sign in with a Claude subscription or an API key |
 | **Codex** | Experimental | The same ACP surface: approvals, approval levels, model picker; sign in with ChatGPT (device code) or an API key |
+| **Antigravity** | Experimental, per chat only | Google's `agy` over ACP, installed from Settings and signed in with Google. Runs single chats beside the app-wide engine, never as the app-wide engine. It only ever answers a person typing in the chat (Google's terms for a consumer login): scheduled messages and chat-to-chat messages are never sent to it. Chat questions and approval modes work; quota is shown for information |
+
+**Per-chat engines and switching.** With omp (or Pi) as the app-wide engine, an installed Claude Code, Codex or Antigravity can run a single new chat. In an open chat, picking another engine's model moves the conversation to that engine in place: Cody starts or resumes the target engine, hands it a condensed transcript and sends your message there. The sidebar keeps one row for the whole thread and export covers all of it. Claude Code and Codex chats can also receive scheduled and chat-to-chat messages; every engine except omp and Pi gets the same Cody tools (preview, screenshots, scheduling, workers, on-demand tools, hardware) through a bundled MCP bridge, and `recall`/`retain` over the shared memory store when omp's memory backend is on.
 
 - **Install & update from the UI**: the onboarding picker and
   Settings → System → Engines install engines on demand and give
@@ -160,12 +163,11 @@ NVIDIA GPU is optional, for local models running inside the distro.
   underneath whichever engine you run.
 - **Capability-gated UI**: surfaces an engine cannot serve are hidden, not
   broken — with Claude/Codex active, settings collapse to Cody's own tabs
-  and omp-only composer controls disappear.
+  and omp-only composer controls disappear. The server enforces the same
+  limits on its routes; a hidden control is never the only guard.
 - **Adding engines**: one adapter per engine. The contract and checklist
   (Cline, Cursor, …) live in [docs/harnesses.md](docs/harnesses.md).
-- Experimental engines run non-interactively with file edits auto-accepted
-  inside the workspace, and their transcript history is session-local (no
-  replay across server restarts yet).
+- Claude Code and Codex ask for approval in chat according to the agent's own permission mode (a picker next to the model). Their live transcript is session-local: a chat that has stopped is not replayed after a server restart (Antigravity chats are saved and replayed).
 
 ## User accounts
 
@@ -263,11 +265,13 @@ migrated from ompweb's storage keys on first load.
 
 ## Architecture
 
-Cody is a Node-hosted Next.js app that drives an installed engine binary — it embeds no agent:
+Cody is a Node-hosted Next.js app that drives an installed engine binary — it embeds no agent. The full system map (topology, message life cycle, storage, tools, invariants) is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); in short:
 
-- **The engine seam** (`lib/harness/`): an adapter per engine — identity, capability flags, binary probing, install spec, and a live-session factory. Runtime selection is persisted in the instance data dir; capability flags gate every engine-specific surface.
-- **omp sessions**: spawns `omp --mode rpc-ui` (NDJSON over stdio), one child per active session, negotiating RPC v2 with bounded chunk reassembly when available. Session history is omp's native JSONL, read directly and maintained (title/archive/delete) without racing live writes.
-- **Claude Code / Codex sessions**: one long-lived process per session speaking the [Agent Client Protocol](https://agentclientprotocol.com) over stdio, translated server-side into the same event stream the UI renders. ACP is the only transport here with a real approval channel, so these engines can stop mid-turn and ask; abort cancels the turn, and resume uses the engine's native session id. The agent's own permission mode (Claude's Manual / Accept edits / Plan / Auto, Codex's approval levels) is a picker in the composer, next to the model.
+- **The engine seam** (`lib/harness/`): an adapter per engine (omp, Pi, Claude Code, Codex, Antigravity) — identity, capability flags, binary probing, install spec, and a live-session factory. The app-wide engine is persisted in the instance data dir; per-chat engines are indexed beside it; capability flags gate every engine-specific surface.
+- **omp / Pi sessions**: spawns `omp --mode rpc-ui` (NDJSON over stdio), one child per active session, negotiating RPC v2 with bounded chunk reassembly when available. Session history is omp's native JSONL, read directly and maintained (title/archive/delete) without racing live writes.
+- **Claude Code / Codex / Antigravity sessions**: one long-lived process per session speaking the [Agent Client Protocol](https://agentclientprotocol.com) over stdio, translated server-side into the same event stream the UI renders. ACP is the only transport here with a real approval channel, so these engines can stop mid-turn and ask; abort cancels the turn, and resume uses the engine's native session id. The agent's own permission mode is a picker in the composer, next to the model.
+- **Moving between engines**: a chat is a chain of sessions ("thread"); a handoff transcript carries the conversation across.
+- **Workers and shared memory**: `run_on_worker` runs heavy builds on another machine you added over ssh; a shared memory store lets every engine recall what another learned.
 - **Engine install/update**: npm against a persistent prefix the runtime resolves first — install and update are the same operation, and updating the active engine restarts its live sessions.
 - **omp configuration surfaces**: models/`models.yml`, allow-listed `config.yml` settings, skills discovery, `omp plugin`, and project MCP servers (`.omp/mcp.json`) — all through the binary or its native files, all capability-gated.
 - **Terminals**: a custom Node launcher serves Next.js and same-origin terminal WebSockets on one port; each tab owns a server-side `node-pty` shell that survives browser disconnects.

@@ -83,6 +83,8 @@ git push forge main vX.Y.Z                   # the forge FIRST: its image is wha
 git push origin main vX.Y.Z
 ```
 
+**Docs gate.** Before the tag, the docs must match the code: `docs/ARCHITECTURE.md` updated for any system or flow that changed, `docs/api.md` for any route, the matching `docs/agents/<topic>.md`, and `npm test -- lib/docs-drift.test.mjs` green (it runs inside `npm test`). A release is not done until they agree.
+
 The tag push runs the workflow's `release` job, which resolves the notes
 without a checkout (annotated tag → tag message; lightweight tag → the
 release commit's message body) and publishes "Cody vX.Y.Z" with generated
