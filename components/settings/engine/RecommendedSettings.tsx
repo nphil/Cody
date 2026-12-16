@@ -19,7 +19,8 @@
 import { AlertCircle, ArrowDown, ArrowUp, RotateCcw, Sparkles, X } from "lucide-react";
 import { type CSSProperties, type ReactNode } from "react";
 import { Select } from "@/components/ui/Select";
-import { useConfigWriter, useNativeSettings, type CompactionMethod, type NativeSettings, type NativeSettingsHandle } from "@/hooks/useConfigWriter";
+import { useConfigWriter, useNativeSettings, type NativeSettings, type NativeSettingsHandle } from "@/hooks/useConfigWriter";
+import { DEFAULT_COMPACTION_METHOD_ORDER, type CompactionMethod } from "@/lib/omp/compaction-methods";
 import { useSchemaIndex, type SchemaIndex, type SchemaRow, type SchemaValue } from "@/hooks/useSchemaIndex";
 import { isBadgedRow, useSettingsNewBadges } from "../new-badges";
 import { NativeSetting, TERMINAL_ONLY_BADGE, ToggleSwitch, chipStyle } from "../primitives";
@@ -33,10 +34,11 @@ const COMPACTION_METHOD_LABELS: Record<CompactionMethod, string> = {
   remote: "Server compaction",
   snapcompact: "Snapcompact",
   handoff: "Handoff",
+  spotlight: "Spotlight",
   shake: "Shake",
+  smolscan: "Smolscan",
   soft: "Soft summary",
 };
-export const DEFAULT_COMPACTION_METHOD_ORDER: readonly CompactionMethod[] = ["remote", "snapcompact", "handoff", "shake", "soft"];
 
 /** Ordered editor for compaction.methodOrder: enabled methods in preference
  * order with move/remove, remaining methods addable, and a one-click return

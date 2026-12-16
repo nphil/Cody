@@ -21,6 +21,8 @@ export interface MemorySettings {
   embeddingModel: string;
   embeddingQueryPrefix: string | undefined;
   embeddingInputType: boolean;
+  /** omp 19.5.1 `mnemopi.denseMinCosine`: the cosine floor for dense recall hits. Unset leaves it to mnemopi (its own env variable, then the model's default). */
+  denseMinCosine: number | undefined;
   enhancedRecall: boolean;
   recallLimit: number;
   autoRetain: boolean;
@@ -66,6 +68,7 @@ export function readMemorySettings(): MemorySettings {
     embeddingModel,
     embeddingQueryPrefix: typeof mnemopi.embeddingQueryPrefix === "string" && mnemopi.embeddingQueryPrefix ? mnemopi.embeddingQueryPrefix : undefined,
     embeddingInputType: mnemopi.embeddingInputType === true,
+    denseMinCosine: typeof mnemopi.denseMinCosine === "number" && Number.isFinite(mnemopi.denseMinCosine) ? mnemopi.denseMinCosine : undefined,
     enhancedRecall: mnemopi.enhancedRecall === true,
     recallLimit: whole(mnemopi.recallLimit, 8, 1),
     autoRetain: mnemopi.autoRetain !== false,

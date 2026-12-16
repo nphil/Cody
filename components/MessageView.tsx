@@ -34,6 +34,7 @@ import { formatCost, formatDuration, formatTokens, shortModel } from "@/lib/suba
 import { bashOutputNotes, type BashOutputNote } from "@/lib/bash-output-meta";
 import { formatBytes } from "@/lib/format-bytes";
 import { formatModelDisplayName } from "@/lib/model-display";
+import { plainToolPreview } from "@/lib/tool-preview";
 import type {
   AgentMessage,
   UserMessage,
@@ -2345,15 +2346,7 @@ function getToolPreview(block: ToolCallContent, askInput: Record<string, unknown
     if (preview) return preview;
   }
 
-  // Common tool input patterns
-  if ("command" in input) return String(input.command).slice(0, 120);
-  if ("path" in input) return String(input.path).slice(0, 120);
-  if ("file_path" in input) return String(input.file_path).slice(0, 120);
-  if ("pattern" in input) return String(input.pattern).slice(0, 120);
-  if ("query" in input) return String(input.query).slice(0, 120);
-
-  const first = input[keys[0]];
-  return String(first).slice(0, 120);
+  return plainToolPreview(input).slice(0, 120);
 }
 
 function formatUsage(

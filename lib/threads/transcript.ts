@@ -5,6 +5,11 @@ import { composeSegments, THREAD_DIVIDER_CUSTOM_TYPE, threadDividerSentence, typ
 import { readSessionMessages } from "./messages";
 import { currentSegment, getThreadOf, type ThreadSegment } from "./store";
 
+/** Whether `engine` replays a session's history with fresh stamps when it is resumed (decides how a resumed session is split). */
+function replaysHistory(engine: string): boolean {
+  return getHarnessById(engine)?.replaysHistory === true;
+}
+
 /** The divider row for the chat's move onto `segment`. */
 export function threadDividerRow(segment: ThreadSegment): CustomMessage {
   const details: ThreadDividerDetails = {
@@ -79,6 +84,7 @@ export async function withThreadRows<C extends { messages: AgentMessage[]; entry
     messagesOf: (id) => (read.lists.get(id) ?? []).map(withoutHandoffLead),
     divider: threadDividerRow,
     withIds: options.withIds,
+    replaysHistory,
   });
   return { ...context, messages: composed.messages, entryIds: options.withIds ? composed.entryIds : context.entryIds };
 }
@@ -105,6 +111,7 @@ export async function readConversation(sessionId: string): Promise<{
     messagesOf: (id) => (earlier.lists.get(id) ?? []).map(withoutHandoffLead),
     divider: threadDividerRow,
     withIds: false,
+    replaysHistory,
   });
   return { messages: composed.messages, parts: composed.parts, incomplete: current.incomplete || earlier.incomplete };
 }

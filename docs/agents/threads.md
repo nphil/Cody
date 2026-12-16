@@ -16,7 +16,10 @@ leaving its window. Code: `lib/threads/`.
   a `cody-thread-divider` row ("Continued on X · Model") at every move, then the current session.
   A session resumed later (omp, Antigravity, omp) is split by time (`segmentOwners`); an engine that
   replays its history on resume (Antigravity) stamps it all with the replay moment, so that list is
-  split by the message count each segment recorded when the chat left it (`endedCount`).
+  split by the message count each segment recorded when the chat left it (`endedCount`). Counting is
+  ONLY for engines that declare `replaysHistory` (passed in as a predicate): an omp list shrinks when
+  omp compacts, and counting it once put a whole stretch above the other engine's part with nothing
+  after the last divider (CatMat Hax, 2026-12-16; test "an omp session compacted after the chat came back…").
 
 ## Switching
 1. Model menu of an open chat lists other engines' models. Picking one only shows the chip and
