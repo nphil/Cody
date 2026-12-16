@@ -62,12 +62,6 @@ const TERMINAL_ONLY_KEYS = new Set([
   "recap.idleSeconds",
   // Voice input is a terminal-session feature.
   "stt.enabled",
-  // omp 18.22.1: the live voice conversation (`/live`) is a terminal-session
-  // feature; over rpc-ui it needs a host that brings its own WebRTC client
-  // (`live_connect`), which Cody does not. These two only configure it;
-  // `live.apiKey` is a credential setting, which the schema skips anyway.
-  "live.voice",
-  "live.endpoint",
   // omp 18.2.4: the TUI working row's own smoothed tokens-per-second readout.
   // Cody measures its own from the engine's per-message numbers and draws it
   // on the message (lib/message-rate.ts), so this one reaches nothing here.
@@ -94,8 +88,11 @@ const TERMINAL_ONLY_KEYS = new Set([
   // omp 19.4.3: which keys answer the TUI's approval dialog (ui/overlays/panels/approval-dialog.tsx). Cody's
   // approval card is its own and answers only to its buttons.
   "tools.approvalKeys",
-  // omp 19.4.3: keeps the machine awake during a connected /live call (live-command-controller.ts, a TUI command).
-  "live.sleepPrevention",
+  // omp 19.7.0: what the native composer bar (Tern's) shows beside the model (modes/interactive-mode.ts is the
+  // only reader), and how long the TUI composer waits for its ghost-text prediction
+  // (modes/controllers/composer-prediction-controller.ts, next to `composer.predictions` below).
+  "composer.bar",
+  "composer.predictionTimeoutMs",
   // omp 18.4.4: inside a Tern terminal pane (TERM_PROGRAM=tern) the browser
   // tool opens tabs as picture-in-pictures over omp's pane. Cody's rpc-ui child
   // never runs in one, so it only matters to a CLI started in a Tern terminal.
@@ -176,6 +173,13 @@ const TERMINAL_ONLY_PREFIXES = [
   // server. Cody draws no such screen, but the CLI a user runs in a Cody
   // terminal does — which is exactly why these are labelled, not hidden.
   "stream.",
+  // omp 18.22.1: the live voice conversation (`/live`) is a terminal-session
+  // feature; over rpc-ui it needs a host that brings its own WebRTC client
+  // (`live_connect`), which Cody does not. Every `live.*` key only configures
+  // it (voice, endpoint, sleep prevention and, from omp 19.7.0, the microphone,
+  // speaker and audio processing); `live.apiKey` is a credential setting, which
+  // the schema skips anyway.
+  "live.",
 ];
 
 /** Whether a setting configures the harness's terminal UI and therefore has no

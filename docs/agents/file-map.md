@@ -1055,6 +1055,7 @@ lib/theme-catalog.ts                 theme swatches
 lib/thinking-levels.ts               thinking-level resolution for the current model
 lib/time-zone-options.ts             time-zone choices for Settings
 lib/tool-command.ts                  what the engine recorded for one tool command
+lib/tool-preview.ts                  the one-line tool-card preview: relayed MCP calls as server · tool, never [object Object]
 lib/tool-preset-preference.ts        remembered restricted tool preset
 lib/turn-height-estimate.ts          cheap height estimate for a chat turn wrapper
 lib/type-guards.ts                   shared type guards for untrusted JSON

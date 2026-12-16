@@ -21,6 +21,7 @@
  * `disabledProviders`, `modelProviderOrder`).
  */
 import { useCallback, useMemo, useSyncExternalStore } from "react";
+import type { CompactionMethod } from "@/lib/omp/compaction-methods";
 import { invalidateSettingsRoutes, readSettingsRouteEntry, setSettingsRouteData, subscribeSettingsRoutes, useSettingsRoute } from "./useSettingsData";
 
 export type WriteFamily = "settings" | "schema" | "roles" | "plan" | "delete";
@@ -41,9 +42,7 @@ export const WRITE_INVALIDATION_PREFIXES: readonly string[] = [
 
 export const SCHEMA_COALESCE_MS = 350;
 
-// Mirrors omp 17.4's compaction.methodOrder (session/compaction-methods.ts):
-// an ordered preference list replaced the old single `strategy`.
-export type CompactionMethod = "remote" | "snapcompact" | "handoff" | "shake" | "soft";
+export type { CompactionMethod };
 
 /** The client's structural view of omp's config.yml (lib/omp/settings-config
  * NativeSettings), limited to what the curated cards read. Unknown keys pass

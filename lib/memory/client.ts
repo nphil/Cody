@@ -96,6 +96,7 @@ class Worker {
       embeddingModel: settings.embeddingModel,
       embeddingQueryPrefix: settings.embeddingQueryPrefix,
       embeddingInputType: settings.embeddingInputType,
+      denseMinCosine: settings.denseMinCosine,
       enhancedRecall: settings.enhancedRecall,
       recallLimit: settings.recallLimit,
     });
@@ -122,8 +123,10 @@ class Worker {
       const ended = (why: string) => {
         clearTimeout(timer);
         reject(new MemoryUnavailableError(why));
+        // A worker that stop() already replaced reports its exit late; the requests now pending belong to its successor.
+        if (this.child !== child) return;
         this.failAll(why);
-        if (this.child === child) this.child = null;
+        this.child = null;
       };
       child.once("error", (error) => ended(`the memory worker could not start (${error.message})`));
       child.once("exit", () => ended(errors.trim() ? `the memory worker stopped: ${errors.trim().split("\n").at(-1)}` : "the memory worker stopped"));

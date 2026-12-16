@@ -1293,7 +1293,7 @@ export function entryToUiMessage(
     default:
       // model_change, thinking_level_change, service_tier_change, label,
       // title_change, session_init, ttsr_injection, mode_change, custom,
-      // session_info, model_usage: metadata entries with no chat rendering
+      // session_info, model_usage, model_preset (omp 19.6.1): metadata entries with no chat rendering
       // (a model_usage is spend, counted by lib/session-usage.ts).
       return null;
   }

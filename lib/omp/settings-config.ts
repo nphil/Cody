@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { dirname } from "path";
 import { type Document, isMap, parseDocument, stringify } from "yaml";
+import { COMPACTION_METHODS, DEFAULT_COMPACTION_METHOD_ORDER, type CompactionMethod } from "./compaction-methods";
 import { getSettingsPath } from "./paths";
 import { isRecord } from "../type-guards";
 
@@ -68,9 +69,6 @@ const USAGE_RESERVE_POLICIES = new Set(["confirm", "auto", "fail-closed"]);
  * ordered preference list; omp migrates legacy keys itself, and
  * `legacyMethodOrder` mirrors that mapping so Cody shows the effective order
  * for configs omp has not rewritten yet. */
-export type CompactionMethod = "remote" | "snapcompact" | "handoff" | "shake" | "soft";
-export const COMPACTION_METHODS: readonly CompactionMethod[] = ["remote", "snapcompact", "handoff", "shake", "soft"];
-export const DEFAULT_COMPACTION_METHOD_ORDER: readonly CompactionMethod[] = ["remote", "snapcompact", "handoff", "shake", "soft"];
 const COMPACTION_METHOD_SET: ReadonlySet<string> = new Set(COMPACTION_METHODS);
 const MEMORY_BACKENDS = new Set(["off", "local", "mnemopi", "hindsight", "sharpshooter"]);
 const MEMORY_SCOPES = new Set(["global", "per-project", "per-project-tagged"]);

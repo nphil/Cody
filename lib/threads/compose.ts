@@ -51,14 +51,29 @@ type Stamped = { timestamp?: unknown };
  * would predate the first stretch's end. Such a list is told apart by count
  * instead: each segment kept how many messages the session held when the chat
  * left it.
+ *
+ * Counting is for those engines ONLY (`replaysHistory`, the engine's own
+ * declaration). Every other list keeps true stamps but may SHRINK: omp's
+ * compaction replaces the older messages with one summary, so no message
+ * predates the first stretch's end there either, and counting would hand the
+ * whole current stretch to the first segment. The chat then showed its newest
+ * replies above the other engine's part and nothing after the last divider
+ * (2026-12-16).
  */
-export function segmentOwners(segments: readonly ThreadSegment[], sessionId: string, messages: readonly Stamped[]): number[] {
+export function segmentOwners(
+  segments: readonly ThreadSegment[],
+  sessionId: string,
+  messages: readonly Stamped[],
+  replaysHistory: (engine: string) => boolean,
+): number[] {
   const mine = segments
     .map((segment, index) => ({ segment, index }))
     .filter((entry) => entry.segment.sessionId === sessionId);
   if (mine.length === 0) return messages.map(() => -1);
   const first = mine[0]!.segment;
+  // One session belongs to one engine, so its first segment names it.
   const stampsHold =
+    !replaysHistory(first.engine) ||
     first.endedAt === undefined ||
     !first.endedCount ||
     messages.some((message) => typeof message.timestamp === "number" && message.timestamp <= first.endedAt!);
@@ -89,6 +104,8 @@ export interface ComposeInput<M extends Stamped> {
   divider: (segment: ThreadSegment, index: number) => M;
   /** Whether the output keeps an id for every message (omp's entry ids), or leaves ids out (engine transcripts). */
   withIds: boolean;
+  /** Whether an engine replays a session's history with fresh stamps on resume (HarnessAdapter.replaysHistory); see segmentOwners. */
+  replaysHistory: (engine: string) => boolean;
 }
 
 export interface Composed<M> {
@@ -108,7 +125,7 @@ export function composeSegments<M extends Stamped>(input: ComposeInput<M>): Comp
     if (!list) {
       list = sessionId === currentSessionId ? input.currentMessages : input.messagesOf(sessionId);
       lists.set(sessionId, list);
-      ownersBySession.set(sessionId, segmentOwners(segments, sessionId, list));
+      ownersBySession.set(sessionId, segmentOwners(segments, sessionId, list, input.replaysHistory));
     }
     return list;
   };

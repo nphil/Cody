@@ -56,7 +56,9 @@ Location: `~/.omp/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`
   listed in `HIDDEN_CUSTOM_TYPES` (`lib/message-display.ts`): now also
   `auto-parallel-plan`, `skill-notice`, `memory-recall-changes`,
   `streaming-edit-recovery` and, from omp 19.0.0, `eval-prelude-guide` (the
-  model-only note about the eval prelude). `session-transfer` (omp 18.10
+  model-only note about the eval prelude) and, from omp 19.7,
+  `image-description-notice` (the vision fallback's late image description).
+  `session-transfer` (omp 18.10
   `session pack/unpack`) stays visible, titled by
   `messageView.sessionTransferLabel`. omp 19's `async-notify` (a `bash`
   `notify` match that woke the chat, `details.reports[]`) is not hidden: it

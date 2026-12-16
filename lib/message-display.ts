@@ -81,7 +81,9 @@ export function groupHasThinking(
  * restore note). From omp 19.4, `mcp-instructions-notice` (an MCP server's
  * instructions announced or withdrawn after a mount; omp 19.3 and older rewrote the
  * system prompt instead) and `python-memory-notice` (the eval Python kernel's
- * memory-release note, delivered the same way). A person
+ * memory-release note, delivered the same way) and, from omp 19.7,
+ * `image-description-notice` (the vision fallback's late description of an
+ * image, `display:false`, attributed to the agent). A person
  * never needs to read any of them, and each would otherwise add an "Engine
  * note" row to the chat. */
 const HIDDEN_CUSTOM_TYPES: Record<string, true> = {
@@ -103,6 +105,7 @@ const HIDDEN_CUSTOM_TYPES: Record<string, true> = {
   "eval-prelude-guide": true,
   "mcp-instructions-notice": true,
   "python-memory-notice": true,
+  "image-description-notice": true,
 };
 
 /**

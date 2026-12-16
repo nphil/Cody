@@ -17,6 +17,8 @@ export function openBank(config, bank) {
     },
     async recallEnhanced(query, limit) {
       if (String(query).includes("__hang__")) await new Promise(() => {});
+      // Echo what the worker handed omp's memory so a test can see the settings that reached it.
+      if (String(query).includes("__options__")) return [{ id: "options", content: JSON.stringify(config.providerOptions.embeddings), score: 1 }];
       const words = String(query).toLowerCase().split(/\W+/).filter((word) => word.length > 2);
       return read()
         .map((row) => ({ ...row, score: words.filter((word) => row.content.toLowerCase().includes(word)).length / Math.max(1, words.length) }))
