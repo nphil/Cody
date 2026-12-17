@@ -49,7 +49,7 @@ export const RUN_ON_WORKER_TOOL: RunOnWorkerDefinition = {
     properties: {
       command: {
         type: "string",
-        description: "The shell command, run with sh -c from the copy of `cwd` on the worker. Failures are reported through the exit code.",
+        description: "The shell command, run with sh -c from the copy of `cwd` on the worker. Failures are reported through the exit code. Omit it to list the workers and their toolchains instead.",
       },
       cwd: {
         type: "string",
@@ -84,7 +84,7 @@ export const RUN_ON_WORKER_TOOL: RunOnWorkerDefinition = {
         description: "Default true: when no worker can take the job now, run it on this server and say so. false: wait in the queue for a worker (up to 30 minutes) and never run it here.",
       },
     },
-    required: ["command"],
+    required: [],
   },
 };
 

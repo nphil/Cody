@@ -211,6 +211,9 @@ lib/
     native-gateway.ts  candidate ranking; CODY_PREVIEW_BASE_URL proxy
     engine-tools.ts  display/to-do MCP launch descriptors
     access.ts  authorizeDisplaySession()
+    shared-browser.ts  startSharedBrowser(): the shared browser's DevTools endpoint + sharedBrowserText()
+    shared-browser-definition.ts  SHARED_BROWSER_TOOL (no imports; omp extension and MCP bridge share it)
+    shared-browser-access.ts  sharedBrowserEnv(): the engine's CODY_SHARED_BROWSER_* (the chat's scratch token)
     csp.ts  buildContentSecurityPolicy() for proxy.ts
   forge/  code hosts: GitHub and Gitea
     config.ts  cody-forge.json: hosts, tokens, update source
@@ -273,6 +276,7 @@ lib/
   omp/extensions/cody-agent-switch.ts  one-shot model for the next helper start (`before_subagent_spawn`, omp 18.19+)
   omp/model-controls.test.mjs + omp/fixtures/model-controls/rpc-lab.mjs  omp 19.1 model-control proofs: recorded frames (`lib/fixtures/omp-19.1.0-{model,queue}-controls.json`, `omp-19.0.0-model-controls.json`) and a real omp child against a fake Anthropic server
   omp/extensions/cody-run-on-worker.ts  `run_on_worker` for the main chat AND helper agents (calls /api/internal/workers with CODY_WORKERS_*)
+  omp/extensions/cody-shared-browser.ts  `shared_browser` for the main chat AND helper agents (calls /api/internal/display with CODY_SHARED_BROWSER_*); lib/display/shared-browser-definition.ts is its one definition
   omp/engine-db.ts  engine database health service (check, guarded repair, push)
   usage/reading-age.ts  age of a usage reading from omp's own fetchedAt
   project-registry.ts  managed-project registry (projects.json)
@@ -627,6 +631,8 @@ Details: docs/agents/display-preview.md
 ### The shared browser (`lib/display/shared-browser.ts`)
 - `shared_browser` hands the agent the DevTools endpoint of the Chromium the human watches; published `mode: "stream"` (one candidate), never auto.
 - Raster, never H.264 — H.264 can degrade into a different Chromium, stranding the agent's endpoint.
+- One definition (`lib/display/shared-browser-definition.ts`, no imports), two doors: the omp EXTENSION `lib/omp/extensions/cody-shared-browser.ts` (main chat and helpers; `discoverable`, so one catalog line, never a schema; off for agents with neither `bash` nor `eval`; no `tool_call`/`tool_result` handler, it would veto `task.speculativeLaunch`) and `bin/cody-display-mcp.js` for ACP (`bin/cody-display-mcp.test.mjs` fails on drift). Both POST `/api/internal/display` with `shared: true` and read the route's `text` (`sharedBrowserText`); the chat comes from the scratch token, never the body.
+- omp's `tab.screenshot()` returns a PATH string (omp behaviour, undocumented in its prompt): the extension appends `OMP_SCREENSHOT_NOTE` to each result; never write its return value to a file.
 Details: docs/agents/display-preview.md
 
 ### Cross-session awareness (`lib/session-tools.ts`)
@@ -661,6 +667,7 @@ Details: docs/agents/usage-monitoring.md
 - Sibling Cargo path dependencies outside the repository are copied too: each sibling git repository whole, or only its crates when the whole would pass the 1 GiB / 100,000-file limit.
 - A worker beside Cody = Cody's image with entrypoint `docker/worker/cody-worker` (+ `listen.py`, template `docker/unraid-worker-template.xml`): Cody's home read-only, caches in its OWN list writable, sshd on a Unix socket. A remote worker's toolchains: `scripts/sync-worker-mirror.sh` (needs rsync both ends).
 Details: docs/agents/workers.md
+- `run_on_worker` with no `command` lists the workers (cores, memory, state, `tools`) from cached facts, no ssh (`lib/workers/list.ts`). omp only: `lib/workers/nudge.ts` + `cody-run-on-worker.ts` add ONE `Server busy…` line (as `additionalContext`) to a heavy local `bash`/`eval` command when load > cores, once per agent per 10 min, and only when a worker is on; the `tool_result` handler is lazy because omp cannot remove one (it vetoes `task.speculativeLaunch`).
 - Engines with a tool-call time limit (agy: 3 min) get `wait_for_worker_job`: the bridge hands a long job back after limit − 30 s and the job keeps running (`lib/workers/jobs.ts`). Details: docs/agents/workers.md.
 
 ### Statistics page (`lib/statistics/`, `components/statistics/`, `app/statistics/`)
@@ -864,6 +871,7 @@ Details: docs/agents/distill.md
 - Transcript route reads only needed bytes (`readSubagentTranscriptPage`), never the whole 14–21 MB file.
 - Helper-window tool-result images are deferred like the main chat's: pages carry url blocks to `subagents/[subagentId]/media?offset=&entryId=&index=` (`readSubagentTranscriptImage` reads one line; same `isDeferrableToolResultImage` index). A `blob:sha256:` ref in a helper line is NOT resolved by the page reader.
 - Validate ids as safe filename components with realpath confinement, not an AdjectiveNoun regex.
+- Helpers hold `shared_browser` through the omp extension (`cody-shared-browser.ts`; omp hands host tools to the main chat only): it opens the PARENT chat's browser (token = the chat's scratch folder), costs a helper with a shell one catalog line and a helper with no `bash`/`eval` nothing. `await tab.screenshot({})` returns a file PATH, not bytes: `Bun.write(file, await tab.screenshot())` writes path text into a `.png`; use `tab.screenshot({path})`. Details: docs/agents/display-preview.md.
 - Tier visibility: an expensive helper (`isExpensiveHelper`: heavy-task, deep-task, or `progress.modelRole` default/slow) shows one "Why this tier: …" line on its chip and at the top of its window, parsed from the assignment text Cody already holds (`parseTierReason`, no model call); a stated-nothing assignment shows "no reason given" in a muted warning, and nothing shows until the assignment text has arrived. The Subagents header totals cost per helper kind (`tierCostTotals`, one ellipsised line). Tests: `lib/helper-tier.test.mjs`, `ComposerPanels.test.mjs`.
 Details: docs/agents/subagents.md
 

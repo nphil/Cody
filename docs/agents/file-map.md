@@ -253,6 +253,12 @@ lib/
     engine-tools.ts    bundled display/to-do MCP launch descriptors: --mcp-config JSON for a
                        per-turn CLI, an ACP McpServerStdio for an ACP session
     access.ts          authorizeDisplaySession(): request auth for display routes
+    shared-browser.ts  startSharedBrowser(): the Chromium the human watches, its DevTools
+                       endpoint, and sharedBrowserText() (the one answer both doors give)
+    shared-browser-definition.ts  SHARED_BROWSER_TOOL: name, words, arguments (no imports;
+                       lib/omp/extensions/cody-shared-browser.ts and bin/cody-display-mcp.js share it)
+    shared-browser-access.ts  sharedBrowserEnv(): CODY_SHARED_BROWSER_ENDPOINT/TOKEN for an
+                       omp engine (the chat's scratch-folder capability; helpers inherit it)
     csp.ts             buildContentSecurityPolicy(): loopback + this host's
                        private LAN/CGNAT frame-src/connect-src for proxy.ts
   forge/               code hosts — GitHub and self-hosted Gitea:

@@ -219,10 +219,14 @@ async function main() {
   });
   server.registerTool("shared_browser", {
     title: "Open a shared browser",
-    description: "Open a URL in a browser the user WATCHES LIVE in Cody's Preview panel, and get back a DevTools endpoint to drive it with. Use this instead of your own headless browser whenever you verify a web UI: the user sees every click as it happens and can take the mouse mid-run. Attach browser automation to the returned endpoint as a CDP url and drive the tab that is already open. Loopback URLs only.",
+    description:
+      "Open a URL in the browser the user WATCHES LIVE in Cody's Preview panel and get its DevTools endpoint to drive it. "
+      + "Use it, not your own headless browser, whenever you verify a web UI: the user sees every click and navigation as it happens and can take the mouse mid-run. "
+      + "Helper agents can call it too; it is the same browser as the chat's. "
+      + "Attach browser automation to the returned endpoint as a CDP url and drive the tab that is already open. Loopback URLs only.",
     inputSchema: {
-      url: z.string().describe("Container-local http(s) URL, for example http://127.0.0.1:3000"),
-      title: z.string().max(160).optional().describe("Short label for the preview"),
+      url: z.string().describe("Container-local http(s) URL to open, for example http://127.0.0.1:3000"),
+      title: z.string().max(160).optional().describe("Optional short preview title."),
     },
   }, async (input) => {
     try {
@@ -237,7 +241,9 @@ async function main() {
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof body.error === "string" ? body.error : "HTTP " + response.status);
-      const text = `Shared browser is open at ${body.url} and streaming to the user's Preview panel — they can watch and take the mouse at any time. Attach your browser automation to this CDP endpoint and drive the tab that is already open: ${body.endpoint}`;
+      // The server words the answer (lib/display/shared-browser.ts), so every engine reads the same text.
+      if (typeof body.text !== "string") throw new Error("Cody answered without a shared browser");
+      const text = body.text;
       return { content: [{ type: "text", text }], structuredContent: { url: body.url, endpoint: body.endpoint, requestId: body.requestId } };
     } catch (error) {
       return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to start a shared browser" }] };
@@ -391,7 +397,7 @@ async function main() {
       + "The result starts with the exit code and where it ran, then the last 200 lines of output; the whole output is saved to a file whose path is given. "
       + "Results copied back overwrite files in the workspace but never delete any.",
     inputSchema: {
-      command: z.string().describe("The shell command, run with sh -c from the copy of `cwd` on the worker. Failures are reported through the exit code."),
+      command: z.string().optional().describe("The shell command, run with sh -c from the copy of `cwd` on the worker. Failures are reported through the exit code. Omit it to list the workers and their toolchains instead."),
       cwd: z.string().optional().describe("Directory the command runs in. Default: this chat's workspace (a helper agent: its own directory). Relative paths resolve against the workspace; it must be inside the workspace or inside another git repository."),
       include: z.array(z.string()).optional().describe("Globs, relative to `cwd`, of the files to copy to the worker (for example [\"src/**\", \"package.json\"]). Default: every tracked and untracked-but-not-ignored file of the git repository (the whole repository, not only `cwd`): pass `include` for a big repository."),
       results: z.array(z.string()).optional().describe("Files or directories, relative to `cwd`, to copy back into the workspace when the command finishes, also when it fails (for example [\"dist\", \"target/release/app\"]). Default: none."),

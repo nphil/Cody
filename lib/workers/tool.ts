@@ -6,6 +6,7 @@ import type { WorkerArch } from "../machines/types";
 import { isRecord } from "../type-guards";
 import { workerScheduler } from "./live";
 import { localFits, runLocalCommand } from "./local";
+import { describeWorkers } from "./list";
 import { MAX_COMMAND_BYTES } from "./remote";
 import { DEFAULT_JOB_TIMING, runWorkerJob, type JobDeps, type JobRequest } from "./run";
 import { sshShell } from "./shell";
@@ -162,11 +163,13 @@ function liveDeps(): JobDeps {
 }
 
 /**
- * Run one `run_on_worker` call for any harness. Never rejects: whatever went
+ * Run one `run_on_worker` call for any harness (with no `command`: list the workers). Never rejects: whatever went
  * wrong is the text the agent reads.
  */
 export async function runOnWorker(rawArgs: unknown, ctx: RunOnWorkerContext): Promise<RunOnWorkerResult> {
   try {
+    // No `command` at all: the agent is asking which workers there are.
+    if (isRecord(rawArgs) && (rawArgs.command === undefined || rawArgs.command === null)) return { text: describeWorkers(), isError: false };
     const parsed = parseRunOnWorkerArgs(rawArgs);
     if (!parsed.ok) return { text: parsed.message, isError: true };
     return await runWorkerJob(parsed.value, ctx, liveDeps());

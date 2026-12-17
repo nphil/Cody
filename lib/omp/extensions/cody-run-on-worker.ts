@@ -13,10 +13,18 @@
 // Helpers without a shell (read-only scouts and reviewers) are refused: the
 // tool runs commands, so it must not be a way around their missing `bash`.
 //
-// This file registers NO `tool_call` / `tool_result` handler: omp turns off
-// `task.speculativeLaunch` while any extension has one (see the disk-budget
-// note in AGENTS.md).
+// Just-in-time nudge (lib/workers/nudge.ts): once the host's load has been seen
+// above its core count, ONE `tool_result` handler adds a single line to the
+// result of a heavy local `bash`/`eval` command, at most once per agent per 10
+// minutes, and only when a worker is switched on. A `tool_call`/`tool_result`
+// handler turns off `task.speculativeLaunch` for the rest of the process, and
+// omp has no way to remove a handler, so it is registered lazily like the
+// disk-budget one (see the note in AGENTS.md): a quiet server costs nobody
+// that feature, and the handler does nothing again once the load drops.
+import { readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { RUN_ON_WORKER_TOOL } from "../../workers/definition";
+import { createNudge, isHeavyCommand, nudgeLine, shellTextOf, type NudgeDeps } from "../../workers/nudge";
 
 // -- what the extension needs from omp (a structural subset, so tests can fake it) --
 
@@ -38,16 +46,24 @@ interface ToolDefinition {
   approval: "read" | "write" | "exec";
   execute(toolCallId: string, params: unknown, signal: AbortSignal | undefined, onUpdate: Update | undefined, ctx: Context): Promise<ToolResult>;
 }
+type NudgeContext = { agent?: { id?: string } };
 export interface OmpApi {
   registerTool(tool: ToolDefinition): void;
   getActiveTools(): string[];
+  on(event: "before_agent_start" | "turn_start", handler: () => void): void;
+  on(event: "tool_result", handler: (event: { toolName?: string; input?: unknown }, ctx: NudgeContext) => Promise<{ additionalContext: string } | undefined>): void;
 }
 
 export interface Deps {
   /** CODY_WORKERS_ENDPOINT, CODY_WORKERS_SESSION, CODY_WORKERS_TOKEN: all three, or no tool. */
   env: Record<string, string | undefined>;
   fetch: typeof fetch;
+  /** The load reading of the nudge; the real /proc/loadavg and CPU count by default. */
+  load?: Pick<NudgeDeps, "readLoadavg" | "cpus" | "now">;
 }
+
+/** How long the "is a worker switched on" question may take before the nudge is skipped. */
+const WORKER_LIST_TIMEOUT_MS = 3000;
 
 function result(text: string, isError = false): ToolResult {
   return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
@@ -111,10 +127,46 @@ async function call(deps: Deps, params: unknown, signal: AbortSignal | undefined
   return outcome ?? result("The worker request ended without a result.", true);
 }
 
+const REAL_LOAD: NonNullable<Deps["load"]> = { readLoadavg: () => readFileSync("/proc/loadavg", "utf8"), cpus: availableParallelism, now: Date.now };
+
+/** Whether Cody has a worker switched on: the list call answers NO_WORKERS_TEXT (lib/workers/list.ts) when none is. */
+async function workerExists(deps: Deps): Promise<boolean> {
+  try {
+    const answer = await call(deps, {}, AbortSignal.timeout(WORKER_LIST_TIMEOUT_MS), undefined, undefined);
+    return !answer.isError && !answer.content[0]?.text.startsWith("No worker is switched on");
+  } catch {
+    return false;
+  }
+}
+
+/** See the header: the lazily added handler that nudges toward run_on_worker. */
+function offerNudge(pi: OmpApi, deps: Deps): void {
+  const nudge = createNudge(deps.load ?? REAL_LOAD);
+  let hooked = false;
+  const hook = (): void => {
+    if (hooked || !nudge.busy()) return;
+    hooked = true;
+    pi.on("tool_result", async (event, ctx) => {
+      const text = shellTextOf(event.toolName ?? "", event.input);
+      if (text === null || !isHeavyCommand(text)) return undefined;
+      const busy = nudge.busy();
+      const agent = ctx.agent?.id ?? "main";
+      if (!busy || !nudge.due(agent)) return undefined;
+      if (!pi.getActiveTools().includes(RUN_ON_WORKER_TOOL.name) || !(await workerExists(deps))) return undefined;
+      nudge.mark(agent);
+      return { additionalContext: nudgeLine(busy) };
+    });
+  };
+  pi.on("before_agent_start", hook);
+  // A turn that runs for hours sees no new prompt: this is where a server that gets busy during it is noticed.
+  pi.on("turn_start", hook);
+}
+
 export function createRunOnWorker(deps: Deps): (pi: OmpApi) => void {
   return (pi) => {
     // Outside a Cody chat there is nothing to call: offer no tool rather than one that always fails.
     if (!deps.env.CODY_WORKERS_ENDPOINT || !deps.env.CODY_WORKERS_SESSION || !deps.env.CODY_WORKERS_TOKEN) return;
+    offerNudge(pi, deps);
     pi.registerTool({
       name: RUN_ON_WORKER_TOOL.name,
       label: "Run on worker",
