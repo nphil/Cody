@@ -324,11 +324,69 @@ that never moves, which was the complaint that produced this.
   no explanation.
 - **Discoverability is the whole feature.** A capability nothing reaches for
   does not exist, so the instruction rides three places: the tool
-  DESCRIPTION (always in the schema, for every engine), the MCP declaration
-  in `bin/cody-display-mcp.js` (so an ACP engine gets the same tool through
-  `POST /api/internal/display` with `shared: true`), and a standing rule in
-  the operator's user-level `RULES.md`, which reaches every session and
-  subagent rather than only sessions that happen to read this file.
+  description (one catalog line for an omp agent, see below), the MCP
+  declaration in `bin/cody-display-mcp.js` (so an ACP engine gets the same
+  tool through `POST /api/internal/display` with `shared: true`), and a
+  standing rule in the operator's user-level `RULES.md`, which reaches every
+  session and subagent rather than only sessions that happen to read this
+  file.
+- **One definition, two doors.** The name, words and arguments live ONLY in
+  `lib/display/shared-browser-definition.ts` (`SHARED_BROWSER_TOOL`, a module
+  with no imports). omp engines get the tool as an EXTENSION
+  (`lib/omp/extensions/cody-shared-browser.ts`) for the main chat AND every
+  helper agent; ACP engines get it from `bin/cody-display-mcp.js`, which
+  repeats the text, and `bin/cody-display-mcp.test.mjs` fails on drift. It
+  was an omp host tool until omp's rule that host tools reach the main chat
+  only left helpers launching their own headless Chromium through `eval`,
+  so the human watched a copy that never moved. Minimal-profile chats load
+  no extensions and keep no tool, as before.
+- **One answer for both.** Both doors POST `{url, title, shared: true}` and
+  get `{accepted, requestId, url, endpoint, text}`; `text` is
+  `sharedBrowserText()` (`lib/display/shared-browser.ts`): the open browser,
+  the CDP endpoint to attach to, "a second tab is fine". The omp extension
+  appends only `OMP_SCREENSHOT_NOTE` (the trap below), because
+  `tab.screenshot` is omp's API, not ACP's.
+- **The chat comes from the token, never the body.** An omp engine starts
+  with `CODY_SHARED_BROWSER_ENDPOINT` and `CODY_SHARED_BROWSER_TOKEN`
+  (`lib/display/shared-browser-access.ts`, set in `lib/omp/rpc-process.ts`):
+  the same chat-scratch capability (`scratch:<key>`) the workers route uses,
+  so a helper, which inherits the environment, holds its parent chat's
+  identity. The route resolves the key to the live chat
+  (`findRpcSessionByScratch`) and starts the browser under THAT session id: a
+  helper's browser is the one in its parent's Preview panel, and a
+  `sessionId` in the body is ignored. No live chat for the key: 404 `Session
+  not found`. A URL that is not loopback: 400 `Preview URL must target
+  localhost or 127.0.0.1`, the same words for both doors (one validator).
+- **A catalog line, not a schema.** The extension registers the tool
+  `discoverable`: omp lists one line under "More commands" and the agent
+  runs `shared_browser --url …` through `bash`. Measured on omp 19.4.9
+  (`lib/omp/shared-browser-agents.test.mjs`, a real engine on a fake model;
+  tokens are an estimate at 3.6 characters each): the main chat carries +237
+  characters per request (about 65 tokens, in the stable system prompt, where
+  the old host tool's inventory notice cost about 460 characters in the
+  opening message); a helper with a shell +238; a helper with neither `bash`
+  nor `eval` (the bundled `scout`, `security-reviewer`) 0, because the
+  extension switches the tool off at `session_start` for it (omp would show it
+  there as a full top-level schema, with no shell to mount it from). The
+  extension registers no `tool_call` or `tool_result` handler, which would
+  veto omp's `task.speculativeLaunch`, and the line is in the launch prefix
+  that `lib/omp/restart-cache-prefix.test.mjs` pins.
+- **Trap: omp's `tab.screenshot()` returns a PATH, not bytes.** In omp's eval
+  browser `await tab.screenshot({})` saves the PNG to
+  `os.tmpdir()/omp-sshots-<id>.png` and returns that path string.
+  `Bun.write(file, await tab.screenshot())` (or `buf.data ?? buf`) writes a
+  `.png` whose content is the path text, and `read` then shows one line,
+  `/tmp/…/omp-sshots-….png`, instead of an image (seen in three helpers'
+  transcripts of 2026-12-16; real PNG reads in the same chats came back as
+  proper image blocks). `tab.screenshot({path:
+  "shot.png"})` writes the real bytes itself. This is omp's behaviour, and
+  its browser tool prompt does not document `path` or the return value
+  (checked in 19.4.9 and 19.7.0), so Cody cannot fix it in omp. Cody's image
+  deferral and blob refs are not involved. The cheapest fix on Cody's side is
+  the extension's `OMP_SCREENSHOT_NOTE` after every `shared_browser` result:
+  a helper that uses the shared browser has just been told, at the moment it
+  attaches, with no per-request cost. Helpers that launch their own browser
+  never see it; the proper fix is `path` in omp's prompt.
 - **The automation adopts the open tab.** `browser.open({app:{cdp_url}})`
   connects to the provider's Chromium and takes over the page it is already
   streaming; a second tab is fine too, since the provider streams the browser

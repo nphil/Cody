@@ -1751,7 +1751,7 @@ Auth model: `proxy.ts` lists them as public (no cookie, no login), so the creden
 
 | Route | Method | Tool it serves |
 | --- | --- | --- |
-| `/api/internal/display` | POST | publish a preview / display request; `shared: true` also starts the shared browser and returns its DevTools endpoint |
+| `/api/internal/display` | POST | publish a preview / display request; `shared: true` also starts the shared browser and returns `{requestId, url, endpoint, text}` (the DevTools endpoint and the words the agent reads). A scratch-folder capability (an omp engine's `shared_browser` extension, helpers included) names the live chat through `findRpcSessionByScratch` (404 `Session not found` when there is none); a session capability (the ACP bridge) names it directly |
 | `/api/internal/sessions` | POST | cross-chat awareness tools (find, read and list chats) |
 | `/api/internal/devices` | POST | hardware tools (payloads travel as base64, size-capped) |
 | `/api/internal/scheduled` | POST | scheduled-message tools |

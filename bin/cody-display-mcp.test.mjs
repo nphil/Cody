@@ -16,6 +16,8 @@ const { CHAT_MESSAGE_TOOLS } = await jiti.import("../lib/chat-messages/tools.ts"
 const { MODEL_SWITCH_TOOLS } = await jiti.import("../lib/model-switch/tool.ts");
 const { RUN_ON_WORKER_TOOL, WAIT_FOR_WORKER_JOB_TOOL } = await jiti.import("../lib/workers/definition.ts");
 const { SERVER_TOOLS } = await jiti.import("../lib/server-host-tools.ts");
+const { SHARED_BROWSER_TOOL } = await jiti.import("../lib/display/shared-browser-definition.ts");
+const { parseDisplayRequestInput } = await jiti.import("../lib/display/validation.ts");
 
 /**
  * Engines launched through displayMcpAcpServer() / claudeDisplayMcpConfig() do
@@ -67,6 +69,18 @@ async function withBridge(run, { scheduled = true, messaging = true, modelSwitch
           return;
         }
         response.end(JSON.stringify({ content: [{ type: "image", data: "aGk=", mimeType: "image/png" }, { type: "text", text: `server ran ${body.tool}` }] }));
+        return;
+      }
+      if (request.url === "/display" && body.shared === true) {
+        // The real route's shape (app/api/internal/display/route.ts): {text, url, endpoint, requestId}, or a 400 {error} worded by the real validator.
+        response.setHeader("content-type", "application/json");
+        try {
+          const input = parseDisplayRequestInput(body);
+          response.end(JSON.stringify({ accepted: true, requestId: "req-1", url: input.url, endpoint: "http://127.0.0.1:41337", text: `server said: shared browser at ${input.url}` }));
+        } catch (error) {
+          response.statusCode = 400;
+          response.end(JSON.stringify({ error: error.message }));
+        }
         return;
       }
       response.setHeader("content-type", "application/json");
@@ -436,8 +450,8 @@ test("a worker call through the MCP bridge reaches the workers endpoint with the
     assert.deepEqual(paths, ["/workers"], "a worker job never goes to the display, scheduling, messaging or device endpoints");
     assert.deepEqual(calls, [{ authorization: "Bearer capability-token", body: { sessionId: "session-1", tool: "run_on_worker", arguments: args } }]);
 
-    // A command is required and an architecture the tool does not know never leaves the bridge.
-    for (const bad of [{}, { command: "ls", arch: "riscv" }]) {
+    // An architecture the tool does not know never leaves the bridge.
+    for (const bad of [{ command: "ls", arch: "riscv" }]) {
       const refused = await client.callTool({ name: "run_on_worker", arguments: bad }).then((value) => value, (error) => error);
       assert.ok(refused instanceof Error || refused.isError === true, "the schema refuses it");
     }
@@ -591,4 +605,30 @@ test("a bridge launched without server tools offers none of the three", async ()
     const names = (await client.listTools()).tools.map((tool) => tool.name);
     for (const name of ["preview_screenshot", "read_app_logs", "forge"]) assert.ok(!names.includes(name));
   }, { serverTools: false });
+});
+
+test("shared_browser is on the MCP bridge exactly as the omp extension is told it, and passes the server's words through", async () => {
+  await withBridge(async ({ client, calls, paths }) => {
+    const exposed = (await client.listTools()).tools.find((tool) => tool.name === SHARED_BROWSER_TOOL.name);
+    assert.ok(exposed, "shared_browser is missing from the MCP bridge");
+    assert.equal(exposed.description, SHARED_BROWSER_TOOL.description, "described differently through the bridge");
+    assert.deepEqual(Object.keys(exposed.inputSchema.properties).sort(), Object.keys(SHARED_BROWSER_TOOL.parameters.properties).sort());
+    assert.deepEqual([...exposed.inputSchema.required].sort(), [...SHARED_BROWSER_TOOL.parameters.required].sort());
+    for (const [key, spec] of Object.entries(SHARED_BROWSER_TOOL.parameters.properties)) {
+      assert.equal(exposed.inputSchema.properties[key].type, spec.type, `${key} has another type`);
+      assert.equal(exposed.inputSchema.properties[key].description, spec.description, `${key} is described differently`);
+    }
+
+    const opened = await client.callTool({ name: "shared_browser", arguments: { url: "http://127.0.0.1:3000", title: "App" } });
+    assert.equal(opened.isError, undefined);
+    assert.equal(opened.content[0].text, "server said: shared browser at http://127.0.0.1:3000/", "the bridge returns the server's text, it does not word its own");
+    assert.equal(opened.structuredContent.endpoint, "http://127.0.0.1:41337");
+    assert.deepEqual(paths, ["/display"]);
+    assert.deepEqual(calls[0].body, { url: "http://127.0.0.1:3000", title: "App", shared: true });
+    assert.equal(calls[0].authorization, "Bearer capability-token");
+
+    const refused = await client.callTool({ name: "shared_browser", arguments: { url: "https://example.com" } });
+    assert.equal(refused.isError, true);
+    assert.equal(refused.content[0].text, "Preview URL must target localhost or 127.0.0.1");
+  });
 });

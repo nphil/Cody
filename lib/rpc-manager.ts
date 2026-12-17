@@ -7,7 +7,6 @@ import path from "path";
 import { getSessionOwner, renameSessionOwner, setSessionOwner } from "./auth/session-owners";
 import { ensureSessionScratch, listSessionScratch, noteScratchAlias, removeScratchDir, removeSessionScratch, touchSessionScratch } from "./disk/scratch";
 import { aliasDisplaySession, publishDisplayRequest } from "./display/bus";
-import { startSharedBrowser } from "./display/shared-browser";
 import { isLoopbackHost } from "./display/ladder";
 import { FORGE_HOST_TOOL } from "./forge/tool";
 import { getHarness } from "./harness";
@@ -394,18 +393,6 @@ const SERVER_HOST_TOOLS: HostToolDefinition[] = [PREVIEW_SCREENSHOT_TOOL, {
     },
     required: ["url"],
   },
-}, {
-  name: "shared_browser",
-  description:
-    "Open a URL in a browser the user WATCHES LIVE in Cody's Preview panel, and get back a DevTools endpoint to drive it with. Use this instead of launching your own headless browser whenever you verify a web UI: the user sees every click and navigation as it happens, and can take the mouse themselves mid-run. Attach your browser automation to the returned endpoint as a CDP url and operate the existing tab. Loopback URLs only.",
-  parameters: {
-    type: "object",
-    properties: {
-      url: { type: "string", description: "Container-local http(s) URL to open, for example http://127.0.0.1:3000" },
-      title: { type: "string", description: "Optional short preview title." },
-    },
-    required: ["url"],
-  },
 },
 READ_APP_LOGS_TOOL,
 // Cross-session awareness. A main chat is regularly asked what ANOTHER
@@ -427,9 +414,10 @@ READ_APP_LOGS_TOOL,
 // same schema-budget reason.
 ...MODEL_SWITCH_TOOLS.map(({ handler: _handler, ...tool }) => tool),
 FORGE_HOST_TOOL];
-// run_on_worker (lib/workers/) is deliberately NOT a host tool: omp offers host
-// tools to the main chat only, while an extension reaches helper agents too
-// (lib/omp/extensions/cody-run-on-worker.ts, via /api/internal/workers).
+// run_on_worker (lib/workers/) and shared_browser (lib/display/) are deliberately
+// NOT host tools: omp offers host tools to the main chat only, while an
+// extension reaches helper agents too (lib/omp/extensions/cody-run-on-worker.ts
+// via /api/internal/workers, cody-shared-browser.ts via /api/internal/display).
 /** Every tool the SERVER settles itself, so `handleFrame` routes its calls
  * here instead of to a browser. The sidebar's context tools are server-side
  * for the same reason the rest are: they read the filesystem and the session
@@ -808,8 +796,11 @@ export function buildEngineRpcLaunch(
       args.push("--extension", path.join(extensions, "cody-context-budget.ts"));
       args.push("--extension", path.join(extensions, "cody-on-demand-mcp.ts"));
       args.push("--extension", path.join(extensions, "cody-agent-switch.ts"));
-      // run_on_worker is an extension too, so the main chat and every helper agent get it; the smallest local profile keeps its two-tool schema.
-      if (opts.profile?.profileId !== "minimal") args.push("--extension", path.join(extensions, "cody-run-on-worker.ts"));
+      // run_on_worker and shared_browser are extensions too, so the main chat and every helper agent get them (omp offers host tools to the main chat only); the smallest local profile keeps its two-tool schema.
+      if (opts.profile?.profileId !== "minimal") {
+        args.push("--extension", path.join(extensions, "cody-run-on-worker.ts"));
+        args.push("--extension", path.join(extensions, "cody-shared-browser.ts"));
+      }
     }
     defaultsEnv = codyLaunchDefaultsEnv(opts.profile?.env?.PI_CONFIG_FILES ?? process.env.PI_CONFIG_FILES, packageRoot);
   }
@@ -2961,28 +2952,6 @@ export class AgentSessionWrapper {
           id,
           isError: true,
           result: { content: [{ type: "text", text: error instanceof Error ? error.message : "Invalid preview request" }] },
-        });
-      }
-      return;
-    }
-    if (toolName === "shared_browser") {
-      try {
-        const handle = await startSharedBrowser(this._sessionId, isRecord(event.arguments) ? event.arguments : {});
-        // The endpoint is only half the answer: automation that opens its own
-        // tab would be driving a surface nobody streams, so say plainly that
-        // the existing tab is the one on screen.
-        const text = [
-          `Shared browser is open at ${handle.request.source.url} and streaming to the user's Preview panel — they can see it and take the mouse at any time.`,
-          `Attach your browser automation to this CDP endpoint and drive the tab that is already open: ${handle.endpoint}`,
-          "Opening a second tab is fine — the user sees whatever that browser shows.",
-        ].join(" ");
-        this.sendHostToolResult({ type: "host_tool_result", id, result: { content: [{ type: "text", text }] } });
-      } catch (error) {
-        this.sendHostToolResult({
-          type: "host_tool_result",
-          id,
-          isError: true,
-          result: { content: [{ type: "text", text: error instanceof Error ? error.message : "Could not start a shared browser" }] },
         });
       }
       return;

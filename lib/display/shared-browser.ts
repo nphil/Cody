@@ -56,6 +56,21 @@ export async function startSharedBrowser(sessionId: string, input: Record<string
   return { request, endpoint };
 }
 
+/**
+ * What the agent is told once the browser is up. The endpoint is only half the
+ * answer: automation that opens its own tab would be driving a surface nobody
+ * streams, so it says plainly that the existing tab is the one on screen. One
+ * text for every engine: omp's extension (cody-shared-browser.ts) and the MCP
+ * bridge both return what /api/internal/display answers with.
+ */
+export function sharedBrowserText(handle: SharedBrowserHandle): string {
+  return [
+    `Shared browser is open at ${handle.request.source.url} and streaming to the user's Preview panel — they can see it and take the mouse at any time.`,
+    `Attach your browser automation to this CDP endpoint and drive the tab that is already open: ${handle.endpoint}`,
+    "Opening a second tab is fine — the user sees whatever that browser shows.",
+  ].join(" ");
+}
+
 /** The live shared browser for a session, or null when nothing is shared. */
 export function sharedBrowserEndpoint(sessionId: string): string | null {
   const provider = providerState().providers.get(sessionId);
