@@ -267,12 +267,35 @@ const COMPUTER_UNLOADED_TEXT =
  * `xd://<tool>`. An engine that does not report its version gets the older wording.
  */
 export function toolsRunAsCommands(version: unknown): boolean {
-  const match = typeof version === "string" ? /^(\d+)\.(\d+)/.exec(version) : null;
-  return match !== null && (Number(match[1]) > 19 || (Number(match[1]) === 19 && Number(match[2]) >= 1));
+  return engineAtLeast(version, 19, 1);
 }
 
-/** What the model is told about running a freshly mounted tool. Both routes also name the eval-namespace one (`mcp.evalNamespaces`, omp 19): the extension cannot read settings. */
-export function runToolText(commands: boolean, prefix: string, namespace: string): string {
+/**
+ * omp 19.8 folds an MCP server with more tools than `mcp.namespaceThreshold` into ONE bash command, `mcp-<server>`
+ * (subcommands `<group> <command>`), instead of one command per tool. 12 is the setting's default; the extension cannot
+ * read settings, so a server above it is described as folded and the wording keeps the per-tool route as the fallback.
+ */
+export const MCP_NAMESPACE_THRESHOLD = 12;
+
+/** Does this engine fold a big MCP server into one command (omp 19.8 and later)? An engine that does not report its version does not. */
+export function foldsLargeServers(version: unknown): boolean {
+  return engineAtLeast(version, 19, 8);
+}
+
+function engineAtLeast(version: unknown, major: number, minor: number): boolean {
+  const match = typeof version === "string" ? /^(\d+)\.(\d+)/.exec(version) : null;
+  return match !== null && (Number(match[1]) > major || (Number(match[1]) === major && Number(match[2]) >= minor));
+}
+
+/**
+ * What the model is told about running a freshly mounted tool. Both routes also name the eval-namespace one
+ * (`mcp.evalNamespaces`, omp 19): the extension cannot read settings. `folded` is a server omp 19.8 presents as ONE
+ * command (more tools than the namespace threshold).
+ */
+export function runToolText(commands: boolean, prefix: string, namespace: string, folded = false): string {
+  if (commands && folded) {
+    return `Run one as a bash command. This server has more than ${MCP_NAMESPACE_THRESHOLD} tools (the default of omp's mcp.namespaceThreshold setting), so omp presents it as ONE command, \`mcp-${namespace}\`: \`mcp-${namespace} --help\` lists its groups and commands, \`mcp-${namespace} <group> <command> --help\` (\`mcp-${namespace} <command> --help\` for one outside any group) shows the arguments, then \`mcp-${namespace} <group> <command> -j '<JSON arguments>'\` runs it. If this chat's tool command list shows one \`${prefix}<tool>\` command per tool instead, use those: \`${prefix}<tool> --help\`, then \`${prefix}<tool> -j '<JSON arguments>'\` (or call them like ordinary tools if that is how they are listed). If this chat exposes MCP servers as eval namespaces (the mcp.evalNamespaces setting) there is no such command: call ${namespace}.<tool>({...}), or ${namespace}.<group>.<command>({...}) for a grouped server, from eval instead, and read help://eval/${namespace} for the arguments.`;
+  }
   if (commands) {
     return `Run one as a bash command: \`${prefix}<tool> --help\` shows its arguments, then \`${prefix}<tool> -j '<JSON arguments>'\` runs it (if this chat lists them as ordinary tools instead, call them like any tool). If this chat exposes MCP servers as eval namespaces (the mcp.evalNamespaces setting) there is no such command: call ${namespace}.<tool>({...}) from eval instead, and read help://eval/${namespace} for the arguments.`;
   }
@@ -460,7 +483,7 @@ export function createOnDemandMcp(deps: Deps): (pi: OmpApi) => void {
           `Loaded "${server}": ${result.names.length} tools are mounted now, for the rest of this chat.` +
             (result.missing.length > 0 ? ` ${result.missing.length} of them are still being activated; retry in a moment if one is reported missing.` : "") +
             (result.clashes.length > 0 ? ` ${result.clashes.length} more are already provided by an MCP connection of the same name and were left alone.` : ""),
-          runToolText(toolsRunAsCommands(pi.pi?.VERSION), prefix, namespace),
+          runToolText(toolsRunAsCommands(pi.pi?.VERSION), prefix, namespace, foldsLargeServers(pi.pi?.VERSION) && result.names.length > MCP_NAMESPACE_THRESHOLD),
           `Tools: ${result.names.map((name) => (name.startsWith(prefix) ? name.slice(prefix.length) : name)).join(", ")}`,
         ];
         if (result.instructions) lines.push(`Server notes: ${result.instructions.slice(0, MAX_INSTRUCTIONS_CHARS)}`);

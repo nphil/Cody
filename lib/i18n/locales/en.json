@@ -1553,6 +1553,7 @@
   "messageView.noSummary": "(no summary)",
   "messageView.readFiles": "Read files",
   "messageView.sessionTransferLabel": "Session moved",
+  "messageView.btwInjectLabel": "btw → main",
   "messageView.showDetails": "Show details",
   "messageView.showExtensionMessage": "Show extension message",
   "messageView.taskSubagents": "Subagents",

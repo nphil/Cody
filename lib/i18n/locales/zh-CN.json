@@ -1553,6 +1553,7 @@
   "messageView.noSummary": "（无摘要）",
   "messageView.readFiles": "已读取的文件",
   "messageView.sessionTransferLabel": "会话已迁移",
+  "messageView.btwInjectLabel": "btw → 主会话",
   "messageView.showDetails": "显示详情",
   "messageView.showExtensionMessage": "显示扩展消息",
   "messageView.taskSubagents": "子代理",

@@ -7,6 +7,10 @@
 //   - the engine's own record, `details.toolCommands[]`, on the bash result (live frames and the session file);
 //   - for an MCP tool, whose command name starts `mcp__` (nothing else is called that), the command itself:
 //     all a call has before its result arrives, and all a reloaded history keeps.
+// omp 19.8 folds an MCP server with more than `mcp.namespaceThreshold` (12) tools into ONE command, `mcp-<server>`,
+// and runs a tool as `mcp-<server> <group> <command> …`. The record then names the tool (`mcp__<server>_<tool>`),
+// not the command, so only a record proves it: `mcp-` is a prefix other programs share, and a running call shows as
+// plain bash until its result lands.
 // Only a line that is ONE simple command counts, so a pipe or `; echo …` after the tool cannot dress up
 // arbitrary shell output as the tool's answer.
 import { isRecord } from "./type-guards";
@@ -32,6 +36,8 @@ export interface ToolCommandCall {
 const MAX_RECORDS = 8;
 const MAX_TOOL_CHARS = 128;
 export const MCP_COMMAND = /^mcp__[A-Za-z0-9_]+$/;
+/** omp 19.8's one command for a big MCP server: `mcp-` and the server's sanitized name (lowercase letters, digits, `_`). */
+const MCP_FOLDED_COMMAND = /^mcp-[a-z0-9_]+$/;
 
 /** `details.toolCommands` of a bash result (omp 19.1+), bounded: one record per tool command the shell ran. */
 export function toolCommandRecords(details: unknown): ToolCommandRecord[] {
@@ -111,9 +117,29 @@ function jsonArgsOf(words: readonly string[]): Record<string, unknown> | null {
 }
 
 /**
+ * The command after a folded server's subcommand path. The path is the tool's name split at its group
+ * (`mcp-x auth get_user`, `mcp-x auth_get_user` or, outside any group, `mcp-x status`; dashes read as underscores),
+ * so it is the one or two leading words that spell the tool. Anything else keeps the whole line after `mcp-x`.
+ */
+function foldedRest(command: string, words: readonly string[], recorded: string, line: string): string {
+  const afterCommand = line.slice(command.length).trim();
+  const member = recorded.slice(`mcp__${command.slice("mcp-".length)}_`.length);
+  const spelled = (count: number): boolean => words.length > count && words.slice(1, 1 + count).every((word) => !word.startsWith("-")) && words.slice(1, 1 + count).join("_").replaceAll("-", "_") === member;
+  const count = spelled(1) ? 1 : spelled(2) ? 2 : 0;
+  let rest = afterCommand;
+  for (let index = 1; index <= count; index += 1) {
+    const next = /^(\S+)(?:\s+|$)/.exec(rest);
+    if (!next || next[1] !== words[index]) return afterCommand; // quoted or escaped: not a plain path word, leave the line whole
+    rest = rest.slice(next[0].length);
+  }
+  return rest;
+}
+
+/**
  * The tool a bash call runs as a command, or null for any other call. `details` is the result's, when it has one.
- * With a record on the result it must be the only one and name the command's own first word; without one only an
- * MCP tool's own name proves it, which is all a running call and a reloaded history have.
+ * With a record on the result it must be the only one and name the command's own first word, or, for a folded
+ * `mcp-<server>` command, a tool of that server; without one only an MCP tool's own name proves it, which is all
+ * a running call and a reloaded history have.
  */
 export function toolCommandCall(toolName: string, input: unknown, details?: unknown): ToolCommandCall | null {
   if (toolName !== "bash" || !isRecord(input) || typeof input.command !== "string") return null;
@@ -121,8 +147,12 @@ export function toolCommandCall(toolName: string, input: unknown, details?: unkn
   const tool = words?.[0];
   if (!words || !tool) return null;
   const records = toolCommandRecords(details);
-  if (records.length > 0 ? records.length !== 1 || records[0].tool !== tool : !MCP_COMMAND.test(tool)) return null;
+  // `mcp-ha_mcp` runs a tool of that server, `mcp__ha_mcp_<tool>`.
+  const folded = records.length === 1 && MCP_FOLDED_COMMAND.test(tool) && MCP_COMMAND.test(records[0].tool) && records[0].tool.startsWith(`mcp__${tool.slice("mcp-".length)}_`);
+  if (records.length > 0 ? records.length !== 1 || (records[0].tool !== tool && !folded) : !MCP_COMMAND.test(tool)) return null;
   const line = input.command.trim();
   const split = line.search(/\s/);
-  return { tool, args: records[0]?.args ?? jsonArgsOf(words.slice(1)), rest: split === -1 ? "" : line.slice(split).trim() };
+  const args = records[0]?.args ?? jsonArgsOf(words.slice(1));
+  if (folded) return { tool: records[0].tool, args, rest: split === -1 ? "" : foldedRest(tool, words, records[0].tool, line) };
+  return { tool, args, rest: split === -1 ? "" : line.slice(split).trim() };
 }
