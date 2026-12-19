@@ -26,5 +26,13 @@ asynchronous) and replaced the direct SQL cursor read with `retentionCursorRows`
   TypeError; memory is then unavailable and turns carry on.
 - `lib/memory/real-omp.test.mjs` runs the worker against the INSTALLED omp on a throwaway store (retain, recall,
   retention cursor). It is part of every omp update audit: when it fails, adapt `worker.mjs` and the stand-in
-  package `lib/fixtures/memory/fake-omp/` together, so the stand-in keeps the shape of the real one.
+  package `lib/fixtures/memory/fake-omp/` together, so the stand-in keeps the shape of the real one. Run it with
+  the NEW binary's package (`CODY_OMP_BIN=<staging omp>`, or `CODY_MEMORY_OMP_DIR=<its package dir>`): without
+  them it tests the omp that is live, not the one being audited.
+- **Load order (omp 19.8+):** the worker imports `mnemopi/module.ts` and runs `loadMnemopi()` /
+  `loadMnemopiCore()` FIRST, then `config.ts`, `state.ts`, `content.ts`, `redact.ts`. In 19.8 `config.ts` and
+  `state.ts` reach pi-ai through omp's legacy shim; imported before the packages, Bun meets pi-ai half-evaluated in
+  that cycle and the worker dies with "Export named 'streamSimple' not found" (every ACP `recall`/`retain` answered
+  unavailable on 0.97.0, 2026-12-18). omp's own binary is one bundle with a fixed order and never sees it. Every
+  import and loader call is caught, so a future break ends in the plain sentence above, not a bare crash.
 
