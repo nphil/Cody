@@ -1,4 +1,4 @@
-import { EdlError, edlTimeouts, type EdlLink } from "./edl-link";
+import { DeviceRejection, EdlError, edlTimeouts, type EdlLink } from "./edl-link";
 import { cleanDeviceText, FIREHOSE_XML_LIMITS, isPaddingByte, parseFirehoseDocument, RawMessageWatch, scanFirehoseFrame, type SwallowedKind } from "./edl-xml";
 import type { HardwareContext, HardwareRisk } from "./flasher";
 import { throwIfAborted } from "./serial";
@@ -191,6 +191,8 @@ export interface WriteGrantSpec {
   readonly ranges?: readonly GrantedRange[];
   /** The one drive number `set-bootable` may name. */
   readonly drive?: number;
+  /** Who is sent nothing outside the ranges, as the declaration says it. Default: the programmer. */
+  readonly recipient?: string;
 }
 
 /**
@@ -209,6 +211,7 @@ export interface WriteGrant {
 
 interface GrantState {
   active: boolean;
+  readonly recipient: string;
   readonly kinds: ReadonlySet<WriteKind>;
   readonly sectorSize: number;
   readonly ranges: readonly GrantedRange[];
@@ -238,13 +241,27 @@ function authorise(name: string, attributes: Readonly<Record<string, string>>, g
     return;
   }
   const kind: WriteKind = name === "program" ? "program" : "erase";
-  if (!state.kinds.has(kind)) refuse(`<${name}> is not among what was declared (${[...state.kinds].join(", ")}).`);
-  if (Number(attributes.SECTOR_SIZE_IN_BYTES) !== state.sectorSize) refuse(`<${name}> uses ${attributes.SECTOR_SIZE_IN_BYTES}-byte sectors, but the declared write is in ${state.sectorSize}-byte sectors.`);
-  const start = Number(attributes.start_sector);
-  const count = Number(attributes.num_partition_sectors);
+  authoriseRange(`<${name}>`, kind, Number(attributes.start_sector), Number(attributes.num_partition_sectors), Number(attributes.SECTOR_SIZE_IN_BYTES), grant);
+}
+
+function authoriseRange(what: string, kind: WriteKind, start: number, count: number, sectorSize: number, grant: WriteGrant | undefined): void {
+  const state = grant ? GRANTS.get(grant) : undefined;
+  if (!state) refuse(`${what} would change the device and no write grant covers it. Cody writes only after it declared the exact sectors.`);
+  if (!state.active) refuse(`${what} would change the device, but the write grant it needs has ended.`);
+  if (!state.kinds.has(kind)) refuse(`${what} is not among what was declared (${[...state.kinds].join(", ")}).`);
+  if (sectorSize !== state.sectorSize) refuse(`${what} uses ${sectorSize}-byte sectors, but the declared write is in ${state.sectorSize}-byte sectors.`);
   if (!covered(state.ranges, start, count)) {
-    refuse(`<${name}> of sectors ${start}-${start + count - 1} lies outside the sectors declared (${describeRanges(state.ranges)}).`);
+    refuse(`${what} of sectors ${start}-${start + count - 1} lies outside the sectors declared (${describeRanges(state.ranges)}).`);
   }
+}
+
+/**
+ * For a protocol other than Firehose that writes sectors under a `WriteGrant`: throws a refusal unless `grant` is a live
+ * grant Cody issued, for `kind`, in `sectorSize`-byte sectors, whose declared ranges contain the `count` sectors from
+ * `start`. `what` names the command in the refusal.
+ */
+export function assertGrantCovers(what: string, kind: "program" | "erase", start: number, count: number, sectorSize: number, grant: WriteGrant | undefined): void {
+  authoriseRange(what, kind, start, count, sectorSize, grant);
 }
 
 function checkSpec(spec: WriteGrantSpec): GrantState {
@@ -271,7 +288,14 @@ function checkSpec(spec: WriteGrantSpec): GrantState {
       merged.push(range);
     }
   }
-  return { active: true, kinds, sectorSize: spec.sectorSize, ranges: Object.freeze(merged.map((range) => Object.freeze(range))), drive };
+  return {
+    active: true,
+    kinds,
+    sectorSize: spec.sectorSize,
+    ranges: Object.freeze(merged.map((range) => Object.freeze(range))),
+    drive,
+    recipient: spec.recipient ?? "The programmer",
+  };
 }
 
 function describeGrant(label: string, state: GrantState): string {
@@ -279,7 +303,7 @@ function describeGrant(label: string, state: GrantState): string {
   if (state.ranges.length > 0) {
     const verbs = ["program", "erase"].filter((kind) => state.kinds.has(kind as WriteKind)).map((kind) => (kind === "program" ? "write" : "erase")).join(" and ");
     const total = state.ranges.reduce((sum, range) => sum + range.sectors, 0);
-    lines.push(`Write grant for ${label}: Cody may ${verbs} only sectors ${describeRanges(state.ranges)} of the eMMC user area (physical partition 0; ${total} sectors of ${state.sectorSize} bytes in all). The programmer is sent nothing outside them while this operation runs.`);
+    lines.push(`Write grant for ${label}: Cody may ${verbs} only sectors ${describeRanges(state.ranges)} of the eMMC user area (physical partition 0; ${total} sectors of ${state.sectorSize} bytes in all). ${state.recipient} is sent nothing outside them while this operation runs.`);
   }
   if (state.drive !== undefined) lines.push(`Write grant for ${label}: Cody may set the bootable storage drive to ${state.drive} and nothing else.`);
   return lines.join("\n");
@@ -313,9 +337,9 @@ export async function grantWrites(context: HardwareContext, risk: HardwareRisk, 
 
 export type FirehoseAttributes = Readonly<Record<string, string>>;
 
-export class FirehoseRejection extends EdlError {
+export class FirehoseRejection extends DeviceRejection {
   constructor(readonly command: string, readonly logs: readonly string[], readonly attributes: FirehoseAttributes) {
-    super(`The programmer refused ${command}${logs.length > 0 ? `: ${logs.slice(-3).join(" | ")}` : " without saying why"}.`, "rejected");
+    super(`The programmer refused ${command}${logs.length > 0 ? `: ${logs.slice(-3).join(" | ")}` : " without saying why"}.`);
     this.name = "FirehoseRejection";
   }
 }

@@ -24,6 +24,8 @@ const { SetCard, CombineConfirm } = await jiti.import("./devices/ArtifactSetCard
 const { EdlBackupSets } = await jiti.import("./devices/EdlWorkflow.tsx");
 const { groupActivity, activityView } = await jiti.import("../lib/devices/activity-groups.ts");
 const { groupArtifactSets } = await jiti.import("../lib/devices/artifact-sets.ts");
+const { CatchOption } = await jiti.import("./devices/CatchOption.tsx");
+const { ConnectCard } = await jiti.import("./devices/ConnectCard.tsx");
 const { WirelessCard, RemoveConfirm, ForgetGuide } = await jiti.import("./devices/WirelessCard.tsx");
 const { WirelessRootRequests } = await jiti.import("./devices/WirelessRootRequests.tsx");
 const { WirelessShellOutput, WirelessShellReview } = await jiti.import("./devices/WirelessShell.tsx");
@@ -40,6 +42,20 @@ function operation(over = {}) {
 }
 const dumped = (index) => operation({ request: { target: `vendor_boot_${index}` }, progress: { phase: "read", completed: 8 * MB, total: 8 * MB, at: NOW } });
 const context = { manager: { cancel() {} }, now: NOW, locale: "en", showDevice: true, deviceLabel: () => "Lenovo QUSB__BULK (a long device name)", connected: () => true, planFor: () => undefined, filesOf: () => ({ setId: "set:x", count: 58, bytes: 3.5 * 1024 * MB }), openDetails() {}, showFiles() {}, acknowledge() {} };
+
+/** "Catch on power-on" where it lives now: under the USB tile of the Connect card (no device, and compact with a device) and on a MediaTek card's Commands tab, in each state. */
+function catchMarkup() {
+  const idle = { phase: "idle", targetId: null, expiresAt: null, catches: 0, last: null, ended: null };
+  const armed = { ...idle, phase: "armed", targetId: "mtk", expiresAt: Date.now() + 171_000 };
+  const failed = { ...armed, phase: "idle", expiresAt: null, catches: 1, last: { targetId: "mtk", at: NOW, dispatchMs: 4, vendorId: 0x0e8d, productId: 0x2000, error: "Device operations are not ready on this page yet." } };
+  const states = [idle, armed, failed, { ...idle, ended: "expired" }];
+  const capabilities = { secureContext: true, serial: false, usb: true, bluetooth: false, serialViaUsb: true, platform: "Android" };
+  const catching = (state) => ({ state, onArm() {}, onCancel() {}, onGrant: async () => {} });
+  return renderToStaticMarkup(React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 14 } }, ...states.flatMap((state, index) => [
+    React.createElement(ConnectCard, { key: `c${index}`, capabilities, compact: index % 2 === 1, connect: async () => {}, catching: catching(state) }),
+    React.createElement(CatchOption, { key: `o${index}`, catching: catching(state), label: "Catch the next power-on", defaultOpen: index === 0 }),
+  ])));
+}
 
 function markup() {
   const finished = Array.from({ length: 58 }, (_, index) => dumped(index));
@@ -91,7 +107,7 @@ test("at 300, 320, 360 and 480 px nothing scrolls sideways, nothing sticks out o
     return;
   }
   const stylesheet = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-  const body = markup();
+  const body = markup() + catchMarkup();
   const browser = await puppeteer.launch({ executablePath, headless: true, args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] });
   try {
     for (const width of [300, 320, 360, 480]) {

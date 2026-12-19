@@ -290,14 +290,41 @@ with a manifest (of every partition, or of the ones chosen), restore a whole set
 Everything above is **UNVERIFIED on hardware**: the checks in
 `docs/hardware-checklist.md` ("Qualcomm EDL") are what would settle it.
 
+## USB serial adapters and catch on power-on (Android Chrome)
+
+| Need | Cody | Status | Evidence |
+|------|------|--------|----------|
+| FTDI (FT232R/H/FT2232/FT4232/FT-X), CP210x, CH340/CH341 as a serial console or ROM-loader link on a browser without Web Serial | WebUSB drivers (`usb-serial-*.ts`) behind the same `kind: "serial"` transport as CDC-ACM: baud, 8N1, DTR/RTS, break (CP210x, CH34x) | **Done (implemented, host-tested; hardware evidence pending)** | `usb-serial.test.mjs`, `usb-serial-bridge.test.mjs`; register values UNVERIFIED on silicon |
+| Those adapters on Android Chrome (tablet kernel has `cdc_acm` and `ftdi_sio` only) | Works only after Latch's Hardware bridge unbinds the kernel driver and grants USB permission; the claim error and the no-serial notice say so | Done (messages); the bridge itself is a separate project | `android-hints.test.mjs` |
+| Catch a chip that only listens for a moment after power-up (MediaTek BootROM/Preloader `0e8d:0003` / `0e8d:2000`) | Devices panel "Wait for a device that powers on" (a row under the USB tile, and on a MediaTek card): armed 3 min, countdown, Cancel; read-only identify starts within 100 ms of the USB connect event | **Done (implemented, host-tested; hardware evidence pending)** | `catch.test.mjs` (fake clock, and through the real bridge with a fake MTK flasher) |
+| ADB `0e8d:201c`, Fastboot getvar/set_active/boot/flash/reboot, CDC-ACM on Android Chrome | unchanged: descriptor-based ADB, protocol-level Fastboot | Reviewed by reading, no code change; not run on Android | `adb*.test.mjs`, `fastboot-parity.test.mjs`, `cdc.test.mjs` |
+
 ## mtkclient (MediaTek)
+
+Protocol `mtk`, USB `0e8d:0003` (BootROM) and `0e8d:2000` (Preloader), both CDC-ACM (the transport wraps them as a serial link automatically). **One chip only: MT6768/MT6769 (MT8786), hardware code `0x0707`, eMMC, XFLASH download agent.** Any other hardware code is refused plainly before a package is sent, like the narrow `stm32` support. UFS, the older legacy DA protocol and the v6/XML DA are not supported.
+
+**Licensing and DA provenance (decision recorded with this work).** Cody is MIT and mtkclient is GPLv3. The protocol is implemented from the wire behaviour; mtkclient was read only as a behavioural reference and none of its code, tables or payloads were copied. Cody ships **no Download Agent, no preloader and no exploit payload**: the user chooses their own all-in-one DA package (and, from the boot ROM, their own preloader image) as session artifacts. The package is declared before it is sent, bound to its SHA-256, with "contains MT6768: yes/no" in the declaration. A DA runs arbitrary code on the device, and the device checks the signature itself. Test fixtures are synthetic.
+
+**Deliberately refused, with no override:** exploit payloads and boot-ROM security bypass (`payload`, `stage`, `crash`, `da` with a patched agent), serial-link/DA authorisation bypass (a device that asks for vendor authorisation is told "Cody does not bypass that"), `seccfg` unlock/lock, eFuse access, RPMB writes, writes to the eMMC boot areas or the preloader, writes to `nvram`, `nvdata`, `nvcfg`, `protect1`, `protect2`, `persist`, `proinfo`, `otp`, `seccfg`, raw-sector writes, and the agent's own format/memory/register commands (the command set Cody sends is a closed table; the only register write is the watchdog, once, at agent start).
 
 | PC command | Cody | Status | Evidence |
 |------------|------|--------|----------|
-| every command: `printgpt`, `r`/`rl`/`rf`, `w`/`wl`/`wf`, `e`/`ef`, `gettargetconfig`, `da`, `payload`, `stage`, `seccfg`, `crash`, `reset`, DA loading, preloader and BROM handshake (USB `0e8d:2000` / `0e8d:0003`) | none | **Not implemented (parked)** | There is no MediaTek protocol code in Cody. The work (preloader/BROM handshake, Download Agent loading, partition and GPT reads, writes) was scoped and deliberately set aside; nothing in this table claims it. mtkclient is GPLv3, so the plan must also record a licensing decision and DA provenance before any code lands. |
+| waiting for the device (`0e8d:0003`, `0e8d:2000`) | `device_list` shows an `mtk` candidate for that vendor/product pair with a CDC data interface holding one bulk IN and one bulk OUT endpoint; the handshake decides | Done (emulator-tested; hardware evidence pending) | `client.test.mjs` (candidate rule; `0e8d:201c` stays ADB), `mtk-browser.test.mjs` |
+| preloader / BROM handshake, `gettargetconfig`, ME_ID/SOC_ID | `device_detect` protocol `mtk`: read-only; reports boot stage, hardware code, security flags (SBC/SLA/DAA) and ME_ID/SOC_ID; with `options.catch` the handshake byte is the first transfer (Devices panel "Catch on power-on") | Done (emulator-tested; hardware evidence pending) | `mtk-protocol.test.mjs`, `mtk.test.mjs`, `mtk-browser.test.mjs`, `catch.test.mjs` |
+| `da` / DA loading | `device_exec "connect"` with the user's all-in-one DA package as the artifact: parsed, the MT6768 entry chosen by hardware version, declared once with its SHA-256, then stage 1 and stage 2 sent; from the BootROM the user's preloader (`options.preloaderSha256`) supplies the memory settings. An agent that is already running is used as it is | Done (emulator-tested; hardware evidence pending) | `mtk.test.mjs`, `mtk-protocol.test.mjs` |
+| `printgpt` | `device_exec "printgpt"`: primary table and the real backup table at the end of the disk, both saved byte for byte | Done (emulator-tested; hardware evidence pending) | `mtk.test.mjs` |
+| `r PARTITION FILE`, `rl`, `rf`, `rs 0 N` | `device_dump` with `target` = the exact GPT partition name (optional sector-aligned `offset`/`length`), `boot1`/`boot2` (whole, read-only) or `user-area` with `options.sectors` only after the span check passed in the same operation. A full-disk set is `device_exec "backup"` | Done (emulator-tested; hardware evidence pending) | `mtk.test.mjs` |
+| `rl` + `printgpt` as one set, and its restore | `device_exec "backup"` / `"restore"`: the EDL flow (manifest, two reads that must agree, restore with identity check, pre-write safety copies, per-region readback, tables last) with the unit named by ME_ID + eMMC CID + disk GUID. **Difference from EDL:** partitions on the refused list are saved in the set but a restore never writes them; they must already be where the set has them in the device's table. A set taken while an agent was already running has no ME_ID and is not restorable | Done (emulator-tested; hardware evidence pending) | `mtk-backup.test.mjs` |
+| `w NAME FILE`, `wf` | `device_flash` protocol `mtk`: named GPT partition, image of the partition's exact size (or smaller with `options.pad`), saved and read twice first, one declaration, blocks with cancel between blocks, mandatory readback, POSSIBLY MODIFIED / UNVERIFIED wording as EDL | Done (emulator-tested; hardware evidence pending) | `mtk.test.mjs` |
+| USB speed switch (`0e8d:2000` to `0e8d:2001`), large blocks | Automatic at `connect`: a full-speed link is raised to high speed (announced departure, same unit reopened and CID-checked; `options.usbSpeed: "full"` opts out), reads in 16 MiB blocks and 512 KiB USB requests, writes in 8 MiB blocks. Read errors step down (16 MiB, 4 MiB, 512 KiB) and retry the same range; writes are never retried. No pipelining (single outstanding request). Result carries `details.transfer`; progress shows MB/s and time left | Done (emulator-tested; hardware evidence pending) | `mtk-speed.test.mjs`, `mtk-browser.test.mjs`, `client.test.mjs` |
+| `e NAME`, `ef` | `device_exec "erase"`: the same flow, done as a zero-fill through the write command (the agent's format command is never used), then read back and reported | Done (emulator-tested; hardware evidence pending) | `mtk.test.mjs` |
+| `reset` | `device_exec "reset"` (declared first; the agent powers the device off; the departure is announced) | Done (emulator-tested; hardware evidence pending) | `mtk.test.mjs` |
+| `payload`, `stage`, `crash`, `seccfg` unlock, SLA/DAA bypass, `fuse`, `rpmb` writes, `w` of boot1/boot2/preloader/identity partitions, raw `wl`/`ws`/`es`, `peek`/`poke` | none | **Refused** (see above) | `mtk-protocol.test.mjs`, `mtk.test.mjs` |
+| USB speed switch after the agent starts, UFS, other hardware codes, the v6 XML DA | none | Not implemented | refused or never attempted; the link stays at the speed the agent starts with |
+| driver install | none | **Browser limit** | Windows needs WinUSB on the MediaTek interface; Android needs the Latch Hardware bridge (unbind + permission) |
 
-Until that work is done, a MediaTek device can use only the protocols it
-exposes once running (ADB, fastboot) from the rows above.
+Everything above is **UNVERIFIED on hardware**: the checks in
+`docs/hardware-checklist.md` ("MediaTek") are what would settle it. Nothing runs against a real device without nphil's explicit trust grant for that device.
 
 ## Other bootloaders Cody covers
 
@@ -310,9 +337,7 @@ exposes once running (ADB, fastboot) from the rows above.
 
 ## Gaps to close next (in order of value for the owner's intent)
 
-1. **MediaTek** (preloader/BROM, DA, GPT read, partition read/write) behind the
-   existing device trust and declared-risk model, with a recorded licensing/DA-provenance decision.
-   Parked by the owner; nothing here claims it.
+1. **MediaTek on a real unit.** The MT6768 `mtk` protocol (including the USB speed switch, large transfer blocks, read step-down and MB/s progress) is implemented and emulator-tested only; the first run on hardware, with the checklist, is the next step. More chips and a legacy DA are not started.
 2. **Hardware evidence** for every row marked "implemented, host-tested" via
    `docs/hardware-checklist.md`, including the erase, eFuse, sparse-split,
    `update`, `stage`, DFU download/`leave`/`reset`, and adb

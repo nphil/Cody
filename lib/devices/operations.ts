@@ -18,6 +18,7 @@ import type { TunnelChannel } from "./tunnel";
 import { deviceArtifacts } from "./artifacts";
 import { dfuFlasher } from "./dfu";
 import { edlFlasher } from "./edl";
+import { mtkFlasher } from "./mtk";
 import { espFlasher } from "./esp";
 import { fastbootFlasher } from "./fastboot";
 import { geckoFlasher } from "./gecko";
@@ -1526,8 +1527,12 @@ export class DeviceOperationManager {
     }
     const identity = record.identity;
     const reacquire = this.transportProvider.reacquireHardwareTransport;
-    if (record.request.protocol === "adb" && (!identity || !reacquire)) {
-      throw new Error("ADB reconnect requires a stable granted-device identity.");
+    // adb and mtk wait for the SAME unit to come back (their devices re-enumerate on purpose); the others reopen what is there.
+    const byIdentity = record.request.protocol === "adb" || record.request.protocol === "mtk";
+    if (byIdentity && (!identity || !reacquire)) {
+      throw new Error(record.request.protocol === "mtk"
+        ? "The device has no stable identity (a USB serial number), so Cody cannot tell it from another when it comes back after a USB speed switch."
+        : "ADB reconnect requires a stable granted-device identity.");
     }
     // A device restarting its own daemon leaves the bus a moment after it is told to.
     // Taking the handle that is still attached would authenticate against the dying
@@ -1550,7 +1555,7 @@ export class DeviceOperationManager {
     };
     const attempt = this.openAttempt(record);
     const counter = newCounter(false);
-    const acquisition = this.provide(attempt, counter, (signal, onProgress) => record.request.protocol === "adb"
+    const acquisition = this.provide(attempt, counter, (signal, onProgress) => byIdentity
       ? reacquire!.call(this.transportProvider, record.request.deviceId, identity!, {
         ...requested,
         signal,
@@ -1971,5 +1976,6 @@ export function createDefaultPageOperationDelegate(
     stk500Flasher,
     dfuFlasher,
     edlFlasher,
+    mtkFlasher,
   ], pageTrustBook());
 }

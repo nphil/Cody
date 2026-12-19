@@ -15,7 +15,7 @@ import type { GptPartition, GptTable } from "./edl-gpt";
 import { EdlError } from "./edl-link";
 import { saharaLeave } from "./edl-sahara";
 import { describeIdentity, discoverDevice, inspectDevice, openFirehose, type EdlRun } from "./edl-session";
-import { erasePartition, flashPartition, setBootableDrive } from "./edl-write";
+import { EDL_BACKEND, eraseNamed, flashNamed, setBootableDrive } from "./edl-write";
 import type { Flasher, HardwareContext, HardwareRequest, HardwareResult, HardwareTransport } from "./flasher";
 import { throwIfAborted } from "./serial";
 
@@ -223,7 +223,7 @@ async function exec(run: EdlRun): Promise<HardwareResult> {
     case "printgpt": return printGpt(run);
     case "check": return checkDisk(run);
     case "reset": return reset(run);
-    case "erase": return erasePartition(run);
+    case "erase": return eraseNamed(run, EDL_BACKEND);
     case "backup": return backupSet(run);
     case "restore": return restoreSet(run);
     case "setbootablestoragedrive": return setBootableDrive(run);
@@ -344,7 +344,7 @@ async function runEdl(request: HardwareRequest, context: HardwareContext): Promi
       case "detect": return await detect(run);
       case "dump": return await dump(run);
       case "exec": return await exec(run);
-      case "flash": return await flashPartition(run);
+      case "flash": return await flashNamed(run, EDL_BACKEND);
       default: throw new EdlError(`EDL does not support ${request.action}.`, "refused");
     }
   } catch (error) {

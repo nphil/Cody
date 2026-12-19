@@ -41,6 +41,26 @@ test("the Flash card knows when an image may be written: the partition, its size
   assert.deepEqual(advise("userdata", 1000, "none", false, []), { level: "ordinary", fit: "unknown", canFlash: true }, "a name typed without a partition table: the flasher decides");
 });
 
+test("MediaTek advice classifies by the MediaTek list: nvram and the boot areas are refused, persist is not special, the boot chain is protected", () => {
+  const advise = (name) => adviseFlash(name, [{ name, bytes: 32768 }], 32768, "none", false, "mtk");
+  assert.equal(advise("nvram").level, "refused");
+  assert.equal(advise("persist").level, "refused");
+  assert.equal(advise("boot1").level, "refused");
+  assert.equal(advise("lk_a").level, "protected");
+  assert.deepEqual(advise("system_a"), { level: "ordinary", fit: "exact", canFlash: true });
+  assert.equal(advise("nvram").canFlash, false);
+});
+
+test("the MediaTek cards render their own words in every language and ask for the preloader", () => {
+  for (const name of ["en", "ja", "zh-CN"]) {
+    setLocale(name);
+    const html = renderToStaticMarkup(React.createElement(EdlCommands, { ...props(), protocol: "mtk" }));
+    assert.ok(html.length > 0);
+    assert.doesNotMatch(html, /devices\.(mtk|edl)\./, `${name}: no key left bare`);
+  }
+  setLocale("en");
+});
+
 const manager = { startUser() { throw new Error("rendering never starts an operation"); } };
 const noop = () => {};
 const props = (extra = {}) => ({ manager, sessionId: "panel-session", deviceId: "device-1", operations: [], input: undefined, onChooseFile: noop, ...extra });

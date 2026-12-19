@@ -5,10 +5,12 @@ import { useId, useMemo, useState } from "react";
 import type { DeviceOperationManager, DeviceOperationSnapshot } from "@/lib/devices/operations";
 import type { DeviceActivity, DeviceInfo } from "@/lib/devices/protocol";
 import type { DeviceArtifact } from "@/lib/devices/artifacts";
+import { isAndroidBrowser, selectUsbHint } from "@/lib/devices/android-hints";
 import { adbBannerState, availableGroups, deviceMode, formActions, offeredProtocols, type ActionGroup, type DeviceMode } from "@/lib/devices/ui-model";
 import { useI18n } from "@/lib/i18n";
 import { ActionForm } from "./ActionForm";
 import { ActivityLine } from "./ActivityLine";
+import { CatchOption, type CatchControls } from "./CatchOption";
 import { DeviceTerminal } from "./DeviceTerminal";
 import { FastbootCommand } from "./FastbootCommand";
 import { EdlBackup, EdlBackupSets, EdlCommands, EdlFlash } from "./EdlWorkflow";
@@ -61,6 +63,7 @@ function modeLabel(mode: DeviceMode, operations: readonly DeviceOperationSnapsho
     case "fastboot": return t("devices.modeFastboot");
     case "dfu": return t("devices.modeDfu");
     case "edl": return t("devices.modeEdl");
+    case "mtk": return t("devices.modeMtk");
     case "serial": {
       const chip = lastDetect(operations, "esp")?.chip;
       return typeof chip === "string" && chip ? t("devices.modeSerialChip", { chip }) : t("devices.modeSerial");
@@ -140,11 +143,13 @@ interface DeviceCardProps {
   selectedInputId: string | null;
   input: DeviceArtifact | undefined;
   onChooseFile: () => void;
+  /** Offered on a MediaTek card's Commands tab: catch the next power-on. */
+  catching?: CatchControls;
   onDisconnect: () => void;
 }
 
 /** One granted device: who it is, what mode it is in, and only the actions that mode supports. */
-export function DeviceCard({ sessionId, manager, device, activity, operations, selectedInputId, input, onChooseFile, onDisconnect }: DeviceCardProps): React.ReactElement {
+export function DeviceCard({ sessionId, manager, device, activity, operations, selectedInputId, input, onChooseFile, catching, onDisconnect }: DeviceCardProps): React.ReactElement {
   const { t } = useI18n();
   const baseId = useId();
   const mode = useMemo(() => deviceMode(device), [device]);
@@ -161,7 +166,8 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
   const adbCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "adb") ?? [];
   const fastbootCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "fastboot") ?? [];
   const serialCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "serial") ?? [];
-  const edlCandidate = device.protocolCandidates?.find((candidate) => candidate.protocol === "edl");
+  // Qualcomm EDL and MediaTek download-agent devices share the same workflow cards.
+  const downloadModes = (["edl", "mtk"] as const).filter((protocol) => protocols.includes(protocol)).map((protocol) => ({ protocol, candidate: device.protocolCandidates?.find((candidate) => candidate.protocol === protocol) }));
 
   const form = (group: ActionGroup) => manager && (
     <ActionForm key={group} sessionId={sessionId} manager={manager} device={device} group={group} protocols={protocols} selectedInputId={selectedInputId} onChooseFile={onChooseFile} />
@@ -174,6 +180,7 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
         return (
           <>
             <Facts device={device} mode={mode} t={t} />
+            {device.kind === "usb" && selectUsbHint({ android: isAndroidBrowser(), serialNumber: device.serialNumber }) === "no-serial" && <Notice tone="warning">{t("devices.hintNoSerial")}</Notice>}
             {device.kind === "ble" ? <Notice>{t("devices.bleAgentOnly")}</Notice> : (
               <>
                 {mode.id === "unknown-usb" && <Notice tone="warning">{t("devices.modeUnknownHint")}</Notice>}
@@ -208,7 +215,8 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
             {protocols.includes("fastboot") && (fastbootCandidates.length > 0 ? fastbootCandidates : [undefined]).map((candidate) => (
               <FastbootCommand key={candidate ? `${candidate.interfaceNumber}:${candidate.alternateSetting}` : "fastboot"} manager={manager} deviceId={device.id} label={device.label} interfaceNumber={candidate?.interfaceNumber} alternateSetting={candidate?.alternateSetting} input={input} showTitle={fastbootCandidates.length > 1} />
             ))}
-            {protocols.includes("edl") && <EdlCommands manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={edlCandidate?.interfaceNumber} alternateSetting={edlCandidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />}
+            {catching && downloadModes.some((mode) => mode.protocol === "mtk") && <CatchOption catching={catching} label={t("devices.catchRearm")} />}
+            {downloadModes.map((mode) => <EdlCommands key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
             {protocols.some((protocol) => formActions("commands", protocol).length > 0) && form("commands")}
           </>
         );
@@ -230,7 +238,7 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
           <>
             <Notice tone="warning">{t("devices.flashWarning")}</Notice>
             {form("flash")}
-            {protocols.includes("edl") && <EdlFlash manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={edlCandidate?.interfaceNumber} alternateSetting={edlCandidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />}
+            {downloadModes.map((mode) => <EdlFlash key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
           </>
         );
       case "backup":
@@ -238,8 +246,8 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
           <>
             <Notice>{t("devices.backupRestoreNote")}</Notice>
             {form("backup")}
-            {protocols.includes("edl") && <EdlBackup manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={edlCandidate?.interfaceNumber} alternateSetting={edlCandidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />}
-            {protocols.includes("edl") && <EdlBackupSets manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={edlCandidate?.interfaceNumber} alternateSetting={edlCandidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />}
+            {downloadModes.map((mode) => <EdlBackup key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
+            {downloadModes.map((mode) => <EdlBackupSets key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
           </>
         );
       case "ports":

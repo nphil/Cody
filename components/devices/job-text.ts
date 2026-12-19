@@ -54,7 +54,7 @@ type Unit = "partitions" | "files" | "items";
 
 /** What a job's items are called: partitions of a device that has them, files that are copied, otherwise just items. */
 function unitOf(job: Job): Unit {
-  if (job.protocol === "edl" || job.protocol === "fastboot" || job.protocol === "dfu") return job.action === "dump" || job.action === "flash" || job.action === "exec" ? "partitions" : "items";
+  if (job.protocol === "edl" || job.protocol === "mtk" || job.protocol === "fastboot" || job.protocol === "dfu") return job.action === "dump" || job.action === "flash" || job.action === "exec" ? "partitions" : "items";
   return job.action === "pull" || job.action === "push" ? "files" : "items";
 }
 

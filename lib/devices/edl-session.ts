@@ -1,4 +1,5 @@
 import { hashBlob } from "./blob-stream";
+import type { WritableDisk } from "./edl-disk";
 import { FirehoseSession, type FirehoseConfiguration, type FirehoseStorage } from "./edl-firehose";
 import { EdlError, EdlLink, edlTimeouts } from "./edl-link";
 import {
@@ -130,7 +131,7 @@ function loaderRisk(request: HardwareRequest, loader: LoaderInfo, identity: Saha
   };
 }
 
-export interface OpenedEdl {
+export interface OpenedEdl extends WritableDisk {
   readonly link: EdlLink;
   readonly firehose: FirehoseSession;
   readonly configuration: FirehoseConfiguration;
@@ -238,7 +239,20 @@ export async function openFirehose(run: EdlRun, spec: OpenSpec, loaderBlob: Blob
   const configuration = await firehose.configure();
   say(`Programmer configured: ${configuration.targetName ?? "unknown target"}, ${configuration.memoryName ?? "eMMC"}.`);
   const storage = await firehose.storageInfo();
-  return { link, firehose, configuration, storage, identity, loader: loaderSent, upload };
+  return {
+    link,
+    firehose,
+    configuration,
+    storage,
+    identity,
+    loader: loaderSent,
+    upload,
+    agent: "programmer",
+    unitSerial: identity?.serial ?? firehose.chipSerial?.replace(/^0x/, "") ?? null,
+    readSectors: (startSector, sectors) => firehose.readSectors(startSector, sectors, storage.sectorSize),
+    writeSectors: (grant, startSector, sectors, source, hooks) => firehose.writeSectors(grant, startSector, sectors, storage.sectorSize, source, hooks),
+    eraseSectors: (grant, startSector, sectors, hooks) => firehose.eraseSectors(grant, startSector, sectors, storage.sectorSize, hooks),
+  };
 }
 
 export type DeviceInState =

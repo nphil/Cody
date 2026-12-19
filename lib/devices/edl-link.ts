@@ -78,6 +78,18 @@ export class EdlError extends Error {
 }
 
 /**
+ * The device's own agent (a Firehose programmer, a MediaTek download agent) answered a request with a refusal of its
+ * own. The shared disk and write layers tell this from a transport fault: a refused read is a finding, a dropped
+ * transfer is not.
+ */
+export class DeviceRejection extends EdlError {
+  constructor(message: string) {
+    super(message, "rejected");
+    this.name = "DeviceRejection";
+  }
+}
+
+/**
  * A buffered duplex byte pipe over one lease's bulk endpoints. It also remembers
  * where each USB transfer ended: a protocol that frames its messages by transfer
  * (Firehose does: an XML answer is one transfer, raw sector data follows in the
@@ -100,8 +112,28 @@ export class EdlLink {
 
   private activeSignal: AbortSignal;
 
-  constructor(readonly transport: HardwareTransport, signal: AbortSignal) {
+  /**
+   * How many bytes one USB read asks for, and how many one USB write carries. Firehose keeps the defaults; the MediaTek
+   * session raises them (and lowers them again when a transfer fails). Only multiples of 512 are valid for bulk transfers.
+   */
+  readRequestBytes = EDL_READ_REQUEST_BYTES;
+  writeChunkBytes = EDL_WRITE_CHUNK_BYTES;
+
+  constructor(public transport: HardwareTransport, signal: AbortSignal) {
     this.activeSignal = signal;
+  }
+
+  /**
+   * Continues on a transport that replaced the old one because the device left the bus and came back (the USB speed
+   * switch). Whatever was buffered or in flight belonged to the old connection and is dropped.
+   */
+  useTransport(transport: HardwareTransport): void {
+    this.transport = transport;
+    this.start = 0;
+    this.end = 0;
+    this.transferEnds = [];
+    this.deviceEnds = [];
+    this.lastDeviceEnd = -1;
   }
 
   /** The signal that ends this link's transfers right now. */
@@ -190,7 +222,7 @@ export class EdlLink {
   async pull(timeoutMs: number): Promise<number | null> {
     throwIfAborted(this.activeSignal);
     const wait = Math.max(1, Math.min(MAX_TRANSPORT_TIMEOUT_MS, Math.ceil(timeoutMs)));
-    const chunk = await this.transport.read(EDL_READ_REQUEST_BYTES, wait, this.activeSignal);
+    const chunk = await this.transport.read(this.readRequestBytes, wait, this.activeSignal);
     throwIfAborted(this.activeSignal);
     if (!chunk) return null;
     if (chunk.byteLength === 0) {
@@ -201,7 +233,7 @@ export class EdlLink {
     this.append(chunk);
     this.received += chunk.byteLength;
     this.transferEnds.push(this.position + this.buffered);
-    if (chunk.byteLength < EDL_READ_REQUEST_BYTES) this.noteDeviceEnd();
+    if (chunk.byteLength < this.readRequestBytes) this.noteDeviceEnd();
     return chunk.byteLength;
   }
 
@@ -242,9 +274,9 @@ export class EdlLink {
 
   /** Writes to the device in bulk-sized pieces; stops at once when the operation is cancelled. */
   async write(bytes: Uint8Array): Promise<void> {
-    for (let offset = 0; offset < bytes.byteLength; offset += EDL_WRITE_CHUNK_BYTES) {
+    for (let offset = 0; offset < bytes.byteLength; offset += this.writeChunkBytes) {
       throwIfAborted(this.activeSignal);
-      const piece = bytes.subarray(offset, Math.min(bytes.byteLength, offset + EDL_WRITE_CHUNK_BYTES));
+      const piece = bytes.subarray(offset, Math.min(bytes.byteLength, offset + this.writeChunkBytes));
       await this.transport.write(piece, this.activeSignal);
       this.sent += piece.byteLength;
     }

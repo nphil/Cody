@@ -11,6 +11,7 @@ import type { DeviceOperationSnapshot } from "@/lib/devices/operations";
 import type { ActivityContext, DetailSubject, JobFiles } from "@/components/devices/activity-context";
 import { History, LiveJobs, NeedsYou } from "@/components/devices/ActivityFeed";
 import { ArtifactPanel, type RevealRequest } from "@/components/devices/ArtifactPanel";
+import type { CatchControls } from "@/components/devices/CatchOption";
 import { ConnectCard } from "@/components/devices/ConnectCard";
 import { DetailSheet } from "@/components/devices/DetailSheet";
 import { DeviceCard } from "@/components/devices/DeviceCard";
@@ -50,15 +51,16 @@ function PanelShell({ children, sheet }: { children: ReactNode; sheet: ReactNode
   );
 }
 
-export type DevicePanelViewProps = Pick<UseDeviceBridgeResult, "capabilities" | "devices" | "activity" | "attached" | "error" | "connect" | "disconnect" | "operationManager"> & { sessionId: string };
+export type DevicePanelViewProps = Pick<UseDeviceBridgeResult, "capabilities" | "devices" | "activity" | "attached" | "error" | "connect" | "disconnect" | "operationManager" | "catchState" | "armCatch" | "cancelCatch" | "grantCatch"> & { sessionId: string };
 
 /**
  * Everything the panel shows for a session that exists, from what the bridge reports. It reads top to bottom by how much
  * it needs the person: what waits for an answer (pinned), what is running, then the way to connect, the devices and
  * their actions, what already happened by day, and the files it made.
  */
-export function DevicePanelView({ sessionId, capabilities, devices, activity, attached, error, connect, disconnect, operationManager }: DevicePanelViewProps): React.ReactElement {
+export function DevicePanelView({ sessionId, capabilities, devices, activity, attached, error, connect, disconnect, operationManager, catchState, armCatch, cancelCatch, grantCatch }: DevicePanelViewProps): React.ReactElement {
   const { t, locale } = useI18n();
+  const catching: CatchControls = { state: catchState, onArm: armCatch, onCancel: cancelCatch, onGrant: grantCatch };
   const operations = useOperations(operationManager);
   const library = useArtifacts(sessionId);
   const { acknowledged, acknowledge } = useAcknowledged(sessionId);
@@ -166,7 +168,7 @@ export function DevicePanelView({ sessionId, capabilities, devices, activity, at
       <NeedsYou items={view.needsYou} ctx={ctx} />
       <LiveJobs jobs={view.live} ctx={ctx} />
 
-      <ConnectCard capabilities={capabilities} connect={connect} compact={devices.length > 0} />
+      <ConnectCard capabilities={capabilities} connect={connect} compact={devices.length > 0} catching={catching} />
       {/* Keyed on the chat: the form, a half-typed address and the "finish on the tablet" note never survive a switch. */}
       <WirelessCard key={sessionId} wireless={wireless} />
 
@@ -191,6 +193,7 @@ export function DevicePanelView({ sessionId, capabilities, devices, activity, at
                 selectedInputId={selectedInputId}
                 input={input}
                 onChooseFile={chooseFile}
+                catching={catching}
                 onDisconnect={() => void disconnect(device.id)}
               />
             ))}

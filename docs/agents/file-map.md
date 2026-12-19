@@ -588,6 +588,7 @@ lib/
 
 components/
   AppShell.tsx        layout + URL state + tab management
+  devices/CatchOption.tsx  "Catch on power-on" as one slim row (arm, countdown, cancel, first-time grant) inside ConnectCard and a MediaTek DeviceCard; no card of its own (lib/devices/catch.ts)
   devices/WirelessCard.tsx  Android wireless pairing, status, reconnect and forget
   devices/WirelessRootRequests.tsx  page-only approval of one exact Android command
   devices/WirelessShell.tsx  the chat owner's manual Android command and result

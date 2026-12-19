@@ -14,13 +14,15 @@ import {
   summarizeRegion,
   unitTag,
   progressReporter,
+  type DiskAccess,
   type RegionSummary,
   type StreamedRead,
+  type WritableDisk,
 } from "./edl-disk";
-import { FirehoseRejection, grantWrites, type BlockHooks } from "./edl-firehose";
+import { FirehoseRejection, grantWrites, type BlockHooks, type WriteGrantSpec } from "./edl-firehose";
 import type { GptPartition } from "./edl-gpt";
-import { EdlError, edlTimeouts } from "./edl-link";
-import { classifyEdlPartition } from "./edl-protect";
+import { DeviceRejection, EdlError, edlTimeouts, type EdlLink } from "./edl-link";
+import { classifyEdlPartition, type PartitionClass } from "./edl-protect";
 import { openFirehose, type EdlRun, type OpenedEdl } from "./edl-session";
 import type { HardwareResult } from "./flasher";
 import { throwIfAborted } from "./serial";
@@ -61,7 +63,7 @@ function messageOf(error: unknown): string {
  * block would take the next command it is sent for sector data). `stop` throws the
  * cancel; the block hooks call it before every block.
  */
-export async function duringWrites<T>(run: EdlRun, opened: OpenedEdl, body: (stop: () => void) => Promise<T>): Promise<T> {
+export async function duringWrites<T>(run: EdlRun, opened: { readonly link: Pick<EdlLink, "using"> }, body: (stop: () => void) => Promise<T>): Promise<T> {
   const { signal } = run.context;
   const cut = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -124,6 +126,10 @@ export interface InterruptionFacts {
   readonly tally: WriteTally;
   /** Where the previous contents are and how to put them back. */
   readonly where: string;
+  /** What the device's agent is called ("programmer"); default "programmer". */
+  readonly agent?: string;
+  /** How the device is brought back to a state that answers, after a cut-off block ("put the device into EDL mode again"); default EDL's. */
+  readonly recovery?: string;
 }
 
 /**
@@ -133,12 +139,14 @@ export interface InterruptionFacts {
  */
 export function interruption(run: EdlRun, error: unknown, facts: InterruptionFacts): unknown {
   const { verb, subject, totalSectors, tally, where } = facts;
+  const agent = facts.agent ?? "programmer";
+  const recovery = facts.recovery ?? "put it into EDL mode again";
   const cancelled = isCancel(error, run);
   const left = run.context.transport.connected?.() === false;
   const cause = (left ? "the device left the USB bus" : cancelled ? "the operation was cancelled" : messageOf(error)).replace(/[.\s]+$/, "");
   // A write may have changed something once a block's data was sent, even part of it, whatever the programmer then said; an
   // erase once its command went out and the programmer did not refuse it. Only a refusal before any data went out is "nothing".
-  const touched = tally.acknowledged > 0 || (tally.attempted && (verb === "write" || !(error instanceof FirehoseRejection)));
+  const touched = tally.acknowledged > 0 || (tally.attempted && (verb === "write" || !(error instanceof DeviceRejection)));
   const inFlight = tally.inFlight > 0 ? (verb === "write" ? `; a block of ${tally.inFlight} sector(s) was in flight, so it may be partly written` : `; the erase of the next ${tally.inFlight} sector(s) was in flight, so its outcome is unknown`) : "";
   const note = touched
     ? `POSSIBLY MODIFIED: the ${verb === "write" ? "write to" : "erase of"} ${subject} stopped (${cause}) after ${tally.acknowledged} of ${totalSectors} sectors were ${verb === "write" ? "acknowledged" : "erased"}${inFlight}. ${subject} now holds a mix of ${verb === "write" ? "the new data and its previous contents" : "erased and original contents"}. ${where}`
@@ -147,8 +155,8 @@ export function interruption(run: EdlRun, error: unknown, facts: InterruptionFac
   if (touched && tally.inFlight > 0 && cancelled && !left) {
     const waited = `The cancel arrived while ${verb === "write" ? "a block" : "an erase"} was in flight and it did not finish within ${edlTimeouts.cancelGrace / 1000} s, so it was cut off.`;
     run.say(verb === "write"
-      ? `${waited} The programmer may still be waiting for the rest of that block and would take the next command for data: unplug the device and put it into EDL mode again before doing anything else.`
-      : `${waited} Whether that erase completed is unknown: read the partition back before relying on it, and put the device into EDL mode again if the programmer stops answering.`);
+      ? `${waited} The ${agent} may still be waiting for the rest of that block and would take the next command for data: unplug the device and ${recovery} before doing anything else.`
+      : `${waited} Whether that erase completed is unknown: read the partition back before relying on it, and ${recovery} if the ${agent} stops answering.`);
   }
   return cancelled ? error : new EdlError(note, error instanceof EdlError ? error.kind : "protocol");
 }
@@ -157,11 +165,11 @@ interface FlashOptions {
   readonly pad: number | undefined;
 }
 
-function parseFlashOptions(options: Record<string, unknown> | undefined): FlashOptions {
+function parseFlashOptions(options: Record<string, unknown> | undefined, label: string): FlashOptions {
   if (!options) return { pad: undefined };
   const unknown = Object.keys(options).filter((key) => key !== "pad");
   if (unknown.length > 0) {
-    throw new EdlError(`EDL flash takes only options.pad ("zero" or "ff"); ${unknown.slice(0, 3).join(", ")} ${unknown.length === 1 ? "is" : "are"} not accepted.`, "refused");
+    throw new EdlError(`${label} flash takes only options.pad ("zero" or "ff"); ${unknown.slice(0, 3).join(", ")} ${unknown.length === 1 ? "is" : "are"} not accepted.`, "refused");
   }
   if (options.pad === undefined) return { pad: undefined };
   if (options.pad === "zero") return { pad: 0x00 };
@@ -185,7 +193,7 @@ export interface EscrowOptions {
  * the only way back, so it is not taken on one read's word. `what` names the range in the refusal ("boot_a", "the primary
  * partition table").
  */
-export async function escrowRange(run: EdlRun, opened: OpenedEdl, what: string, first: number, sectors: number, fileName: string, options: EscrowOptions = {}): Promise<StreamedRead> {
+export async function escrowRange(run: EdlRun, opened: DiskAccess, what: string, first: number, sectors: number, fileName: string, options: EscrowOptions = {}): Promise<StreamedRead> {
   const outcome = options.outcome ?? "written";
   let copy: StreamedRead;
   let later: string;
@@ -205,28 +213,61 @@ export async function escrowRange(run: EdlRun, opened: OpenedEdl, what: string, 
   return copy;
 }
 
-/** Saves what is in `part` now. */
-export function escrowPartition(run: EdlRun, opened: OpenedEdl, part: GptPartition, suffix: string, outcome: "written" | "erased" = "written"): Promise<StreamedRead> {
-  return escrowRange(run, opened, part.name, part.firstLba, part.sectors, `edl-${unitTag(opened)}-${fileNamePart(part.name)}.${suffix}.bin`, { outcome });
+/** What differs between one protocol's flash and erase of a named partition and another's: wording, safety class, how the device is opened and changed. */
+export interface WriteBackend {
+  /** The action's prefix and the saved files' prefix: "edl", "mtk". */
+  readonly protocol: string;
+  /** The protocol's name in a refusal: "EDL", "MediaTek". */
+  readonly label: string;
+  /** What the device's agent is called: "programmer", "download agent". */
+  readonly agent: string;
+  /** How the device is brought back to an agent that answers, after a block was cut off. */
+  readonly recovery: string;
+  readonly classify: (name: string) => PartitionClass;
+  /** Opens the device for a change: it is already running its agent. */
+  open(run: EdlRun): Promise<WritableDisk>;
+  /** Added to the declared write grant (who receives the sectors). */
+  readonly grant: Pick<WriteGrantSpec, "recipient">;
+  /** How an erase is carried out, for the declaration; and what its result is checked against. */
+  readonly eraseHow: string;
+  readonly eraseResult: string;
 }
 
-export async function flashPartition(run: EdlRun): Promise<HardwareResult> {
+export const EDL_BACKEND: WriteBackend = {
+  protocol: "edl",
+  label: "EDL",
+  agent: "programmer",
+  recovery: "put it into EDL mode again",
+  classify: classifyEdlPartition,
+  open: (run) => openFirehose(run, { identity: "try", loader: "never" }, undefined),
+  grant: {},
+  eraseHow: "with the programmer's erase command",
+  eraseResult: "What the partition holds afterwards depends on the chip: an eMMC erase may leave zeros, 0xFF, or only mark the blocks unused. After the erase Cody reads the partition back and reports what it actually reads as; it claims no particular value.",
+};
+
+/** Saves what is in `part` now. */
+export function escrowPartition(run: EdlRun, opened: DiskAccess, part: GptPartition, suffix: string, protocol: string, outcome: "written" | "erased" = "written"): Promise<StreamedRead> {
+  return escrowRange(run, opened, part.name, part.firstLba, part.sectors, `${protocol}-${unitTag(opened)}-${fileNamePart(part.name)}.${suffix}.bin`, { outcome });
+}
+
+export async function flashNamed(run: EdlRun, backend: WriteBackend): Promise<HardwareResult> {
   const { context, request, say } = run;
+  const { agent, label: protocolLabel } = backend;
   const name = requirePartitionName(request.target, "Flashing");
   if (request.offset !== undefined || request.length !== undefined) {
-    throw new EdlError("EDL flash writes a whole named partition; offset and length are not accepted. Nothing was written.", "refused");
+    throw new EdlError(`${protocolLabel} flash writes a whole named partition; offset and length are not accepted. Nothing was written.`, "refused");
   }
   const image = context.input;
   if (!image || image.size === 0) throw new EdlError("Flashing needs an image: choose the file to write in Files & backups. Nothing was written.", "refused");
-  const { pad } = parseFlashOptions(request.options);
-  const kind = classifyEdlPartition(name);
+  const { pad } = parseFlashOptions(request.options, protocolLabel);
+  const kind = backend.classify(name);
   if (kind.level === "refused") throw new EdlError(`${kind.reason} Nothing was written.`, "refused");
   const imageSha256 = await hashBlob(image);
   if (request.sha256 && request.sha256.toLowerCase() !== imageSha256) {
     throw new EdlError("The image's SHA-256 is not the one the request names. Nothing was written.", "refused");
   }
 
-  const opened = await openFirehose(run, { identity: "try", loader: "never" }, undefined);
+  const opened = await backend.open(run);
   const { sectorSize } = opened.storage;
   const { primary, part } = await locatePartition(opened, name, "written");
   const floor = await backupTableFloor(opened, primary);
@@ -244,13 +285,13 @@ export async function flashPartition(run: EdlRun): Promise<HardwareResult> {
   const tag = unitTag(opened);
 
   say(`Saving the current contents of ${name} before anything is changed.`);
-  const escrow = await escrowPartition(run, opened, part, "preflash");
+  const escrow = await escrowPartition(run, opened, part, "preflash", backend.protocol);
   const undo = `To undo this, flash that file back to ${name}.`;
   const backup = `Saved the whole ${name} partition (${describeRange(part.firstLba, part.sectors, sectorSize)}) as ${escrow.saved.fileId}, SHA-256 ${escrow.saved.sha256}, before any change, and checked that the file holds exactly those bytes. ${undo}`;
   say(backup);
 
   const grant = await grantWrites(context, {
-    action: "edl flash",
+    action: `${backend.protocol} flash`,
     target: name,
     sha256: imageSha256,
     offset: 0,
@@ -266,27 +307,26 @@ export async function flashPartition(run: EdlRun): Promise<HardwareResult> {
       kind.level === "protected" ? `PROTECTED: ${kind.reason}` : "",
       "After the write Cody reads the partition back and compares its SHA-256. A mismatch, or a read-back that cannot run, is reported together with where the previous contents are saved.",
     ].filter(Boolean).join("\n"),
-  }, { label: `flash ${name}`, sectorSize, kinds: ["program"], ranges: [{ startSector: part.firstLba, sectors: part.sectors }] });
+  }, { label: `flash ${name}`, sectorSize, kinds: ["program"], ranges: [{ startSector: part.firstLba, sectors: part.sectors }], ...backend.grant });
 
   const tally = newTally();
   const report = progressReporter(context, "write", part.bytes, `Writing ${name}`);
   say(`Writing ${name}: ${describeRange(part.firstLba, part.sectors, sectorSize)}.`);
   try {
-    await duringWrites(run, opened, (stop) => opened.firehose.writeSectors(
+    await duringWrites(run, opened, (stop) => opened.writeSectors(
       grant,
       part.firstLba,
       part.sectors,
-      sectorSize,
       padBytes > 0 ? paddedSource(image, pad!) : paddedSource(image, 0),
       tallyHooks(tally, stop, report, sectorSize),
     ));
   } catch (error) {
-    throw interruption(run, error, { verb: "write", subject: name, totalSectors: part.sectors, tally, where: `Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo}` });
+    throw interruption(run, error, { verb: "write", subject: name, totalSectors: part.sectors, tally, where: `Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo}`, agent, recovery: backend.recovery });
   } finally {
     grant.revoke();
   }
 
-  say(`The programmer acknowledged every block. Reading ${name} back to check it.`);
+  say(`The ${agent} acknowledged every block. Reading ${name} back to check it.`);
   let back: RegionSummary;
   try {
     back = await summarizeRegion(run, opened, part.firstLba, part.sectors, "verify", `Reading ${name} back`);
@@ -295,15 +335,15 @@ export async function flashPartition(run: EdlRun): Promise<HardwareResult> {
       say(`Cancelled before the read-back finished: the write to ${name} was acknowledged but is UNVERIFIED. Its previous contents are saved as ${escrow.saved.fileId}.`);
       throw error;
     }
-    if (!(error instanceof FirehoseRejection)) {
+    if (!(error instanceof DeviceRejection)) {
       throw new EdlError(`The write to ${name} was acknowledged, but reading it back failed (${messageOf(error)}). UNVERIFIED, and ${name} is POSSIBLY MODIFIED. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo}`, error instanceof EdlError ? error.kind : "protocol");
     }
-    const unverified = `UNVERIFIED: the programmer acknowledged the write to ${name} but would not read it back (${error.message}), so the write was not checked. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}).`;
+    const unverified = `UNVERIFIED: the ${agent} acknowledged the write to ${name} but would not read it back (${error.message}), so the write was not checked. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}).`;
     say(unverified);
     return { summary: unverified, verified: false, details: { partition: name, firstSector: part.firstLba, sectors: part.sectors, imageSha256, programSha256, backup: escrow.saved, readback: "refused" } };
   }
   if (back.sha256 !== programSha256) {
-    throw new EdlError(`READ-BACK MISMATCH on ${name}: the programmer acknowledged every block, but the partition reads back as SHA-256 ${back.sha256}, not ${programSha256}. ${name} is POSSIBLY MODIFIED and holds contents that were not verified. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo} Nothing was retried.`, "protocol");
+    throw new EdlError(`READ-BACK MISMATCH on ${name}: the ${agent} acknowledged every block, but the partition reads back as SHA-256 ${back.sha256}, not ${programSha256}. ${name} is POSSIBLY MODIFIED and holds contents that were not verified. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo} Nothing was retried.`, "protocol");
   }
   const summary = `Flashed ${name}: ${formatBytes(image.size)}${padBytes > 0 ? ` padded with ${pad === 0 ? "zeros" : "0xFF"} to ${formatBytes(part.bytes)}` : ""}, read back identical (SHA-256 ${back.sha256}). The previous contents are saved as ${escrow.saved.fileId}.`;
   say(summary);
@@ -336,20 +376,21 @@ export async function flashPartition(run: EdlRun): Promise<HardwareResult> {
  * region holds afterwards is REPORTED (all zero, all 0xFF, unchanged, mixed), never
  * assumed: an eMMC erase may leave either value, or only mark the blocks unused.
  */
-export async function erasePartition(run: EdlRun): Promise<HardwareResult> {
+export async function eraseNamed(run: EdlRun, backend: WriteBackend): Promise<HardwareResult> {
   const { context, request, say } = run;
+  const { agent, label: protocolLabel } = backend;
   const name = requirePartitionName(request.target, "Erasing");
   if (request.offset !== undefined || request.length !== undefined) {
-    throw new EdlError("EDL erase erases a whole named partition; offset and length are not accepted. Nothing was erased.", "refused");
+    throw new EdlError(`${protocolLabel} erase erases a whole named partition; offset and length are not accepted. Nothing was erased.`, "refused");
   }
   if (context.input || request.fileId || request.sha256) throw new EdlError("An erase takes no file. Nothing was erased.", "refused");
   if (request.options && Object.keys(request.options).length > 0) {
     throw new EdlError("An erase takes no options. Nothing was erased.", "refused");
   }
-  const kind = classifyEdlPartition(name);
+  const kind = backend.classify(name);
   if (kind.level === "refused") throw new EdlError(`${kind.reason} Nothing was erased.`, "refused");
 
-  const opened = await openFirehose(run, { identity: "try", loader: "never" }, undefined);
+  const opened = await backend.open(run);
   const { sectorSize } = opened.storage;
   const { primary, part } = await locatePartition(opened, name, "erased");
   const floor = await backupTableFloor(opened, primary);
@@ -358,37 +399,37 @@ export async function erasePartition(run: EdlRun): Promise<HardwareResult> {
   if (unsafe) throw new EdlError(`${unsafe} Cody never erases across a partition table or another partition. Nothing was erased.`, "refused");
 
   say(`Saving the current contents of ${name} before anything is changed.`);
-  const escrow = await escrowPartition(run, opened, part, "preerase", "erased");
+  const escrow = await escrowPartition(run, opened, part, "preerase", backend.protocol, "erased");
   const undo = `To undo this, flash that file back to ${name}.`;
   const backup = `Saved the whole ${name} partition (${describeRange(part.firstLba, part.sectors, sectorSize)}) as ${escrow.saved.fileId}, SHA-256 ${escrow.saved.sha256}, before any change, and checked that the file holds exactly those bytes. ${undo}`;
   say(backup);
 
   const grant = await grantWrites(context, {
-    action: "edl erase",
+    action: `${backend.protocol} erase`,
     target: name,
     offset: 0,
     length: part.bytes,
     backup,
     details: [
-      `Erase the partition ${name} with the programmer's erase command: ${describeRange(part.firstLba, part.sectors, sectorSize)} of the eMMC user area (physical partition 0).`,
+      `Erase the partition ${name} ${backend.eraseHow}: ${describeRange(part.firstLba, part.sectors, sectorSize)} of the eMMC user area (physical partition 0).`,
       `${describeStorage(opened)}. Disk GUID ${primary.table.header.diskGuid}.`,
       kind.level === "protected" ? `PROTECTED: ${kind.reason}` : "",
-      "What the partition holds afterwards depends on the chip: an eMMC erase may leave zeros, 0xFF, or only mark the blocks unused. After the erase Cody reads the partition back and reports what it actually reads as; it claims no particular value.",
+      backend.eraseResult,
     ].filter(Boolean).join("\n"),
-  }, { label: `erase ${name}`, sectorSize, kinds: ["erase"], ranges: [{ startSector: part.firstLba, sectors: part.sectors }] });
+  }, { label: `erase ${name}`, sectorSize, kinds: ["erase"], ranges: [{ startSector: part.firstLba, sectors: part.sectors }], ...backend.grant });
 
   const tally = newTally();
   const report = progressReporter(context, "erase", part.bytes, `Erasing ${name}`);
   say(`Erasing ${name}: ${describeRange(part.firstLba, part.sectors, sectorSize)}.`);
   try {
-    await duringWrites(run, opened, (stop) => opened.firehose.eraseSectors(grant, part.firstLba, part.sectors, sectorSize, tallyHooks(tally, stop, report, sectorSize)));
+    await duringWrites(run, opened, (stop) => opened.eraseSectors(grant, part.firstLba, part.sectors, tallyHooks(tally, stop, report, sectorSize)));
   } catch (error) {
-    throw interruption(run, error, { verb: "erase", subject: name, totalSectors: part.sectors, tally, where: `Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo}` });
+    throw interruption(run, error, { verb: "erase", subject: name, totalSectors: part.sectors, tally, where: `Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo}`, agent, recovery: backend.recovery });
   } finally {
     grant.revoke();
   }
 
-  say(`The programmer acknowledged the erase. Reading ${name} back to see what it holds now.`);
+  say(`The ${agent} acknowledged the erase. Reading ${name} back to see what it holds now.`);
   let back: RegionSummary;
   try {
     back = await summarizeRegion(run, opened, part.firstLba, part.sectors, "verify", `Reading ${name} back`);
@@ -397,10 +438,10 @@ export async function erasePartition(run: EdlRun): Promise<HardwareResult> {
       say(`Cancelled before the read-back finished: the erase of ${name} was acknowledged but its result is UNVERIFIED. Its previous contents are saved as ${escrow.saved.fileId}.`);
       throw error;
     }
-    if (!(error instanceof FirehoseRejection)) {
+    if (!(error instanceof DeviceRejection)) {
       throw new EdlError(`The erase of ${name} was acknowledged, but reading it back failed (${messageOf(error)}). UNVERIFIED, and ${name} is POSSIBLY MODIFIED. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}). ${undo}`, error instanceof EdlError ? error.kind : "protocol");
     }
-    const unverified = `UNVERIFIED: the programmer acknowledged the erase of ${name} but would not read it back (${error.message}), so its result was not checked. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}).`;
+    const unverified = `UNVERIFIED: the ${agent} acknowledged the erase of ${name} but would not read it back (${error.message}), so its result was not checked. Its previous contents are saved as ${escrow.saved.fileId} (SHA-256 ${escrow.saved.sha256}).`;
     say(unverified);
     return { summary: unverified, verified: false, details: { partition: name, firstSector: part.firstLba, sectors: part.sectors, backup: escrow.saved, readback: "refused" } };
   }
@@ -408,7 +449,7 @@ export async function erasePartition(run: EdlRun): Promise<HardwareResult> {
   const saved = `The previous contents are saved as ${escrow.saved.fileId}.`;
   const summary = state === "zero" ? `Erased ${name}: it now reads as all zero bytes (0x00) (SHA-256 ${back.sha256}). ${saved}`
     : state === "ff" ? `Erased ${name}: it now reads as all 0xFF bytes (SHA-256 ${back.sha256}). ${saved}`
-      : state === "unchanged" ? `UNCHANGED: the programmer acknowledged the erase of ${name}, but the partition still reads exactly as before. Some eMMC erase commands only mark blocks unused. ${saved}`
+      : state === "unchanged" ? `UNCHANGED: the ${agent} acknowledged the erase of ${name}, but the partition still reads exactly as before. Some eMMC erase commands only mark blocks unused. ${saved}`
         : `${name} was changed but not left uniform: it now reads as mixed contents, neither all zero nor all 0xFF (SHA-256 ${back.sha256}). Cody claims no particular erased value. ${saved}`;
   say(summary);
   return {
