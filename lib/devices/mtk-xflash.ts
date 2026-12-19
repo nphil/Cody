@@ -2,6 +2,7 @@ import { assertGrantCovers, type BlockHooks, type WriteGrant, type WriteSource }
 import { DeviceRejection, EdlError, type EdlLink } from "./edl-link";
 import { MtkError, mtkTimeouts } from "./mtk-brom";
 import { throwIfAborted } from "./serial";
+import { isTransferFault, ReadFault, type UsbSpeed } from "./transfer-throughput";
 
 /**
  * The MediaTek download agent's "XFLASH" protocol, as Cody speaks it once the user's DA package has been started.
@@ -67,29 +68,6 @@ export type EmmcPart = (typeof EMMC_PART)[keyof typeof EMMC_PART];
 const STORAGE_EMMC = 1;
 
 export const SECTOR_BYTES = 512;
-
-/** The USB speed the agent reports its link as running at. */
-export type UsbSpeed = "full" | "high" | "super" | "unknown";
-
-/**
- * A read was cut short by a fault in the transfer (a timeout or a transport error) and the agent was then brought back
- * to idle: the data of that block is not trustworthy, but the same read can be asked for again. It is only ever thrown
- * for reads, which change nothing.
- */
-export class ReadFault extends EdlError {
-  constructor(message: string, readonly cause: unknown) {
-    super(message, "timeout");
-    this.name = "ReadFault";
-  }
-}
-
-/** True for a fault that may be a passing glitch on the wire (a timeout, a failed USB transfer), not an answer, a cancel or an unplug. */
-export function isTransferFault(error: unknown, transport: { connected?(): boolean }): boolean {
-  if (error instanceof DeviceRejection) return false;
-  if (error instanceof EdlError) return error.kind === "timeout";
-  if (!(error instanceof Error) || error.name === "AbortError" || error.name === "NotFoundError") return false;
-  return transport.connected?.() !== false;
-}
 
 /** The download agent answered a command with an error status of its own. */
 export class DaRejection extends DeviceRejection {

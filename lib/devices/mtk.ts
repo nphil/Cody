@@ -17,8 +17,8 @@ import { eraseNamed, flashNamed } from "./edl-write";
 import type { Flasher, HardwareContext, HardwareRequest, HardwareResult, HardwareTransport } from "./flasher";
 import { mtkBackupSet, mtkRestoreSet } from "./mtk-backup";
 import { MtkError } from "./mtk-brom";
-import { describeIdentity, findPreloader, inspectDevice, MTK_BACKEND, openAgent, raiseUsbSpeed, transferLogOf, type MtkInputs } from "./mtk-session";
-import { withThroughput } from "./mtk-throughput";
+import { describeIdentity, findPreloader, inspectDevice, MTK_BACKEND, openAgent, raiseUsbSpeed, type MtkInputs } from "./mtk-session";
+import { transferLogOf, withThroughput } from "./transfer-throughput";
 import { Xflash } from "./mtk-xflash";
 import { throwIfAborted } from "./serial";
 

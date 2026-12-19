@@ -18,10 +18,10 @@ import {
   type BromIdentity,
 } from "./mtk-brom";
 import { containsMt6768, extractDramSettings, listChips, parseDaFile, selectEntry, type DaEntry, type DaFile } from "./mtk-da-file";
-import { DaRejection, EMMC_PART, ReadFault, SECTOR_BYTES, Xflash, writeUserSectors, zeroUserSectors, type ChipId, type EmmcInfo, type EmmcPart } from "./mtk-xflash";
-import { TransferLog, type SpeedSwitch } from "./mtk-throughput";
+import { DaRejection, EMMC_PART, SECTOR_BYTES, Xflash, writeUserSectors, zeroUserSectors, type ChipId, type EmmcInfo, type EmmcPart } from "./mtk-xflash";
 import { classifyMtkPartition } from "./mtk-protect";
 import { throwIfAborted } from "./serial";
+import { rememberTransfer, startLowerOnFullSpeed, steppedReader, TransferLog, type SpeedSwitch, type TransferLadder } from "./transfer-throughput";
 
 /**
  * Getting a talking MediaTek download agent out of whatever state the device is in.
@@ -35,13 +35,17 @@ import { throwIfAborted } from "./serial";
 
 /** Largest DA package or preloader Cody will read into memory. Packages for dozens of chips are around 1-2 MB. */
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
-/** The transfer log of each running operation, so its result can carry what the transfers did (see `transferLogOf`). */
-const transferLogs = new WeakMap<HardwareContext, TransferLog>();
-
-/** What this operation's transfers did: the speeds, the sizes in use, every step down. Undefined when no agent session was opened. */
-export function transferLogOf(context: HardwareContext): TransferLog | undefined {
-  return transferLogs.get(context);
-}
+/** The MediaTek ladder: sizes for the download agent's read and write commands, and the USB requests that carry them. */
+export const MTK_TRANSFER_LADDER: TransferLadder = {
+  profiles: [
+    // 16 MiB reads and 8 MiB writes in 512 KiB USB requests: a cancel still lands within about a second at high speed.
+    { name: "fast", readSectors: 32768, writeSectors: 16384, requestBytes: 512 * 1024 },
+    // The sizes the first MediaTek release used for every link (4 MiB reads, 2 MiB writes), with 256 KiB requests.
+    { name: "medium", readSectors: 8192, writeSectors: 4096, requestBytes: 256 * 1024 },
+    { name: "safe", readSectors: 1024, writeSectors: 512, requestBytes: 64 * 1024 },
+  ],
+  firstIndex: startLowerOnFullSpeed,
+};
 
 /** The byte the first-stage download agent sends once it has started. */
 const AGENT_STARTED = 0xc0;
@@ -255,9 +259,9 @@ async function describeAgent(run: EdlRun, link: EdlLink, xflash: Xflash, identit
     throw new MtkError("This device's download agent asks for a vendor authorisation (serial link authorisation) before it will read or write. Cody does not bypass that, and has no way to answer it. Nothing was read or changed.", "refused");
   }
   await xflash.negotiatePacketSizes();
-  const transfer = new TransferLog(link);
+  const transfer = new TransferLog(link, MTK_TRANSFER_LADDER);
   transfer.setSpeed(await xflash.usbSpeed());
-  transferLogs.set(run.context, transfer);
+  rememberTransfer(run.context, transfer);
   const chip = await xflash.chipId();
   if (chip.hwCode !== MT6768.hwCode && !MT6768.daHwCodes.includes(chip.hwCode)) {
     throw new MtkError(`The download agent reports hardware code 0x${chip.hwCode.toString(16)}; Cody supports only ${MT6768.name}. Nothing was read or changed.`, "refused");
@@ -272,32 +276,19 @@ async function describeAgent(run: EdlRun, link: EdlLink, xflash: Xflash, identit
   say(`Storage: eMMC ${emmc.productName ?? "unknown product"}, CID ${emmc.cid}, user area ${emmc.userBytes / SECTOR_BYTES} sectors (${emmc.userBytes} bytes), boot1 ${emmc.boot1Bytes}, boot2 ${emmc.boot2Bytes}, RPMB ${emmc.rpmbBytes} bytes.`);
 
   const readerFor = (part: EmmcPart): ((startSector: number, sectors: number) => AsyncGenerator<Uint8Array>) => {
-    return async function* readSectors(startSector: number, sectors: number): AsyncGenerator<Uint8Array> {
-      for (let done = 0; done < sectors;) {
-        throwIfAborted(run.context.signal);
+    return steppedReader({
+      transfer,
+      sectorBytes: SECTOR_BYTES,
+      signal: run.context.signal,
+      say: run.say,
+      assertInStep: () => {
         if (xflash.desynchronised) throw new MtkError("An earlier transfer was cut off, so the download agent is out of step. Power the device on again and run Connect.", "protocol");
-        const count = Math.min(transfer.profile.readSectors, sectors - done);
-        const pieces: Uint8Array[] = [];
-        const began = Date.now();
-        try {
-          // One block is one command; a cancel waits for it to finish so the agent is left idle.
-          await duringWrites(run, { link }, () => xflash.readBlock(part, (startSector + done) * SECTOR_BYTES, count * SECTOR_BYTES, (piece) => pieces.push(piece)));
-        } catch (error) {
-          // A read changes nothing, so a read that failed on the wire and left the agent idle is asked for again, in smaller
-          // pieces. Only reads: a write that fails is never repeated (it stays possibly modified).
-          if (!(error instanceof ReadFault)) throw error;
-          const where = `${EMMC_PART_NAME[part]} sectors ${startSector + done}-${startSector + done + count - 1}`;
-          const before = transfer.profile;
-          const next = transfer.stepDown(error.message, where);
-          if (!next) throw new MtkError(`The read of ${where} failed even at the smallest transfer size (${before.name}): ${error.message} The agent is idle; nothing was changed. Check the cable and port, or connect again with options.usbSpeed "full".`, "timeout");
-          run.say(`A read failed (${where}: ${error.message}). Stepping down from the ${before.name} to the ${next.name} transfer size (reads of ${next.readSectors * SECTOR_BYTES / 1024} KiB, USB requests of ${next.requestBytes / 1024} KiB) and reading the same sectors again.`);
-          continue;
-        }
-        transfer.noteRead(count * SECTOR_BYTES, Date.now() - began);
-        yield* pieces;
-        done += count;
-      }
-    };
+      },
+      // One block is one command; a cancel waits for it to finish so the agent is left idle.
+      readBlock: (start, count, sink) => duringWrites(run, { link }, () => xflash.readBlock(part, start * SECTOR_BYTES, count * SECTOR_BYTES, sink)),
+      where: (start, count) => `${EMMC_PART_NAME[part]} sectors ${start}-${start + count - 1}`,
+      exhausted: (where, step, message) => new MtkError(`The read of ${where} failed even at the smallest transfer size (${step}): ${message} The agent is idle; nothing was changed. Check the cable and port, or connect again with options.usbSpeed "full".`, "timeout"),
+    });
   };
   const storage = { sectorSize: SECTOR_BYTES, totalSectors: emmc.userBytes / SECTOR_BYTES, productName: emmc.productName, serialNumber: emmc.serial };
   const refuseWrite = (): never => {

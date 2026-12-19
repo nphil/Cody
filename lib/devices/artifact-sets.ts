@@ -11,6 +11,7 @@
 
 import type { ArtifactServerCopy, ArtifactSet, BackupScope, DeviceArtifact, SetSaveState } from "./artifact-model";
 import { labelWithSuffix } from "./artifact-names";
+import { ARTIFACT_PREFIX_PATTERN, isDownloadMode, type DownloadModeProtocol } from "./hardware-protocols";
 
 export type { ArtifactSet, SetSaveState } from "./artifact-model";
 
@@ -102,7 +103,7 @@ function join(group: Group, other: Group): void {
   group.label ??= other.label;
 }
 
-const EDL_NAME = /^(edl|mtk)-([A-Za-z0-9_.]+)-(.+)$/;
+const EDL_NAME = new RegExp(`^(${ARTIFACT_PREFIX_PATTERN})-([A-Za-z0-9_.]+)-(.+)$`);
 /** The manifest an EDL backup saves LAST, after every partition and both tables: a set holding it holds a backup that finished. */
 const EDL_BACKUP_MANIFEST = /^set-[0-9a-f]+\.manifest\.json$/;
 /** The files an EDL backup saves besides its partitions: the primary table, the backup table and the manifest (edl-backup.ts). */
@@ -127,7 +128,7 @@ export function holdsWholeBackup(names: readonly string[], scope: BackupScope): 
 function legacyFamily(name: string): Kind & { key: string; gap: number; unit?: string } {
   const match = EDL_NAME.exec(name);
   if (!match) return { key: "device", gap: SET_BURST_GAP_MS };
-  const [, protocol, unit, rest] = match as unknown as [string, "edl" | "mtk", string, string];
+  const [, protocol, unit, rest] = match as unknown as [string, DownloadModeProtocol, string, string];
   if (rest.startsWith("set-")) return { key: `${protocol}:${unit}:set`, gap: LEGACY_BACKUP_GAP_MS, unit, protocol, action: "exec", command: "backup" };
   if (rest.startsWith("restore-")) return { key: `${protocol}:${unit}:restore`, gap: LEGACY_BACKUP_GAP_MS, unit, protocol, action: "exec", command: "restore" };
   return { key: `${protocol}:${unit}`, gap: SET_BURST_GAP_MS, unit, protocol, action: "dump" };
@@ -172,7 +173,7 @@ function partitionClaim(group: Group): ArtifactSet["scope"] | undefined {
     const scope = group.scopes.get(id);
     if (!scope) {
       const kind = kindOf(files[0]!);
-      if ((kind.protocol !== "edl" && kind.protocol !== "mtk") || kind.action !== "exec" || !Object.hasOwn(TABLE_READING_COMMANDS, kind.command?.toLowerCase() ?? "")) return undefined;
+      if (!isDownloadMode(kind.protocol) || kind.action !== "exec" || !Object.hasOwn(TABLE_READING_COMMANDS, kind.command?.toLowerCase() ?? "")) return undefined;
       continue;
     }
     for (const name of scope.chosen) chosen.add(name);

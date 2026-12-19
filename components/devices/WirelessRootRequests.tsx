@@ -54,14 +54,14 @@ function RootRequest({ request, busy, onAnswer }: { request: WirelessRootRequest
 
 /**
  * Exact commands the agent wants to run on the paired tablet, with or without root.
- * The server keeps the command and expires or consumes each request; the page sends only the decision.
+ * The server keeps the command and expires or consumes each request; the page sends only the decision. Drawn inside Needs you.
  */
 export function WirelessRootRequests({ requests, busy, error, onAnswer }: { requests: readonly WirelessRootRequest[]; busy: boolean; error?: string; onAnswer: (requestId: string, decision: "approve" | "deny") => void }): React.ReactElement | null {
   if (requests.length === 0) return null;
   return (
-    <section aria-live="polite" aria-relevant="additions" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+    <div aria-live="polite" aria-relevant="additions" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       {requests.map((request) => <RootRequest key={request.id} request={request} busy={busy} onAnswer={onAnswer} />)}
       {error && <Notice tone="error" role="alert">{error}</Notice>}
-    </section>
+    </div>
   );
 }

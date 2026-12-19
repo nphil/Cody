@@ -1,11 +1,34 @@
-import type { HardwareProgress } from "./flasher";
-import type { EdlLink } from "./edl-link";
-import type { UsbSpeed } from "./mtk-xflash";
+import { DeviceRejection, EdlError, type EdlLink } from "./edl-link";
+import type { HardwareContext, HardwareProgress } from "./flasher";
+import { throwIfAborted } from "./serial";
+
+/** The USB speed a device reports its link as running at. */
+export type UsbSpeed = "full" | "high" | "super" | "unknown";
 
 /**
- * How big the transfers of a MediaTek session are, and the ladder it steps down when one fails. The default is the fastest
+ * A read was cut short by a fault in the transfer (a timeout or a transport error) and the device's loader was then
+ * brought back to idle: the data of that block is not trustworthy, but the same read can be asked for again. It is only
+ * ever thrown for reads, which change nothing.
+ */
+export class ReadFault extends EdlError {
+  constructor(message: string, readonly cause: unknown) {
+    super(message, "timeout");
+    this.name = "ReadFault";
+  }
+}
+
+/** True for a fault that may be a passing glitch on the wire (a timeout, a failed USB transfer), not an answer, a cancel or an unplug. */
+export function isTransferFault(error: unknown, transport: { connected?(): boolean }): boolean {
+  if (error instanceof DeviceRejection) return false;
+  if (error instanceof EdlError) return error.kind === "timeout";
+  if (!(error instanceof Error) || error.name === "AbortError" || error.name === "NotFoundError") return false;
+  return transport.connected?.() !== false;
+}
+
+/**
+ * How big the transfers of a session are, and the ladder it steps down when one fails. The default is the fastest
  * step the link supports: nothing about the speed is conservative unless a transfer actually fails. A transfer is one
- * command to the agent (read or write of `*Sectors` sectors) carried in USB requests of `requestBytes`.
+ * command to the device (read or write of `*Sectors` sectors) carried in USB requests of `requestBytes`.
  */
 export interface TransferProfile {
   readonly name: "fast" | "medium" | "safe";
@@ -17,16 +40,15 @@ export interface TransferProfile {
   readonly requestBytes: number;
 }
 
-export const TRANSFER_PROFILES: readonly TransferProfile[] = [
-  // 16 MiB reads and 8 MiB writes in 512 KiB USB requests: a cancel still lands within about a second at high speed.
-  { name: "fast", readSectors: 32768, writeSectors: 16384, requestBytes: 512 * 1024 },
-  // The sizes the first MediaTek release used for every link (4 MiB reads, 2 MiB writes), with 256 KiB requests.
-  { name: "medium", readSectors: 8192, writeSectors: 4096, requestBytes: 256 * 1024 },
-  { name: "safe", readSectors: 1024, writeSectors: 512, requestBytes: 64 * 1024 },
-];
+/** A protocol's steps, fastest first, and where a link of a given speed starts. */
+export interface TransferLadder {
+  readonly profiles: readonly TransferProfile[];
+  /** The first step for a link: a full-speed link (about 1 MB/s) starts one step lower so that a cancel never waits for many seconds. */
+  firstIndex(speed: UsbSpeed): number;
+}
 
-/** The first step for a link: a full-speed link (about 1 MB/s) starts one step lower so that a cancel never waits for many seconds. */
-export function firstProfileIndex(speed: UsbSpeed): number {
+/** The usual start: the top step, one lower on a full-speed link. */
+export function startLowerOnFullSpeed(speed: UsbSpeed): number {
   return speed === "full" ? 1 : 0;
 }
 
@@ -76,14 +98,14 @@ export class TransferLog {
   private readMs = 0;
 
   /** Nothing is changed on the link until the speed is known (`setSpeed`): the query that asks for it uses the link's defaults. */
-  constructor(private readonly link: EdlLink) {}
+  constructor(private readonly link: EdlLink, private readonly ladder: TransferLadder) {}
 
-  get profile(): TransferProfile { return TRANSFER_PROFILES[this.index]!; }
+  get profile(): TransferProfile { return this.ladder.profiles[this.index]!; }
 
   /** Takes the first step for `speed` (the link has just been looked at, or has just come back at a new speed). */
   setSpeed(speed: UsbSpeed): void {
     this.usbSpeed = speed;
-    if (this.stepDowns.length === 0) this.index = firstProfileIndex(speed);
+    if (this.stepDowns.length === 0) this.index = this.ladder.firstIndex(speed);
     this.apply();
   }
 
@@ -94,7 +116,7 @@ export class TransferLog {
 
   /** One step down for a failed read. False when this is already the last step. */
   stepDown(reason: string, where: string): TransferProfile | undefined {
-    const next = TRANSFER_PROFILES[this.index + 1];
+    const next = this.ladder.profiles[this.index + 1];
     if (!next) return undefined;
     this.stepDowns.push({ from: this.profile.name, to: next.name, reason, where });
     this.index += 1;
@@ -121,6 +143,65 @@ export class TransferLog {
       readMBPerSecond: this.readMs > 0 ? Math.round((this.readBytes / 1e6 / (this.readMs / 1000)) * 10) / 10 : null,
     };
   }
+}
+
+/** The transfer log of each running operation, so its result can carry what the transfers did (see `transferLogOf`). */
+const transferLogs = new WeakMap<HardwareContext, TransferLog>();
+
+export function rememberTransfer(context: HardwareContext, log: TransferLog): void {
+  transferLogs.set(context, log);
+}
+
+/** What this operation's transfers did: the speeds, the sizes in use, every step down. Undefined when no loader session was opened. */
+export function transferLogOf(context: HardwareContext): TransferLog | undefined {
+  return transferLogs.get(context);
+}
+
+/** What a stepped-down read needs from its protocol. */
+export interface SteppedReads {
+  readonly transfer: TransferLog;
+  readonly sectorBytes: number;
+  readonly signal: AbortSignal;
+  readonly say: (line: string) => void;
+  /** Throws when the loader is out of step and nothing more may be asked of it. */
+  assertInStep(): void;
+  /** One read command of `count` sectors from `start`, handing the pieces to `sink`; a cut-off the loader recovered from is a `ReadFault`. */
+  readBlock(start: number, count: number, sink: (piece: Uint8Array) => void): Promise<void>;
+  /** The region as the user reads it ("boot1 sectors 0-9"). */
+  where(start: number, count: number): string;
+  /** The error for a read that failed even at the last step. */
+  exhausted(where: string, step: TransferProfile["name"], message: string): Error;
+}
+
+/**
+ * The reader both download protocols use: each block is one command at the current step; a `ReadFault` (read changes
+ * nothing and the loader is idle) steps down and asks for the same sectors again. Writes are never repeated.
+ */
+export function steppedReader(reads: SteppedReads): (start: number, sectors: number) => AsyncGenerator<Uint8Array> {
+  const { transfer } = reads;
+  return async function* readSectors(start: number, sectors: number): AsyncGenerator<Uint8Array> {
+    for (let done = 0; done < sectors;) {
+      throwIfAborted(reads.signal);
+      reads.assertInStep();
+      const count = Math.min(transfer.profile.readSectors, sectors - done);
+      const pieces: Uint8Array[] = [];
+      const began = Date.now();
+      try {
+        await reads.readBlock(start + done, count, (piece) => pieces.push(piece));
+      } catch (error) {
+        if (!(error instanceof ReadFault)) throw error;
+        const where = reads.where(start + done, count);
+        const before = transfer.profile;
+        const next = transfer.stepDown(error.message, where);
+        if (!next) throw reads.exhausted(where, before.name, error.message);
+        reads.say(`A read failed (${where}: ${error.message}). Stepping down from the ${before.name} to the ${next.name} transfer size (reads of ${next.readSectors * reads.sectorBytes / 1024} KiB, USB requests of ${next.requestBytes / 1024} KiB) and reading the same sectors again.`);
+        continue;
+      }
+      transfer.noteRead(count * reads.sectorBytes, Date.now() - began);
+      yield* pieces;
+      done += count;
+    }
+  };
 }
 
 /** Progress is a transfer in bytes only above this size; below it a rate would flicker without telling anything. */

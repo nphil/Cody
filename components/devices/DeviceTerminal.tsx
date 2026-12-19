@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
+import { Select } from "@/components/ui/Select";
 import { useI18n } from "@/lib/i18n";
 import type { DeviceOperationManager, DeviceOperationSnapshot } from "@/lib/devices/operations";
 import type { SerialSignals } from "@/lib/devices/serial-monitor";
@@ -74,9 +75,16 @@ export function DeviceTerminal({ manager, deviceId, label, protocol = "adb", int
         <label htmlFor={inputId} style={{ flex: "1 1 160px", minWidth: 0, display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "var(--text-muted)" }}>{t("devices.terminalInput")}
           <input id={inputId} className="ui-focus-ring" value={input} onChange={event => setInput(event.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} style={inputStyle} />
         </label>
-        <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "var(--text-muted)" }}>{t("devices.terminalEnding")}
-          <select className="ui-focus-ring" value={ending} onChange={event => setEnding(event.target.value as keyof typeof endings)} style={{ ...inputStyle, width: "auto", background: "var(--bg-panel)" }}>{Object.keys(endings).map(key => <option key={key}>{key}</option>)}</select>
-        </label>
+        <div style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "var(--text-muted)" }}>
+          <span aria-hidden="true">{t("devices.terminalEnding")}</span>
+          <Select
+            aria-label={t("devices.terminalEnding")}
+            width={96}
+            value={ending}
+            onChange={(value) => setEnding(value as keyof typeof endings)}
+            options={(Object.keys(endings) as Array<keyof typeof endings>).map((key) => ({ value: key, label: key }))}
+          />
+        </div>
         <Button type="submit" tone="primary" disabled={!ready}>{t("devices.terminalSend")}</Button>
       </form>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{SPECIAL_KEYS.map(([key, data]) => <Button key={key} disabled={!ready} onClick={() => void send(data)}>{key}</Button>)}</div>

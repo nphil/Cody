@@ -118,7 +118,7 @@ export function ArtifactPanel({ sessionId, library, selectedInputId, onSelectInp
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <h3 style={sectionHeadingStyle}>{t("devices.artifacts")}</h3>
-        <p role="note" style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("devices.artifactEscrowNotice")}</p>
+        {sets.length > 0 && <p role="note" style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("devices.artifactEscrowNotice")}</p>}
       </div>
 
       {(storageError || error) && <Notice tone="error" role="alert">{storageError ?? error}</Notice>}
@@ -149,9 +149,11 @@ export function ArtifactPanel({ sessionId, library, selectedInputId, onSelectInp
         );
       })}
 
+      {sets.length === 0 && <p style={{ margin: 0, fontSize: 12, color: "var(--text-dim)" }}>{t("devices.artifactsEmpty")}</p>}
+
+      <Disclosure summary={`${t("devices.files.loadersAndFirmware")}${inputs.length > 0 ? ` · ${inputs.length}` : ""}`}>
       <div className="dv-inputs" aria-label={t("devices.files.inputs")} role="group">
         <div className="dv-inputs__head">
-          <h4 style={{ ...sectionHeadingStyle, flex: 1 }}>{t("devices.files.inputs")}{inputs.length > 0 ? ` · ${inputs.length}` : ""}</h4>
           <input
             ref={picker}
             type="file"
@@ -161,7 +163,7 @@ export function ArtifactPanel({ sessionId, library, selectedInputId, onSelectInp
               event.currentTarget.value = "";
             }}
           />
-          <Button id="device-files-choose" tone="primary" disabled={busy} icon={<Plus size={16} />} onClick={() => picker.current?.click()}>{t("devices.files.add")}</Button>
+          <Button id="device-files-choose" tone="primary" full disabled={busy} icon={<Plus size={16} />} onClick={() => picker.current?.click()}>{t("devices.files.add")}</Button>
         </div>
         {inputs.length === 0 ? (
           <p className="dv-inputs__empty"><Upload size={14} aria-hidden="true" /> {t("devices.dropFirmware")}</p>
@@ -203,8 +205,8 @@ export function ArtifactPanel({ sessionId, library, selectedInputId, onSelectInp
           <div style={{ fontSize: 12, lineHeight: 1.4, color: "var(--text-dim)" }}>{t("devices.authorizedPathHint")}</div>
         </Disclosure>
       </div>
+      </Disclosure>
 
-      {sets.length === 0 && inputs.length === 0 && <p style={{ margin: 0, fontSize: 12, color: "var(--text-dim)" }}>{t("devices.artifactsEmpty")}</p>}
     </section>
   );
 }

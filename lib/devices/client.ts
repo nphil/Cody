@@ -37,6 +37,7 @@ import { SessionConnectionPool, type RetainedSessionConnection } from "./session
 import { reconnectDelayMs } from "@/lib/stream-recovery";
 import { NO_CAPABILITIES, type BleServiceInfo, type BleTraceEvent, type DeviceActivity, type DeviceCapabilities, type DeviceClientFrame, type DeviceInfo, type DeviceKind, type DeviceOpName, type DeviceProtocolCandidate, type DeviceServerFrame, type UsbOpenResult } from "./protocol";
 import { cdcControlInterface, cdcSerialTransport } from "./cdc";
+import { ROCKUSB_INTERFACE, ROCKCHIP_VENDOR_ID } from "./rockchip-usb";
 import { MTK_AGENT_PRODUCT_ID, MTK_BROM_PRODUCT_ID, MTK_PRELOADER_PRODUCT_ID, MTK_VENDOR_ID } from "./mtk-brom";
 import { createUsbSerialDriver, USB_VENDOR_CLASS, usbSerialFamilyFor, usbSerialPickerFilters, usbSerialTransport, type UsbSerialDriver } from "./usb-serial";
 import { TunnelClient } from "./tunnel-client";
@@ -242,6 +243,11 @@ function usbProtocolCandidates(device: USBDevice): readonly DeviceProtocolCandid
         // also a "serial" candidate; listed first, it names the mode.
         if (device.vendorId === MTK_VENDOR_ID && (device.productId === MTK_BROM_PRODUCT_ID || device.productId === MTK_PRELOADER_PRODUCT_ID || device.productId === MTK_AGENT_PRODUCT_ID) && alternate.interfaceClass === 0x0a && hasBulkPair(alternate)) {
           candidates.push({ protocol: "mtk", interfaceNumber: iface.interfaceNumber, alternateSetting: alternate.alternateSetting });
+        }
+        // Rockchip MaskROM / Loader: a vendor interface of class 0xff, subclass 0x06, protocol 0x05 with a bulk pair. The subclass and
+        // protocol are what name it; an ADB or fastboot interface of the same vendor (0xff/0x42/...) never matches.
+        if (device.vendorId === ROCKCHIP_VENDOR_ID && alternate.interfaceClass === ROCKUSB_INTERFACE.class && alternate.interfaceSubclass === ROCKUSB_INTERFACE.subclass && alternate.interfaceProtocol === ROCKUSB_INTERFACE.protocol && hasBulkPair(alternate)) {
+          candidates.push({ protocol: "rockchip", interfaceNumber: iface.interfaceNumber, alternateSetting: alternate.alternateSetting });
         }
         if (protocol) candidates.push({ protocol, interfaceNumber: iface.interfaceNumber, alternateSetting: alternate.alternateSetting });
       }
@@ -2258,6 +2264,9 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         interfaceNumber,
         alternateSetting: selectedAlternate?.alternateSetting,
         connection: device,
+        // bcdUSB of the device descriptor (USB 2.0.1 is 0x0201): Rockchip tells its Loader mode from MaskROM by the lowest bit.
+        usbVersion: (device.usbVersionMajor << 8) | (device.usbVersionMinor << 4) | device.usbVersionSubminor,
+        ...(device.serialNumber ? { usbSerial: device.serialNumber } : {}),
         ...(dfu ? { dfu } : {}),
         read: async (length, timeoutMs, signal) => {
           if (!Number.isInteger(length) || length <= 0) throw new Error("USB read length must be a positive integer.");

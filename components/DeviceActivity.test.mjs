@@ -15,7 +15,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const { NeedsYou, LiveJobs, History } = await jiti.import("./devices/ActivityFeed.tsx");
 const { DetailSheet } = await jiti.import("./devices/DetailSheet.tsx");
-const { DeviceCard } = await jiti.import("./devices/DeviceCard.tsx");
+const { DeviceCard, TrustDetails } = await jiti.import("./devices/DeviceCard.tsx");
 const { groupActivity, activityView } = await jiti.import("../lib/devices/activity-groups.ts");
 const { setLocale } = await jiti.import("../lib/i18n/index.tsx");
 
@@ -361,17 +361,39 @@ const deviceCard = (level, over = {}, operations = []) => html(React.createEleme
   selectedInputId: null, input: undefined, onChooseFile() {}, onDisconnect() {},
 }));
 
-test("a device card shows how far the device is trusted, with Forget when it can be taken back, and nothing when the agent has not asked", () => {
+const menuItems = (markup) => [...markup.matchAll(/role="menuitem"[^>]*>(?:(?!<\/button>).)*?<span[^>]*>([^<]+)<\/span><\/button>/gs)].map((match) => match[1]);
+
+test("a device card says in its header whether the agent is trusted, with Forget in the menu when it can be taken back, and nothing when the agent has not asked", () => {
   const remembered = deviceCard("remembered");
   assert.match(remembered, />Trusted<\/span>/);
-  assert.ok(remembered.includes(`title="${escape(locales.en["deviceTrust.chipRememberedHint"])}"`));
-  assert.match(remembered, /<button[^>]*aria-label="Forget Lenovo Smart Display[^"]*"[^>]*>(?:(?!<\/button>).)*>Forget<\/span>/s);
-  assert.match(deviceCard("session"), />Trusted for now<\/span>/);
+  assert.ok(menuItems(remembered).includes("Forget"));
+  // "For now" is the detail: the header reads the same, the Details sheet says how long.
+  const session = deviceCard("session");
+  assert.match(session, />Trusted<\/span>/);
+  assert.doesNotMatch(session, /Trusted for now/);
+  assert.ok(menuItems(session).includes("Forget"));
   const declined = deviceCard("declined");
   assert.match(declined, />Agent blocked<\/span>/);
-  assert.doesNotMatch(declined, />Forget<\/span>/);
-  assert.doesNotMatch(deviceCard("none"), /Trusted|Agent blocked|Forget|deviceTrust\./);
-  assert.doesNotMatch(deviceCard("remembered", { device: { kind: "ble", protocolCandidates: undefined, services: [] } }), />Trusted<\/span>|Forget/);
+  assert.ok(!menuItems(declined).includes("Forget"));
+  const none = deviceCard("none");
+  assert.doesNotMatch(none, /Trusted|Agent blocked|deviceTrust\./);
+  assert.ok(!menuItems(none).includes("Forget"));
+  assert.ok(menuItems(none).some((label) => label.startsWith("Disconnect")) && menuItems(none).includes("Details"));
+  assert.doesNotMatch(deviceCard("remembered", { device: { kind: "ble", protocolCandidates: undefined, services: [] } }), />Trusted<\/span>/);
+});
+
+test("the Details sheet's trust section says the full thing: how long, why the agent is refused, and Forget with the device's name", () => {
+  const trust = (level, over = {}) => html(React.createElement(TrustDetails, { level, onForget() {}, busy: false, error: null, device: device(), t: (key, vars = {}) => (locales.en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => String(vars[name])), ...over }));
+  const remembered = trust("remembered");
+  assert.ok(remembered.includes(escape(locales.en["deviceTrust.chipRememberedHint"])));
+  assert.match(remembered, /<button[^>]*aria-label="Forget Lenovo Smart Display[^"]*"/);
+  const session = trust("session");
+  assert.ok(session.includes("Trusted for now") && session.includes(escape(locales.en["deviceTrust.chipSessionHint"])));
+  const declined = trust("declined");
+  assert.ok(declined.includes(escape(locales.en["deviceTrust.chipDeclinedHint"])));
+  assert.doesNotMatch(declined, /Forget/);
+  assert.equal(trust("none"), "");
+  assert.match(trust("remembered", { error: "no" }), /role="alert"/);
 });
 
 test("the device card no longer carries the activity: the title chips follow the operations, and the card holds only the device's actions", (t) => {

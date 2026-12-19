@@ -1,6 +1,5 @@
 "use client";
 
-import { Cable } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useDeviceBridge, type UseDeviceBridgeResult } from "@/hooks/useDeviceBridge";
@@ -12,13 +11,13 @@ import type { ActivityContext, DetailSubject, JobFiles } from "@/components/devi
 import { History, LiveJobs, NeedsYou } from "@/components/devices/ActivityFeed";
 import { ArtifactPanel, type RevealRequest } from "@/components/devices/ArtifactPanel";
 import type { CatchControls } from "@/components/devices/CatchOption";
-import { ConnectCard } from "@/components/devices/ConnectCard";
 import { DetailSheet } from "@/components/devices/DetailSheet";
-import { DeviceCard } from "@/components/devices/DeviceCard";
+import { DevicesSection } from "@/components/devices/DevicesSection";
+import { FilePickerSheet } from "@/components/devices/FilePickerSheet";
+import { SheetHostProvider, useSheetHostState } from "@/components/devices/PanelSheet";
 import { useAcknowledged, useNow } from "@/components/devices/hooks";
 import { isTerminalState, useOperations } from "@/components/devices/OperationList";
-import { Notice, sectionHeadingStyle } from "@/components/devices/ui";
-import { WirelessCard } from "@/components/devices/WirelessCard";
+import { Notice } from "@/components/devices/ui";
 import { WirelessRootRequests } from "@/components/devices/WirelessRootRequests";
 import { useArtifacts } from "@/components/devices/useArtifacts";
 
@@ -26,28 +25,41 @@ export interface DevicePanelProps {
   sessionId: string | null;
 }
 
-/** The title bar, the one scrolling column, and, over it, the detail sheet when one is open (the column is inert behind it). */
-function PanelShell({ children, sheet }: { children: ReactNode; sheet: ReactNode }): React.ReactElement {
+/**
+ * The title bar (with the bridge's state as a dot), the one scrolling column, and, over it, the sheets: the detail sheet
+ * here and every other sheet a card opens, drawn into the same place. The column is inert while any of them is open.
+ */
+function PanelShell({ children, sheet, attached }: { children: ReactNode; sheet: ReactNode; attached?: boolean }): React.ReactElement {
   const { t } = useI18n();
+  const host = useSheetHostState();
   return (
-    <section
-      aria-label={t("devices.title")}
-      className="device-panel"
-      style={{ position: "relative", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden", background: "var(--bg)" }}
-    >
-      <div
-        className="workspace-subtitle-bar"
-        style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" }}
+    <SheetHostProvider value={host.host}>
+      <section
+        aria-label={t("devices.title")}
+        className="device-panel"
+        style={{ position: "relative", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden", background: "var(--bg)" }}
       >
-        <span style={{ flex: 1, minWidth: 0, fontSize: 11, fontWeight: 600, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {t("devices.title")}
-        </span>
-      </div>
-      <div id="device-panel-scroll" className="dv-scroll" inert={sheet !== null} style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14, padding: 12 }}>
-        {children}
-      </div>
-      {sheet}
-    </section>
+        <div
+          className="workspace-subtitle-bar"
+          style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" }}
+        >
+          <span style={{ flex: 1, minWidth: 0, fontSize: 11, fontWeight: 600, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {t("devices.title")}
+          </span>
+          {attached !== undefined && (
+            <span role="status" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text-dim)" }}>
+              <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: attached ? "var(--status-success)" : "var(--status-warning)" }} />
+              {attached ? <span className="sr-only">{t("devices.bridgeConnected")}</span> : t("devices.bridgeReconnecting")}
+            </span>
+          )}
+        </div>
+        <div id="device-panel-scroll" className="dv-scroll" inert={sheet !== null || host.held} style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14, padding: 12 }}>
+          {children}
+        </div>
+        {sheet}
+        <div ref={host.attach} style={{ display: "contents" }} />
+      </section>
+    </SheetHostProvider>
   );
 }
 
@@ -138,85 +150,75 @@ export function DevicePanelView({ sessionId, capabilities, devices, activity, at
     acknowledge,
   };
 
-  const chooseFile = (): void => {
-    const target = document.getElementById("device-files-choose");
-    target?.scrollIntoView({ block: "center" });
-    target?.focus({ preventScroll: true });
-  };
+  const [picking, setPicking] = useState(false);
+  const chooseFile = (): void => setPicking(true);
+  const rootError = wireless.actionError?.action === "root"
+    ? wireless.actionError.code === "secure_context_required" ? t("devices.wirelessSecurePage") : wireless.actionError.message
+    : undefined;
+  const rootRequests = wireless.snapshot?.rootRequests ?? [];
 
   return (
     <PanelShell
+      attached={attached}
       sheet={detail ? (
         <DetailSheet subject={detail} jobs={jobs} operations={operations} artifacts={library.artifacts} ctx={ctx} onSubject={setDetail} onClose={() => setDetail(null)} />
       ) : null}
     >
       {error && <Notice tone="error" role="alert">{error}</Notice>}
 
-      <div role="status" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, lineHeight: 1.4, color: "var(--text-dim)" }}>
-        <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: attached ? "var(--status-success)" : "var(--text-dim)" }} />
-        {attached ? t("devices.bridgeConnected") : t("devices.bridgeReconnecting")}
-      </div>
-
-      <WirelessRootRequests
-        requests={wireless.snapshot?.rootRequests ?? []}
-        busy={wireless.busy !== null}
-        error={wireless.actionError?.action === "root"
-          ? wireless.actionError.code === "secure_context_required" ? t("devices.wirelessSecurePage") : wireless.actionError.message
-          : undefined}
-        onAnswer={(requestId, decision) => void wireless.answerRoot(requestId, decision)}
+      <NeedsYou
+        items={view.needsYou}
+        ctx={ctx}
+        extraCount={rootRequests.length}
+        extra={(
+          <WirelessRootRequests
+            requests={rootRequests}
+            busy={wireless.busy !== null}
+            error={rootError}
+            onAnswer={(requestId, decision) => void wireless.answerRoot(requestId, decision)}
+          />
+        )}
       />
-      <NeedsYou items={view.needsYou} ctx={ctx} />
       <LiveJobs jobs={view.live} ctx={ctx} />
 
-      <ConnectCard capabilities={capabilities} connect={connect} compact={devices.length > 0} catching={catching} />
-      {/* Keyed on the chat: the form, a half-typed address and the "finish on the tablet" note never survive a switch. */}
-      <WirelessCard key={sessionId} wireless={wireless} />
-
-      <section aria-label={t("devices.yourDevices")} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <h3 style={sectionHeadingStyle}>{t("devices.yourDevices")}</h3>
-        {devices.length === 0 ? (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: "20px 12px", border: "1px dashed var(--border)", borderRadius: "var(--radius-card)", textAlign: "center", color: "var(--text-muted)" }}>
-            <Cable size={24} aria-hidden="true" />
-            <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>{t("devices.emptyTitle")}</div>
-            <div style={{ fontSize: 12, lineHeight: 1.45 }}>{t("devices.empty")}</div>
-          </div>
-        ) : (
-          <>
-            {devices.map((device) => (
-              <DeviceCard
-                key={device.id}
-                sessionId={sessionId}
-                manager={operationManager}
-                device={device}
-                activity={activity[device.id]}
-                operations={byDevice.get(device.id) ?? []}
-                selectedInputId={selectedInputId}
-                input={input}
-                onChooseFile={chooseFile}
-                catching={catching}
-                onDisconnect={() => void disconnect(device.id)}
-              />
-            ))}
-            <div style={{ fontSize: 12, lineHeight: 1.45, color: "var(--text-dim)" }}>{t("devices.agentHint")}</div>
-          </>
-        )}
-      </section>
-
-      <History groups={view.history} ctx={ctx} />
-
-      <ArtifactPanel
-        sessionId={sessionId}
-        library={library}
-        selectedInputId={selectedInputId}
-        onSelectInput={setSelectedInputId}
-        deviceLabel={deviceLabel}
-        verifiedBy={(operationId) => verified.get(operationId)}
-        busySetIds={busySetIds}
-        onDetails={(artifactId) => setDetail({ kind: "file", artifactId })}
-        reveal={reveal}
-        acknowledged={acknowledged}
-        acknowledge={acknowledge}
-      />
+      <div className="dv-cols">
+        <div className="dv-col">
+          <DevicesSection
+            sessionId={sessionId}
+            capabilities={capabilities}
+            devices={devices}
+            activity={activity}
+            manager={operationManager}
+            byDevice={byDevice}
+            connect={connect}
+            disconnect={disconnect}
+            catching={catching}
+            wireless={wireless}
+            selectedInputId={selectedInputId}
+            input={input}
+            onChooseFile={chooseFile}
+          />
+        </div>
+        <div className="dv-col">
+          <ArtifactPanel
+            sessionId={sessionId}
+            library={library}
+            selectedInputId={selectedInputId}
+            onSelectInput={setSelectedInputId}
+            deviceLabel={deviceLabel}
+            verifiedBy={(operationId) => verified.get(operationId)}
+            busySetIds={busySetIds}
+            onDetails={(artifactId) => setDetail({ kind: "file", artifactId })}
+            reveal={reveal}
+            acknowledged={acknowledged}
+            acknowledge={acknowledge}
+          />
+          <History groups={view.history} ctx={ctx} />
+        </div>
+      </div>
+      {picking && (
+        <FilePickerSheet sessionId={sessionId} library={library} selectedInputId={selectedInputId} onSelect={setSelectedInputId} onClose={() => setPicking(false)} />
+      )}
     </PanelShell>
   );
 }

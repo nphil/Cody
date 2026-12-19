@@ -165,11 +165,11 @@ interface FlashOptions {
   readonly pad: number | undefined;
 }
 
-function parseFlashOptions(options: Record<string, unknown> | undefined, label: string): FlashOptions {
+function parseFlashOptions(options: Record<string, unknown> | undefined, label: string, allowOption: string | undefined): FlashOptions {
   if (!options) return { pad: undefined };
-  const unknown = Object.keys(options).filter((key) => key !== "pad");
+  const unknown = Object.keys(options).filter((key) => key !== "pad" && key !== allowOption);
   if (unknown.length > 0) {
-    throw new EdlError(`${label} flash takes only options.pad ("zero" or "ff"); ${unknown.slice(0, 3).join(", ")} ${unknown.length === 1 ? "is" : "are"} not accepted.`, "refused");
+    throw new EdlError(`${label} flash takes only options.pad ("zero" or "ff")${allowOption ? ` and options.${allowOption}` : ""}; ${unknown.slice(0, 3).join(", ")} ${unknown.length === 1 ? "is" : "are"} not accepted.`, "refused");
   }
   if (options.pad === undefined) return { pad: undefined };
   if (options.pad === "zero") return { pad: 0x00 };
@@ -223,7 +223,12 @@ export interface WriteBackend {
   readonly agent: string;
   /** How the device is brought back to an agent that answers, after a block was cut off. */
   readonly recovery: string;
-  readonly classify: (name: string) => PartitionClass;
+  /** The safety class of a partition for this request (a protocol with guarded partitions reads the request's own allowance from `run`). */
+  readonly classify: (name: string, run: EdlRun) => PartitionClass;
+  /** The one `options` key a flash or erase may carry besides `pad` (the explicit allowance for a guarded partition); none when the protocol has none. */
+  readonly allowOption?: string;
+  /** Why this range of the user area may not be written (a reserved area), or undefined. Asked before anything is saved or declared. */
+  readonly rangeProblem?: (firstSector: number, sectors: number) => string | undefined;
   /** Opens the device for a change: it is already running its agent. */
   open(run: EdlRun): Promise<WritableDisk>;
   /** Added to the declared write grant (who receives the sectors). */
@@ -259,8 +264,8 @@ export async function flashNamed(run: EdlRun, backend: WriteBackend): Promise<Ha
   }
   const image = context.input;
   if (!image || image.size === 0) throw new EdlError("Flashing needs an image: choose the file to write in Files & backups. Nothing was written.", "refused");
-  const { pad } = parseFlashOptions(request.options, protocolLabel);
-  const kind = backend.classify(name);
+  const { pad } = parseFlashOptions(request.options, protocolLabel, backend.allowOption);
+  const kind = backend.classify(name, run);
   if (kind.level === "refused") throw new EdlError(`${kind.reason} Nothing was written.`, "refused");
   const imageSha256 = await hashBlob(image);
   if (request.sha256 && request.sha256.toLowerCase() !== imageSha256) {
@@ -274,6 +279,8 @@ export async function flashNamed(run: EdlRun, backend: WriteBackend): Promise<Ha
   if ("problem" in floor) throw new EdlError(`${floor.problem} Nothing was written.`, "refused");
   const unsafe = partitionWriteProblem(primary, part, opened.storage.totalSectors, sectorSize, floor.floor);
   if (unsafe) throw new EdlError(`${unsafe} Cody never writes across a partition table or another partition. Nothing was written.`, "refused");
+  const reserved = backend.rangeProblem?.(part.firstLba, part.sectors);
+  if (reserved) throw new EdlError(`${reserved} Nothing was written.`, "refused");
   if (image.size > part.bytes) {
     throw new EdlError(`The image is ${image.size} bytes but ${name} is only ${part.bytes} bytes (${part.sectors} sectors). Cody never writes past the end of a partition. Nothing was written.`, "refused");
   }
@@ -384,10 +391,10 @@ export async function eraseNamed(run: EdlRun, backend: WriteBackend): Promise<Ha
     throw new EdlError(`${protocolLabel} erase erases a whole named partition; offset and length are not accepted. Nothing was erased.`, "refused");
   }
   if (context.input || request.fileId || request.sha256) throw new EdlError("An erase takes no file. Nothing was erased.", "refused");
-  if (request.options && Object.keys(request.options).length > 0) {
-    throw new EdlError("An erase takes no options. Nothing was erased.", "refused");
+  if (request.options && Object.keys(request.options).some((key) => key !== backend.allowOption)) {
+    throw new EdlError(`An erase takes no options${backend.allowOption ? ` except options.${backend.allowOption}` : ""}. Nothing was erased.`, "refused");
   }
-  const kind = backend.classify(name);
+  const kind = backend.classify(name, run);
   if (kind.level === "refused") throw new EdlError(`${kind.reason} Nothing was erased.`, "refused");
 
   const opened = await backend.open(run);
@@ -397,6 +404,8 @@ export async function eraseNamed(run: EdlRun, backend: WriteBackend): Promise<Ha
   if ("problem" in floor) throw new EdlError(`${floor.problem} Nothing was erased.`, "refused");
   const unsafe = partitionWriteProblem(primary, part, opened.storage.totalSectors, sectorSize, floor.floor);
   if (unsafe) throw new EdlError(`${unsafe} Cody never erases across a partition table or another partition. Nothing was erased.`, "refused");
+  const reserved = backend.rangeProblem?.(part.firstLba, part.sectors);
+  if (reserved) throw new EdlError(`${reserved} Nothing was erased.`, "refused");
 
   say(`Saving the current contents of ${name} before anything is changed.`);
   const escrow = await escrowPartition(run, opened, part, "preerase", backend.protocol, "erased");

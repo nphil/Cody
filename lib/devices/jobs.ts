@@ -10,6 +10,7 @@
  * how the panel orders jobs, is lib/devices/activity-groups.ts; which files a job saved is lib/devices/artifact-sets.ts.
  */
 
+import { isPartitionProtocol } from "./hardware-protocols";
 import { DECLINED_MESSAGE_PREFIX } from "./trust";
 import type { DeviceOperationSnapshot, OperationEvent } from "./operations";
 
@@ -367,7 +368,6 @@ export function etaLabel(seconds: number): EtaLabel {
 // ---- titles ----------------------------------------------------------------------------------------------------------
 
 /** The protocols whose items are partitions, for the title of a series. */
-const PARTITION_PROTOCOLS: Record<string, true> = { edl: true, mtk: true, fastboot: true, dfu: true };
 
 export interface JobTitle {
   /** The translation key; `count` selects its `.one` or `.other` form when present. */
@@ -409,7 +409,7 @@ export function jobTitle(job: Job, protocolName: string): JobTitle {
   }
   switch (action) {
     case "dump":
-      if (series) return counted(PARTITION_PROTOCOLS[protocol] ? "devices.job.dumpSeries" : "devices.job.dumpItems");
+      if (series) return counted(isPartitionProtocol(protocol) ? "devices.job.dumpSeries" : "devices.job.dumpItems");
       return target === "user-area" ? { key: "devices.job.dumpAll", vars: {} } : target ? { key: "devices.job.dump", vars: { target } } : { key: "devices.job.dumpPlain", vars: { protocol: protocolName } };
     case "flash":
       return series ? counted("devices.job.flashSeries") : { key: target ? "devices.job.flash" : "devices.job.flashPlain", vars: { target, protocol: protocolName } };

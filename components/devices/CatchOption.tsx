@@ -41,6 +41,26 @@ function ArmedRow({ expiresAt, onCancel }: { expiresAt: number; onCancel: () => 
 }
 
 /**
+ * What the catch is doing, said where the person is looking: the countdown with Cancel while armed, that the window closed,
+ * or the one failure worth a sentence (a device was caught but could not be identified). Nothing at all while idle.
+ */
+export function CatchStatus({ catching }: { catching: CatchControls }): React.ReactElement | null {
+  const { t } = useI18n();
+  const { state } = catching;
+  const failed = state.last?.error;
+  const armed = state.phase === "armed" && state.expiresAt !== null;
+  const expired = state.phase !== "armed" && state.ended === "expired";
+  if (!armed && !expired && !failed) return null;
+  return (
+    <>
+      {armed && state.expiresAt !== null && <ArmedRow expiresAt={state.expiresAt} onCancel={catching.onCancel} />}
+      {expired && <div role="status" style={{ fontSize: 12, color: "var(--text-dim)" }}>{t("devices.catchExpired")}</div>}
+      {failed && state.last && <Notice tone="error" role="status">{t("devices.catchFailed", { ids: usbIds(state.last), message: failed })}</Notice>}
+    </>
+  );
+}
+
+/**
  * "Catch on power-on" as one slim row where the job happens, never a card of its own: a quiet button that arms it (with an
  * info toggle for how it works) and, while armed, the countdown with Cancel in the same place. A caught device is the
  * ordinary job in Activity; only a catch that could not start is said here. The Android hint is not here: it appears
@@ -51,19 +71,16 @@ export function CatchOption({ catching, label, defaultOpen = false }: { catching
   const [open, setOpen] = useState(defaultOpen);
   const howId = useId();
   const { state } = catching;
-  const failed = state.last?.error;
+  const armed = state.phase === "armed" && state.expiresAt !== null;
   return (
     <div role="group" aria-label={t("devices.catchTitle")} style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
-      {state.phase === "armed" && state.expiresAt !== null ? (
-        <ArmedRow expiresAt={state.expiresAt} onCancel={catching.onCancel} />
-      ) : (
+      {!armed && (
         <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
           <Button tone="quiet" icon={<Crosshair size={16} />} onClick={() => catching.onArm(TARGET_ID)} style={{ minWidth: 0 }}>{label}</Button>
           <Button tone="quiet" icon={<Info size={16} />} ariaLabel={t("devices.catchHow")} title={t("devices.catchHow")} expanded={open} controls={howId} onClick={() => setOpen((value) => !value)} />
         </div>
       )}
-      {state.phase !== "armed" && state.ended === "expired" && <div role="status" style={{ fontSize: 12, color: "var(--text-dim)" }}>{t("devices.catchExpired")}</div>}
-      {failed && state.last && <Notice tone="error" role="status">{t("devices.catchFailed", { ids: usbIds(state.last), message: failed })}</Notice>}
+      <CatchStatus catching={catching} />
       {open && (
         <div id={howId} style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>
           <div>{t("devices.catchIntro")}</div>

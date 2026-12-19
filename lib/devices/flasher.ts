@@ -4,7 +4,8 @@ import type { TunnelChannel } from "./tunnel";
 /** Page-side protocol boundary. A transport is an exclusive session/device lease,
  * not a fresh connection per packet. Implementations must never retry writes
  * implicitly: a lost acknowledgement makes completion unknown. */
-export type HardwareProtocol = "esp" | "adb" | "fastboot" | "gecko" | "stm32" | "stk500" | "dfu" | "edl" | "mtk" | "serial";
+import type { HardwareProtocol } from "./hardware-protocols";
+export type { HardwareProtocol };
 export type HardwareAction = "detect" | "flash" | "dump" | "exec" | "push" | "pull" | "monitor" | "sideload" | "verify" | "forward" | "reverse" | "install";
 
 export interface HardwareRequest {
@@ -53,6 +54,10 @@ export interface HardwareTransport {
    * between operations (a MediaTek preloader that already took its once-per-power-on handshake); never read it.
    */
   connection?: object;
+  /** USB only: the device descriptor's bcdUSB (USB 2.0.1 is 0x0201). Absent when the bridge cannot read it. */
+  usbVersion?: number;
+  /** USB only: the device's USB serial-number string, when it reports one (a Rockchip unit's identity when its chip ID cannot be read). */
+  usbSerial?: string;
   /** esptool-js owns the reader while borrowed; the console pump is suspended. */
   serialPort?: SerialPort;
   interfaceNumber?: number;

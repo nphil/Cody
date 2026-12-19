@@ -152,15 +152,17 @@ function attentionKey(item: AttentionItem): string {
  * Everything waiting on the person, pinned above the rest of the panel: a question in the chat, a countdown that can still
  * be cancelled, a failure not yet acknowledged. Nothing else gets this place, so when it is empty there is nothing to do.
  */
-export function NeedsYou({ items, ctx }: { items: readonly AttentionItem[]; ctx: ActivityContext }): React.ReactElement | null {
+export function NeedsYou({ items, ctx, extra, extraCount = 0 }: { items: readonly AttentionItem[]; ctx: ActivityContext; extra?: React.ReactNode; extraCount?: number }): React.ReactElement | null {
   const { t, tn } = useI18n();
-  if (items.length === 0) return null;
+  const total = items.length + extraCount;
+  if (total === 0) return null;
   const visible = items.slice(0, ATTENTION_VISIBLE);
   const rest = items.slice(ATTENTION_VISIBLE);
   return (
     <section className="dv-attention" aria-label={t("devices.needsYou")}>
-      <h3 style={sectionHeadingStyle}>{t("devices.needsYou")} · {items.length}</h3>
-      <p className="sr-only" role="status">{tn("devices.needsYouCount", items.length)}</p>
+      <h3 style={sectionHeadingStyle}>{t("devices.needsYou")} · {total}</h3>
+      <p className="sr-only" role="status">{tn("devices.needsYouCount", total)}</p>
+      {extra}
       {visible.map((item) => <AttentionRow key={attentionKey(item)} item={item} ctx={ctx} />)}
       {rest.length > 0 && (
         <details className="dv-more">

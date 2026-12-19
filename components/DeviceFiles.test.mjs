@@ -168,12 +168,13 @@ test("every file has a menu with every action the big card had, and the row itse
 
 test("what the person added is its own short group, with Use and the same menu minus Use as input", () => {
   const markup = panel([...backup, input("prog_emmc_firehose_8953_ddr.mbn"), input("boot.img", { size: 4096 })], { selectedInputId: "in-boot.img" });
-  const group = markup.slice(markup.indexOf('aria-label="Your files"'));
-  assert.match(group, /Your files · 2/);
+  const group = markup.slice(markup.indexOf("Loaders and firmware"));
+  assert.match(group, /Loaders and firmware · 2/);
   assert.match(group, /prog_emmc_firehose_8953_ddr\.mbn/);
   assert.match(group, />Use input<\/span>/);
   assert.match(group, />Selected<\/span>/);
-  assert.match(group, /id="device-files-choose"/, "the button the other tabs send the person to");
+  assert.match(group, /id="device-files-choose"/, "Add a file stays in the group, under its own heading");
+  assert.ok(markup.indexOf("dv-set") < markup.indexOf("Loaders and firmware"), "backups come first; loaders and firmware are tucked below them");
   assert.doesNotMatch(group.slice(group.indexOf("<ul")), /Use as input/, "the row's Use is the way to select an input");
   assert.equal((markup.match(/<article class="dv-set"/g) ?? []).length, 1, "inputs are not a set");
 });

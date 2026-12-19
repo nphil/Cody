@@ -1,13 +1,16 @@
 "use client";
 
-import { KeyRound, RefreshCw, Smartphone, Trash2, Unplug, Wifi, WifiOff } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { KeyRound, Pencil, RefreshCw, Smartphone, Trash2, Unplug, Wifi } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { WirelessController } from "@/hooks/useWirelessAdb";
 import { endpointProblem, isPrivateIpv4, pairingProblem, parsePort, splitHostPort } from "@/lib/devices/wireless-browser";
 import type { WirelessDevice, WirelessStatus } from "@/lib/devices/wireless-types";
 import { WIRELESS_PAIRING_CODE_LENGTH } from "@/lib/devices/wireless-types";
 import { useI18n } from "@/lib/i18n";
-import { Button, cardStyle, Chip, Disclosure, Notice, sectionHeadingStyle, TextField } from "./ui";
+import { DeviceHead } from "./DeviceHead";
+import { Sheet } from "./PanelSheet";
+import type { MenuItem } from "./RowMenu";
+import { Button, cardStyle, Disclosure, Notice, TextField } from "./ui";
 import { WirelessShell } from "./WirelessShell";
 
 const STATUS_KEY: Record<WirelessStatus, string> = {
@@ -19,13 +22,6 @@ const STATUS_KEY: Record<WirelessStatus, string> = {
   offline: "devices.wirelessStatusOffline",
   "needs-pairing": "devices.wirelessStatusNeedsPairing",
 };
-
-function StatusChip({ status }: { status: WirelessStatus }) {
-  const { t } = useI18n();
-  const tone = status === "connected" ? "good" : status === "offline" || status === "needs-pairing" ? "warn" : "neutral";
-  const icon = status === "offline" || status === "disconnected" ? <WifiOff size={12} strokeWidth={2.4} /> : <Wifi size={12} strokeWidth={2.4} />;
-  return <Chip tone={tone} icon={icon}>{t(STATUS_KEY[status])}</Chip>;
-}
 
 const groupStyle = { display: "flex", flexDirection: "column", gap: 10, minWidth: 0, margin: 0, padding: "8px 12px 12px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg)" } as const;
 const legendStyle = { padding: "0 4px", fontSize: 12, fontWeight: 600, color: "var(--text)" } as const;
@@ -236,76 +232,91 @@ export function ForgetGuide({ name, onDone }: { name: string | undefined; onDone
   );
 }
 
-/** Everything about the one paired tablet: where it is, how it is doing, the one button it needs, and the way to remove it. */
-function PairedTablet({ wireless, device, status, sessionId, onRemoved }: { wireless: WirelessController; device: WirelessDevice; status: WirelessStatus; sessionId: string; onRemoved: (clientName: string | undefined) => void }) {
+/** The one paired tablet as a device like any other: header with how it is connected, the one button it may need, and the rest behind ⋯. */
+export function WirelessDeviceCard({ wireless, onRemoved }: { wireless: WirelessController; onRemoved: (clientName: string | undefined) => void }): React.ReactElement | null {
   const { t, locale } = useI18n();
+  const { snapshot, actionError, loadError } = wireless;
+  const device = snapshot?.device ?? null;
+  const [sheet, setSheet] = useState<"address" | "remove" | null>(null);
   const [confirming, setConfirming] = useState(false);
+  if (!snapshot || !device) return null;
+  const status = snapshot.status;
   const locked = wireless.busy !== null;
   const working = status === "connecting" || status === "pairing";
   const canReconnect = status === "offline" || status === "disconnected";
+  const connected = status === "connected";
 
   const remove = async (): Promise<void> => {
     if (await wireless.forget()) onRemoved(device.clientName);
     setConfirming(false);
+    setSheet(null);
   };
+  const items: MenuItem[] = [
+    ...(canReconnect ? [{ id: "reconnect", label: t("devices.wirelessReconnect"), icon: <RefreshCw size={16} />, disabled: locked, onSelect: () => void wireless.connect() }] : []),
+    ...(connected || working ? [{ id: "disconnect", label: t("devices.wirelessDisconnect"), icon: <Unplug size={16} />, disabled: locked, onSelect: () => void wireless.disconnect() }] : []),
+    ...(canReconnect ? [{ id: "address", label: t("devices.wirelessChangeAddressSummary"), icon: <Pencil size={16} />, onSelect: () => setSheet("address") }] : []),
+    { id: "remove", label: t("devices.wirelessRemove"), icon: <Trash2 size={16} />, tone: "danger", onSelect: () => setSheet("remove") },
+  ];
+  const seen = device.lastConnectedAt !== undefined ? t("devices.wirelessLastConnected", { time: formatTime(device.lastConnectedAt, locale) }) : t("devices.wirelessPairedAt", { time: formatTime(device.pairedAt, locale) });
 
   return (
-    <>
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0 }}>
-        <span aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0, marginTop: 2, color: "var(--text-muted)" }}><Smartphone size={20} /></span>
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
-          <span style={{ fontSize: 14, fontWeight: 600, color: "var(--text)", overflowWrap: "anywhere" }}>{device.label}</span>
-          <span style={{ fontSize: 12, fontFamily: "var(--font-mono)", color: "var(--text-muted)", overflowWrap: "anywhere" }}>{device.host}:{device.connectPort}</span>
-          <span style={{ fontSize: 12, lineHeight: 1.4, color: "var(--text-dim)" }}>
-            {device.lastConnectedAt !== undefined ? t("devices.wirelessLastConnected", { time: formatTime(device.lastConnectedAt, locale) }) : t("devices.wirelessPairedAt", { time: formatTime(device.pairedAt, locale) })}
-          </span>
-        </div>
-      </div>
-
+    <section aria-label={device.label} style={{ ...cardStyle }}>
+      <DeviceHead
+        icon={<Smartphone size={22} />}
+        badge={<Wifi size={10} strokeWidth={2.6} />}
+        name={device.label}
+        parts={[
+          { key: "kind", text: t("devices.kindWifi") },
+          { key: "state", text: t(STATUS_KEY[status]), tone: connected ? "good" : status === "offline" || status === "needs-pairing" ? "warn" : undefined },
+          { key: "host", text: `${device.host}:${device.connectPort}` },
+        ]}
+        menuLabel={t("devices.deviceMenu", { device: device.label })}
+        items={items}
+      />
+      {loadError && <Notice tone="warning">{t("devices.wirelessStale")}</Notice>}
+      {actionError && (actionError.action !== "root" || snapshot.rootRequests.length === 0) && (
+        <Notice tone="error" role="alert">{actionError.code === "secure_context_required" ? t("devices.wirelessSecurePage") : actionError.message}</Notice>
+      )}
+      {snapshot.error && !actionError && !connected && <Notice tone="warning">{snapshot.error.message}</Notice>}
       {status === "offline" && <Notice tone="warning">{t("devices.wirelessOfflineHint")}</Notice>}
       {status === "disconnected" && <Notice>{t("devices.wirelessDisconnectedHint")}</Notice>}
       {status === "needs-pairing" && <Notice tone="warning">{t("devices.wirelessNeedsPairingHint")}</Notice>}
-
       {canReconnect && (
         <Button tone="primary" full icon={<RefreshCw size={16} />} disabled={locked} onClick={() => void wireless.connect()}>
           {wireless.busy === "connect" ? t("devices.wirelessConnecting") : t("devices.wirelessReconnect")}
         </Button>
       )}
-      {(status === "connected" || working) && (
-        <Button full icon={<Unplug size={16} />} disabled={locked} onClick={() => void wireless.disconnect()}>{t("devices.wirelessDisconnect")}</Button>
-      )}
-      <span style={{ fontSize: 12, lineHeight: 1.4, color: "var(--text-dim)" }}>{t("devices.wirelessScopeNote")}</span>
+      <span style={{ fontSize: 12, lineHeight: 1.4, color: "var(--text-dim)" }}>{seen}<br />{t("devices.wirelessScopeNote")}</span>
+      {connected && <WirelessShell sessionId={snapshot.sessionId} selectionId={device.selectionId} disabled={locked} />}
 
-      {status === "connected" && <WirelessShell sessionId={sessionId} selectionId={device.selectionId} disabled={locked} />}
-      {canReconnect && (
-        <Disclosure summary={t("devices.wirelessChangeAddressSummary")}>
+      {sheet === "address" && (
+        <Sheet title={t("devices.wirelessChangeAddressSummary")} onClose={() => setSheet(null)}>
           <AddressForm wireless={wireless} device={device} />
-        </Disclosure>
+        </Sheet>
       )}
-
-      <Disclosure summary={t("devices.wirelessRemoveSummary")} defaultOpen={status === "needs-pairing"}>
-        <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("devices.wirelessRemoveBody")}</p>
-        {confirming ? (
-          <RemoveConfirm locked={locked} onKeep={() => setConfirming(false)} onRemove={() => void remove()} />
-        ) : (
-          <Button tone="danger" full icon={<Trash2 size={16} />} onClick={() => setConfirming(true)} disabled={locked}>{t("devices.wirelessRemove")}</Button>
-        )}
-      </Disclosure>
-    </>
+      {sheet === "remove" && (
+        <Sheet title={t("devices.wirelessRemoveSummary")} onClose={() => { setSheet(null); setConfirming(false); }}>
+          <p style={{ margin: 0, fontSize: 13, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("devices.wirelessRemoveBody")}</p>
+          {confirming ? (
+            <RemoveConfirm locked={locked} onKeep={() => setConfirming(false)} onRemove={() => void remove()} />
+          ) : (
+            <Button tone="danger" full icon={<Trash2 size={16} />} onClick={() => setConfirming(true)} disabled={locked}>{t("devices.wirelessRemove")}</Button>
+          )}
+        </Sheet>
+      )}
+    </section>
   );
 }
 
 /**
- * Wireless ADB: one tablet per chat, paired once with Android's pairing code and then reconnected by the server on its own,
- * with no cable and no browser bridge. Everything here comes from the server (`useWirelessAdb`); it never touches the USB
- * bridge. Below the first visit the card is one row and one button, because pairing is a one-time job.
+ * Pairing a Wi-Fi tablet, in a sheet over the panel (it is a one-time job, so it has no card of its own). What the
+ * server says while it loads, fails or cannot do wireless at all is said here too; it closes by itself once a tablet is paired.
  */
-export function WirelessCard({ wireless }: { wireless: WirelessController }): React.ReactElement {
+export function WirelessPairSheet({ wireless, onClose }: { wireless: WirelessController; onClose: () => void }): React.ReactElement {
   const { t } = useI18n();
   const { snapshot, loadError, actionError } = wireless;
-  // Set after a tablet is removed, to say what is left to do on the tablet itself; dropped with the chat (the card is keyed on it).
-  const [removed, setRemoved] = useState<{ name: string | undefined } | null>(null);
-  const device = snapshot?.device ?? null;
+  const paired = snapshot?.device !== undefined && snapshot.device !== null;
+  useEffect(() => { if (paired) onClose(); }, [paired, onClose]);
 
   let body: React.ReactNode;
   if (!snapshot) {
@@ -323,24 +334,13 @@ export function WirelessCard({ wireless }: { wireless: WirelessController }): Re
     body = (
       <>
         {loadError && <Notice tone="warning">{t("devices.wirelessStale")}</Notice>}
-        {actionError && (actionError.action !== "root" || snapshot.rootRequests.length === 0) && (
+        {actionError && actionError.action !== "root" && (
           <Notice tone="error" role="alert">{actionError.code === "secure_context_required" ? t("devices.wirelessSecurePage") : actionError.message}</Notice>
         )}
-        {snapshot.error && !actionError && snapshot.status !== "connected" && <Notice tone="warning">{snapshot.error.message}</Notice>}
-        {device && <PairedTablet key={device.selectionId} wireless={wireless} device={device} status={snapshot.status} sessionId={snapshot.sessionId} onRemoved={(name) => setRemoved({ name })} />}
-        {removed && !device && <ForgetGuide name={removed.name} onDone={() => setRemoved(null)} />}
-        {!device && <PairForm wireless={wireless} />}
+        {snapshot.error && !actionError && <Notice tone="warning">{snapshot.error.message}</Notice>}
+        <PairForm wireless={wireless} />
       </>
     );
   }
-
-  return (
-    <section aria-label={t("devices.wirelessTitle")} style={{ ...cardStyle }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <h3 style={sectionHeadingStyle}>{t("devices.wirelessTitle")}</h3>
-        {snapshot?.supported && <StatusChip status={snapshot.status} />}
-      </div>
-      {body}
-    </section>
-  );
+  return <Sheet title={t("devices.wirelessTitle")} onClose={onClose}>{body}</Sheet>;
 }

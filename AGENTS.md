@@ -298,6 +298,7 @@ lib/
   session-tools.ts  cross-session tools: list_sessions, session_status, read_session
   devices/wireless-tools.ts, wireless-workspace.ts  chat-selected wireless ADB agent tools and confined workspace transfers
   devices/wireless-origin.ts  verifies wireless browser ingress at the launcher's actual connection
+  devices/hardware-protocols.ts, rockchip*.ts, transfer-throughput.ts  the one list of hardware protocols and download modes; the Rockchip RK3576 protocol (USB commands, loader file, MaskROM stages, session, backup sets); the transfer ladder MediaTek and Rockchip share
   session-acquire.ts  live engine session for unattended work; SessionUnavailableError
   run-recovery/  unattended-run recovery: supervisor.ts journal.ts judge.ts limits.ts text.ts notify.ts shutdown.ts; token-burn guard: burn-detect.ts burn-trail.ts burn-guard.ts
   scheduled/  scheduled send; browser-safe: types.ts client.ts ui.ts sync.ts; server: store.ts service.ts scheduler.ts delivery.ts quota.ts tools.ts notify.ts access.ts
@@ -345,8 +346,18 @@ lib/
   helper-tier.ts  which helpers are expensive (heavy-task/deep-task or default/slow role), the reason the parent gave, cost per helper kind
 components/
   AppShell.tsx  layout, URL state, tabs
-  devices/CatchOption.tsx  "Catch on power-on" as one slim row (arm, countdown, cancel, first-time grant) inside ConnectCard and a MediaTek DeviceCard; no card of its own (lib/devices/catch.ts)
-  devices/WirelessCard.tsx  Android wireless pairing, status, reconnect and forget
+  devices/DevicesSection.tsx  the Devices list: heading, ONE Add button, the device cards, the Wi-Fi tablet rows, the Add and pairing sheets
+  devices/AddDevice.tsx  Add a device: USB, serial, Bluetooth and Wi-Fi tiles, what this browser can do, the catch row; `AddDeviceCard` is the same as the empty state
+  devices/DeviceHead.tsx  the header every device row shares: icon, name, one state word, Trusted, the ⋯ menu
+  devices/DeviceCard.tsx  one granted device: header, tab strip with only the actions its mode has, Details sheet, DownloadModeCard for edl/mtk/rockchip
+  devices/DownloadModeCard.tsx  the ONE download-mode card for edl, mtk and rockchip: Loader row, Connect (also reads the partition table), partition checklist, action bar
+  devices/DownloadModeSheets.tsx  its Write, Erase, Restore, Whole disk and second-file sheets
+  devices/download-spec.ts  per-protocol DATA for that card (command parser, partition classifier, guarded option, text keys); a new download-mode protocol is a row here
+  devices/download-plan.ts  its pure decisions: partition table, connect stage, backup plan, fit advice, Connect chain
+  devices/PanelSheet.tsx  sheets over the panel (`Sheet`, host provider); the panel's own scroll goes `inert` while one is open
+  devices/FilePickerSheet.tsx  panel-level "Choose a file" sheet (add a file, use one from the list)
+  devices/CatchOption.tsx  "Catch on power-on": one slim row under the USB tile of Add (arm, countdown, cancel, first-time grant) and `CatchStatus`, one strip in the Devices list while armed; no card of its own (lib/devices/catch.ts)
+  devices/WirelessCard.tsx  Android wireless: a paired tablet is a normal row (`WirelessDeviceCard`), pairing is a sheet (`WirelessPairSheet`), forget
   devices/WirelessRootRequests.tsx  page-only approval of one exact Android command
   devices/WirelessShell.tsx  the chat owner's manual Android command and result
   SessionSidebar.tsx  session tree + FileExplorer
@@ -698,8 +709,8 @@ Details: docs/agents/automation.md
 ### Browser-hosted hardware (`lib/devices/`)
 - Trust: ONE chat-card permission per device (`answerTrust`; key = USB vendor id + serial); no tool/option/frame grants it, trust PUT refuses `Authorization`; raw tools skip it. Never reuse/widen a grant across sessions; a new USB mode = fresh grant.
 - Writes: never replay after disconnect/cancel/mode change. `context.confirm` declares risk; Fastboot partition flashing additionally needs the user's approval of the prepared target and image. ACK/CRC/progress is not readback proof; timeout means unknown completion.
-- USB serial adapters + catch + Android hints: FTDI/CP210x/CH34x are WebUSB drivers (`lib/devices/usb-serial.ts` shape and rules, `usb-serial-ftdi.ts`, `usb-serial-cp210x.ts`, `usb-serial-ch34x.ts`) wrapped at borrow time into the same `kind:"serial"` transport as CDC; `lib/devices/catch.ts` + `components/devices/CatchOption.tsx` (a slim row in ConnectCard and the MediaTek card's Commands tab, never its own card) arm a timed, read-only identify on `navigator.usb` `connect` (only `mtk` ships; arming never authorizes a write; an agent arms it with `device_detect` protocol `mtk`, `options.catch` and no `device`, one window per page, the call returns the detect); `lib/devices/android-hints.ts` points to Latch's Hardware bridge. Register values are UNVERIFIED on silicon.
-- Boundaries: never burn eFuses or write EDL boot0/boot1/rpmb or table-overlapping partitions; protected ESP/DFU/STM32/STK500 ranges need exact `allow-bootloader`/`allow-spi-boot`; MediaTek (`mtk`) is MT6768 only: no exploit payloads, SLA/DAA bypass, seccfg unlock, RPMB/boot-area writes, or writes to identity partitions (`nvram`, `persist`, ...); CMSIS-DAP, UF2 not shipped.
+- USB serial adapters + catch + Android hints: FTDI/CP210x/CH34x are WebUSB drivers (`lib/devices/usb-serial.ts` shape and rules, `usb-serial-ftdi.ts`, `usb-serial-cp210x.ts`, `usb-serial-ch34x.ts`) wrapped at borrow time into the same `kind:"serial"` transport as CDC; `lib/devices/catch.ts` + `components/devices/CatchOption.tsx` (a slim row under the USB tile of Add and one status strip while armed, never its own card) arm a timed, read-only identify on `navigator.usb` `connect` (only `mtk` ships; arming never authorizes a write; an agent arms it with `device_detect` protocol `mtk`, `options.catch` and no `device`, one window per page, the call returns the detect); `lib/devices/android-hints.ts` points to Latch's Hardware bridge. Register values are UNVERIFIED on silicon.
+- Boundaries: never burn eFuses or write EDL boot0/boot1/rpmb or table-overlapping partitions; protected ESP/DFU/STM32/STK500 ranges need exact `allow-bootloader`/`allow-spi-boot`; MediaTek (`mtk`) is MT6768 only: no exploit payloads, SLA/DAA bypass, seccfg unlock, RPMB/boot-area writes, or writes to identity partitions (`nvram`, `persist`, ...); Rockchip (`rockchip`) is RK3576 only: sectors 0-16383, `security` and vendor storage are never written, `misc`/`uboot`/`trust`/`vbmeta*` only with `options.allowGuarded` naming that partition, no eFuse/OTP command exists (the closed table in `rockchip-usb.ts`), Cody ships no loader, and a restore says when it cannot prove the same unit (`details.identity`); CMSIS-DAP, UF2 not shipped.
 - ADB forward/reverse: "Host" = Cody server `127.0.0.1` only, never LAN; server verifies rules (`riskDeclared`, 16/session); one device listen address = one rule.
 - Wireless ADB: `device_list` discovers only this chat's selected tablet; `wireless_*` needs no browser. Structured actions run unprivileged; only a person in Devices can approve one exact shell/root command. No host ADB proxy or write replay.
 - Wireless pairing and approval require direct loopback or HTTPS at an explicitly pinned proxy peer and public origin; caller-supplied forwarding headers are not proof.
@@ -707,6 +718,7 @@ Details: docs/agents/automation.md
 - Cancelling acquisition ends the operation's wait, not the browser's native USB call. Keep the old handle reserved until cleanup. `operation-evidence.ts` formats the stop source/time, waiting stage, connection generation and confirmed vs unknown transfers; regressions are in `operation-cancellation.test.mjs`.
 - Artifact import/list/export use the chat's workspace and browser, never a caller-chosen root; a factory image is not a device backup. Fastboot `DATA` may have one terminal NUL, never a different transfer length.
 - MediaTek takes its handshake ONCE per power-on (real MT6768): `mtk-session.ts` remembers a handshaked boot stage per `HardwareTransport.connection` and the next operation sends no probe and no second `0xA0` (hardware.md).
+- The protocol list lives only in `lib/devices/hardware-protocols.ts`; add a protocol there and migrate every reader, never a second list. MediaTek and Rockchip share the transfer ladder in `lib/devices/transfer-throughput.ts`.
 - Evidence: emulator-tested only, unverified on real hardware; trust is no go-ahead for a test; `docs/hardware-host-helper.md` is design only.
 Details: docs/agents/hardware.md
 

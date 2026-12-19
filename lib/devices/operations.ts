@@ -19,6 +19,8 @@ import { deviceArtifacts } from "./artifacts";
 import { dfuFlasher } from "./dfu";
 import { edlFlasher } from "./edl";
 import { mtkFlasher } from "./mtk";
+import { rockchipFlasher } from "./rockchip";
+import { DOWNLOAD_MODES, isDownloadMode, SAME_UNIT_PROTOCOLS } from "./hardware-protocols";
 import { espFlasher } from "./esp";
 import { fastbootFlasher } from "./fastboot";
 import { geckoFlasher } from "./gecko";
@@ -94,14 +96,9 @@ export interface HardwareBorrowOptions {
   onProgress?: (progress: HardwareAcquisitionProgress) => void;
 }
 
-/**
- * The bridge frees the device just after it appears, so half a second leaves room while staying well inside a Preloader's
- * ~2 s window. On the Xiaomi Pad 8 Pro the first claim came before the unbind and was refused.
- */
-export const MTK_CLAIM_SETTLE_MS = 500;
-
+/** The bridge frees a download-mode device just after it appears: `DOWNLOAD_MODES[…].claimSettleMs` leaves room, within a Preloader's ~2 s window. */
 function claimSettleFor(protocol: string): { claimSettleMs?: number } {
-  return protocol === "mtk" ? { claimSettleMs: MTK_CLAIM_SETTLE_MS } : {};
+  return isDownloadMode(protocol) && DOWNLOAD_MODES[protocol].claimSettleMs > 0 ? { claimSettleMs: DOWNLOAD_MODES[protocol].claimSettleMs } : {};
 }
 
 /** The bridge owns this lease. No raw tool or RX pump may use it while a run is active. */
@@ -1543,12 +1540,14 @@ export class DeviceOperationManager {
     }
     const identity = record.identity;
     const reacquire = this.transportProvider.reacquireHardwareTransport;
-    // adb and mtk wait for the SAME unit to come back (their devices re-enumerate on purpose); the others reopen what is there.
-    const byIdentity = record.request.protocol === "adb" || record.request.protocol === "mtk";
+    // adb, mtk and rockchip wait for the SAME unit to come back (their devices re-enumerate on purpose); the others reopen what is there.
+    const byIdentity = SAME_UNIT_PROTOCOLS.includes(record.request.protocol);
     if (byIdentity && (!identity || !reacquire)) {
       throw new Error(record.request.protocol === "mtk"
         ? "The device has no stable identity (a USB serial number), so Cody cannot tell it from another when it comes back after a USB speed switch."
-        : "ADB reconnect requires a stable granted-device identity.");
+        : record.request.protocol === "rockchip"
+          ? "The device has no stable identity (a USB serial number), so Cody cannot tell it from another when it comes back after its loader started."
+          : "ADB reconnect requires a stable granted-device identity.");
     }
     // A device restarting its own daemon leaves the bus a moment after it is told to.
     // Taking the handle that is still attached would authenticate against the dying
@@ -2001,5 +2000,6 @@ export function createDefaultPageOperationDelegate(
     dfuFlasher,
     edlFlasher,
     mtkFlasher,
+    rockchipFlasher,
   ], pageTrustBook());
 }

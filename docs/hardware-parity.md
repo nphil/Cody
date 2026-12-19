@@ -40,7 +40,7 @@ agent may control it:
 | The question | the first agent control operation on a device the person has not trusted raises ONE card in the chat's input dock: *"Let the agent control <device>?"* with **Allow**, **Deny** and *Remember this device*. Operations the agent starts meanwhile wait behind it (state *Waiting for your answer*) and raise no second card. **Allow** runs them all, in the order asked. **Deny** fails them all with *"The user declined control of <device>; do not ask again until they reconnect it"*, and the agent is refused with no new question until the device is unplugged and connected again. |
 | What it covers | every action but read-only detection, on that device, until it disconnects - or for good when *Remember this device* was ticked. The user's own terminal and Devices-panel buttons are never asked about. |
 | Remembering | per account, on the server (`device-trust.json` in the accounts directory). The key is the USB vendor id plus the serial number - not the product id - so the same unit stays trusted as it changes between adb, fastboot and recovery. A device with no serial number has no key: the checkbox is hidden and the trust ends when the device is unplugged or the page reloads. |
-| Forget | the device card shows a *Trusted* chip with **Forget**; Settings (Preferences, Trusted devices) lists every remembered device with Forget. Both only REMOVE trust, and cancel what the agent had running on the device. |
+| Forget | the device row shows *Trusted* (or *Agent blocked*) with **Forget** in its ⋯ menu and in Details; Settings (Preferences, Trusted devices) lists every remembered device with Forget. Both only REMOVE trust, and cancel what the agent had running on the device. |
 | Who can grant it | only the Allow button on the chat card. The server stores what an authenticated page sends; no tool, operation option, server frame or access token can grant trust. |
 | A wait before sending | any start tool takes `options.sendDelaySeconds` (whole seconds, 1-300): the card reads *"Starting in N s"*, nothing is sent, **Cancel** stops it at any moment, and a device that leaves the USB bus cancels it with the reason shown. It is not an approval. It runs once, before the first command. |
 | The moment of sending | re-checked once more: still the same USB identity (`vendor:product:serial`), still connected, not more than 10 s late (`COUNTDOWN_SLACK_MS`: a page that slept through the countdown sends nothing). If not, nothing is sent and the operation fails with *"Not sent: ..."*. |
@@ -82,7 +82,7 @@ The panel tells what happened in the words a person would use, not one card per 
   block of two cards would swallow a 360 px panel; a countdown that can still be cancelled, the one question waiting
   in the chat with how many commands queue behind it, a failed or system-stopped job, a failed zip or save) - at most
   two rows show, the rest fold; *Running now*; connect; the devices and their actions; *History* by device (only when
-  several have any) and by day (today open, older days closed and counted); *Files & backups*. A failure stays at the
+  several have any) and by day (today open, older days closed and counted); *Backups*. A failure stays at the
   top until the person presses *Got it* (`useAcknowledged`, kept per session in the page); a new failure in an
   acknowledged job raises it again. A stop the person made, and a refusal, are history, not alarms.
 - **A command that merely looks routine** (an agent read with no risk declared) is not drawn while it runs unless it
@@ -101,9 +101,9 @@ The panel tells what happened in the words a person would use, not one card per 
   (what each card says, the detail sheet, the menu keys, the three languages), `components/DevicePanelLayout.test.mjs`
   (a real browser at 320, 360 and 480 px: no sideways scroll, every control at least 44 px).
 
-## Files & backups: sets, one zip per backup, "Download all", "Save to server"
+## Backups: sets, one zip per backup, "Download all", "Save to server"
 
-Everything a device operation saves lives in the browser (IndexedDB, the "Files & backups" list), so keeping it
+Everything a device operation saves lives in the browser (IndexedDB, the "Backups" list), so keeping it
 means moving it out. A backup of 58 partitions is 58 files; both ways out turn them into ONE compressed `.zip`,
 whatever the device: a download is one file in the Downloads folder, a save to the server is one file in the vault.
 
@@ -138,7 +138,7 @@ permissions, accounts, one file per save, a full disk or cap while packing, a de
 `artifact-transfer.test.mjs` (the real uploader against the real handlers with dropped connections, lost answers and damaged
 bodies, and the polling through `building`), `artifact-tools.test.mjs` (an agent's save end to end), `artifact-sets.test.mjs`
 (long reads, the owner's 56 dumps, names, combine, scope), `artifacts.test.mjs` (provenance, combine surviving a reload),
-`components/DeviceFiles.test.mjs` and `EdlWorkflow.test.mjs` (what each card says in three languages). A real Chromium
+`components/DeviceFiles.test.mjs` and `DownloadModeCard.test.mjs` (what each card says in three languages). A real Chromium
 (headless, with the panel over simulated hardware, a real dev server and the real vault) ran a 92 MB save and download
 (a 64 MiB almost-empty file, an 8 MiB random one, a 16 MiB empty one): 8.5 MB archive each way, Combine surviving a reload from
 the browser's own IndexedDB. **Not run on hardware, nor with the archive opened by Windows Explorer, macOS Archive Utility or
@@ -230,7 +230,7 @@ Differs, with the reason:
 | `write_flash` (compressed, MD5, offsets) | `device_flash` (preserves the whole erase footprint, one compressed write, device MD5, then full readback SHA-256; a protected boot range needs the request to name its override) | Done | `esp.test.mjs`, `hardware-safety.test.mjs` |
 | `verify_flash` | the post-write readback inside `device_flash`; no standalone compare | Composed | `esp.test.mjs` |
 | `erase_flash`, `erase_region` | `device_exec "erase_flash"` / `"erase_region ADDRESS SIZE"` (stub only, 4096-byte aligned; the whole range is escrowed first with the stub's read MD5 checked; the declared risk names the SPI boot area, a burned secure boot or flash encryption, or a chip whose eFuse map is not reviewed, and nothing is asked; afterwards the device's own MD5 of every erased byte must equal blank flash) | **Done** (implemented, host-tested; hardware evidence pending) | `esp-admin.test.mjs`, run through the real esptool-js loader over an emulated stub: wire payloads, backup before the declaration, an erase that touches the boot area or a secured chip still running and saying so, an erase the chip ignored, a rejected erase, a corrupted backup read, and an erase-then-restore round trip on zero-boot-offset chips (ESP32-S3/C3/C2/C6/H2: the backup is flashed back with `allow-spi-boot` named in the request and the flash matches the original) |
-| `espefuse summary`, `espefuse dump`, `get_security_info` | `device_exec "efuse_summary"`, `"efuse_dump"` (declares itself first; key contents saved only in Files & backups and withheld from the log), `"get_security_info"` | **Done** for ESP32, S2, S3, C3, C2, C6, H2 (implemented, host-tested; hardware evidence pending); other chips report "unreviewed" | `esp-admin.test.mjs` (summary, dump, register map, unreviewed chip, ESP32-H2 key purposes: 1 is ECDSA_KEY, 2 is RESERVED, 3 is unknown) |
+| `espefuse summary`, `espefuse dump`, `get_security_info` | `device_exec "efuse_summary"`, `"efuse_dump"` (declares itself first; key contents saved only in Backups and withheld from the log), `"get_security_info"` | **Done** for ESP32, S2, S3, C3, C2, C6, H2 (implemented, host-tested; hardware evidence pending); other chips report "unreviewed" | `esp-admin.test.mjs` (summary, dump, register map, unreviewed chip, ESP32-H2 key purposes: 1 is ECDSA_KEY, 2 is RESERVED, 3 is unknown) |
 | `espefuse burn_*`, `write_protect_*`, `espsecure`, secure-boot / flash-encryption commands | none | **Refused today** | irreversible; Cody reads eFuses and never burns them (`parseEspCommand` rejects the commands with that reason) |
 | `load_ram`, `run`, `dump_mem`, `read_mem`, `write_mem` | none | Not implemented | no code |
 | `image_info`, `elf2image`, `merge_bin`, `make_image` | none | Not implemented | host-side file tools, out of scope for the device bridge |
@@ -325,6 +325,33 @@ Protocol `mtk`, USB `0e8d:0003` (BootROM) and `0e8d:2000` (Preloader), both CDC-
 
 Everything above is **UNVERIFIED on hardware**: the checks in
 `docs/hardware-checklist.md` ("MediaTek") are what would settle it. Nothing runs against a real device without nphil's explicit trust grant for that device.
+
+## rkdeveloptool (Rockchip)
+
+Protocol `rockchip`, USB `2207:350e` (RK3576), vendor interface class `ff`/`06`/`05` with one bulk IN and one bulk OUT endpoint (the RockUSB interface; the same vendor's ADB `ff/42/01` and fastboot `ff/42/03` interfaces stay `adb` and `fastboot`). **One chip only: RK3576, eMMC, GPT.** A loader or flash that reports another chip is refused before anything is read or sent.
+
+**Licensing and loader provenance (decision recorded with this work).** Cody is MIT; rkdeveloptool, upgrade_tool and U-Boot are GPL. Cody was built from public protocol descriptions only; no code, table or payload of those tools was copied, and the CRC tables are generated at load time. Cody ships **no loader**: the user chooses their own RKBOOT loader file (the vendor's, for their unit) as a session artifact, declared before it is sent with its SHA-256, its entry names and sizes and "File contains RK3576: yes/no". Test fixtures are synthetic. A secure-boot unit checks the loader's signature itself; Cody never bypasses that.
+
+**Deliberately refused, with no override:** every write to sectors 0-16383 (the loader area; the partition table's own sectors 0-63 may be rewritten only by a whole-set restore), `security`, vendor-storage partitions and `idbloader`-style names, and every eFuse/OTP/memory/SPI-flash command: the command table Cody sends is closed and holds one fuse-related opcode, the unique-ID **read**. Writes to `misc`, `uboot*`, `trust*` and `vbmeta*` happen only when `options.allowGuarded` names that exact partition.
+
+| PC command | Cody | Status | Evidence |
+|------------|------|--------|----------|
+| waiting for the device (`2207:350e`) | `device_list` shows a `rockchip` candidate for vendor `2207` with an `ff/06/05` interface and a bulk pair; mode (MaskROM or Loader) comes from the descriptor's USB version, else from a TEST_UNIT_READY probe | Done (emulator-tested; hardware evidence pending) | `client.test.mjs`, `rockchip.test.mjs` |
+| `ld`, loading the DDR and USB loader through the boot ROM | `device_exec "connect"` with the user's loader file as the artifact (MaskROM only): declared once, both stages sent (RC4, CRC-16, 4 KiB chunks), the unit found again by its USB serial. No serial: Connect stops and asks to choose the device again | Done (emulator-tested; hardware evidence pending) | `rockchip.test.mjs`, `rockchip-protocol.test.mjs` |
+| `rid`, `rfi`, `rci` | `device_detect` / connect: chip information, flash ID, flash capacity and the chip's unique ID, read-only. `details.identity` says `chip-uid` or `fallback` | Done (emulator-tested; hardware evidence pending) | `rockchip.test.mjs` |
+| `ppt` | `device_exec "printgpt"` (partitions as `[{name, bytes, index}]`) and `"check"` | Done (emulator-tested; hardware evidence pending) | `rockchip.test.mjs` |
+| `rl SECTOR COUNT FILE`, `rl` of a partition | `device_dump` with `target` = the exact partition name, `boot-area` (sectors 0-16383, read-only) or `user-area` with `options.sectors` equal to the measured capacity | Done (emulator-tested; hardware evidence pending) | `rockchip.test.mjs`, `rockchip-speed.test.mjs` |
+| a whole-disk backup and its restore | `device_exec "backup"` / `"restore"`: manifest, two reads that must agree, restore with identity check, pre-write safety copies, per-region readback, tables last. **Differences from EDL:** the unit is named by the chip's unique ID when the loader gives one, otherwise by chip information + flash ID + capacity + disk GUID + USB serial, and a restore of such a set says plainly that Cody cannot prove it is the same physical unit; partitions that are never written (or guarded and not allowed) are saved but skipped, and must already be where the set has them | Done (emulator-tested; hardware evidence pending) | `rockchip-backup.test.mjs` |
+| `wlx NAME FILE`, `wl` | `device_flash` protocol `rockchip`: named GPT partition, exact-size image (or smaller with `options.pad`), saved and read twice first, one declaration, mandatory readback, POSSIBLY MODIFIED / UNVERIFIED wording as EDL; `options.allowGuarded` for the guarded names | Done (emulator-tested; hardware evidence pending) | `rockchip.test.mjs` |
+| `el`, `ef` | `device_exec "erase"`: a zero-fill through the write command (there is no vendor erase), read back and reported | Done (emulator-tested; hardware evidence pending) | `rockchip.test.mjs` |
+| `rd` | `device_exec "reset"`; `"reset-maskrom"` asks for MaskROM (UNVERIFIED) | Done (emulator-tested; hardware evidence pending) | `rockchip.test.mjs` |
+| speed | Fastest block sizes first (1 MiB reads, 512 KiB writes), stepping down only on read faults and asking the same range again; writes are never retried; progress shows MB/s and time left | Done (emulator-tested; hardware evidence pending) | `rockchip-speed.test.mjs` |
+| eFuse/OTP write, memory read/write, SPI flash, vendor storage and `security` writes, writes below sector 16384, `db`/`sd` with unsigned payloads | none | **Refused** (see above) | `rockchip-protocol.test.mjs`, `rockchip.test.mjs` |
+| other Rockchip chips, UFS, SPI NOR, Rockchip image unpacking (`unpack`, `afptool`) | none | Not implemented | refused or never attempted |
+| driver install | none | **Browser limit** | Windows needs WinUSB on the Rockchip interface; Android needs the Latch Hardware bridge, which needs a Rockchip row for `2207:350e` (a change in the Latch repo) |
+
+Everything above is **UNVERIFIED on hardware**: the checks in
+`docs/hardware-checklist.md` ("Rockchip RK3576") are what would settle it. Nothing runs against a real device without nphil's explicit trust grant for that device.
 
 ## Other bootloaders Cody covers
 

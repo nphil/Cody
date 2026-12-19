@@ -1,21 +1,26 @@
 "use client";
 
-import { Activity, ArchiveRestore, Bluetooth, Cable, Clock, FolderOpen, Info, Network, ShieldAlert, ShieldCheck, ShieldOff, Smartphone, Terminal, Unplug, Usb, Zap } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { Activity, ArchiveRestore, Bluetooth, Cable, FolderOpen, Info, Network, ShieldCheck, ShieldOff, Smartphone, Terminal, Unplug, Usb, Zap } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { DeviceOperationManager, DeviceOperationSnapshot } from "@/lib/devices/operations";
 import type { DeviceActivity, DeviceInfo } from "@/lib/devices/protocol";
+import type { DeviceTrustLevel } from "@/lib/devices/trust";
 import type { DeviceArtifact } from "@/lib/devices/artifacts";
 import { isAndroidBrowser, selectUsbHint } from "@/lib/devices/android-hints";
 import { adbBannerState, availableGroups, deviceMode, formActions, offeredProtocols, type ActionGroup, type DeviceMode } from "@/lib/devices/ui-model";
+import type { HardwareProtocol } from "@/lib/devices/hardware-protocols";
 import { useI18n } from "@/lib/i18n";
 import { ActionForm } from "./ActionForm";
 import { ActivityLine } from "./ActivityLine";
-import { CatchOption, type CatchControls } from "./CatchOption";
 import { DeviceTerminal } from "./DeviceTerminal";
 import { FastbootCommand } from "./FastbootCommand";
-import { EdlBackup, EdlBackupSets, EdlCommands, EdlFlash } from "./EdlWorkflow";
+import { DeviceHead, type HeadPart } from "./DeviceHead";
+import { DownloadModeCard } from "./DownloadModeCard";
+import { DOWNLOAD_PROTOCOLS, isDownloadProtocol } from "./download-spec";
 import { isTerminalState } from "./OperationList";
-import { Button, cardStyle, Chip, Disclosure, Notice, sectionHeadingStyle, TOUCH } from "./ui";
+import { Sheet } from "./PanelSheet";
+import type { MenuItem } from "./RowMenu";
+import { Button, cardStyle, Disclosure, Notice, sectionHeadingStyle, TOUCH } from "./ui";
 import { useTrustLevel } from "./useTrustLevel";
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
@@ -64,6 +69,7 @@ function modeLabel(mode: DeviceMode, operations: readonly DeviceOperationSnapsho
     case "dfu": return t("devices.modeDfu");
     case "edl": return t("devices.modeEdl");
     case "mtk": return t("devices.modeMtk");
+    case "rockchip": return t("devices.modeRockchip");
     case "serial": {
       const chip = lastDetect(operations, "esp")?.chip;
       return typeof chip === "string" && chip ? t("devices.modeSerialChip", { chip }) : t("devices.modeSerial");
@@ -99,37 +105,91 @@ function Facts({ device, mode, t }: { device: DeviceInfo; mode: DeviceMode; t: T
 }
 
 /**
- * What the person has told the agent about this device: trusted (with a way to take it back), trusted until it is
- * unplugged, or refused. Nothing shows until the agent has asked. The question itself is asked in the chat.
+ * Trust, in the Details sheet: what the person told the agent about this device, in full (the header only says "Trusted"),
+ * and the way to take it back. Nothing shows until the agent has asked. The question itself is asked in the chat.
  */
-function TrustStatus({ manager, device, t }: { manager: DeviceOperationManager | null; device: DeviceInfo; t: Translate }): React.ReactElement | null {
-  const level = useTrustLevel(manager, device.id);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (!manager || level === "none") return null;
-  const forget = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await manager.withdrawTrust(device.id);
-    } catch (caught) {
-      setError(t("deviceTrust.forgetFailed", { message: caught instanceof Error ? caught.message : String(caught) }));
-    } finally {
-      setBusy(false);
-    }
-  };
+export function TrustDetails({ level, onForget, busy, error, device, t }: { level: DeviceTrustLevel; onForget: () => void; busy: boolean; error: string | null; device: DeviceInfo; t: Translate }): React.ReactElement | null {
+  if (level === "none") return null;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, minWidth: 0 }}>
-        {level === "remembered" && <span title={t("deviceTrust.chipRememberedHint")} style={{ display: "inline-flex", maxWidth: "100%" }}><Chip tone="good" icon={<ShieldCheck size={13} />}>{t("deviceTrust.chipRemembered")}</Chip></span>}
-        {level === "session" && <span title={t("deviceTrust.chipSessionHint")} style={{ display: "inline-flex", maxWidth: "100%" }}><Chip tone="accent" icon={<Clock size={13} />}>{t("deviceTrust.chipSession")}</Chip></span>}
-        {level === "declined" && <Chip tone="warn" icon={<ShieldAlert size={13} />}>{t("deviceTrust.chipDeclined")}</Chip>}
-        {(level === "remembered" || level === "session") && (
-          <Button icon={<ShieldOff size={16} />} ariaLabel={t("deviceTrust.forgetLabel", { device: device.label })} disabled={busy} style={{ maxWidth: "100%" }} onClick={() => void forget()}>{t("deviceTrust.forget")}</Button>
-        )}
-      </div>
-      {level === "declined" && <div style={{ fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("deviceTrust.chipDeclinedHint")}</div>}
+    <section aria-label={t("devices.trustHeading")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <h4 style={sectionHeadingStyle}>{t("devices.trustHeading")}</h4>
+      {level === "remembered" && <Notice tone="info" icon={<ShieldCheck size={14} />}>{t("deviceTrust.chipRememberedHint")}</Notice>}
+      {level === "session" && <Notice tone="info">{t("deviceTrust.chipSession")}. {t("deviceTrust.chipSessionHint")}</Notice>}
+      {level === "declined" && <Notice tone="warning">{t("deviceTrust.chipDeclined")}. {t("deviceTrust.chipDeclinedHint")}</Notice>}
+      {(level === "remembered" || level === "session") && (
+        <div><Button icon={<ShieldOff size={16} />} ariaLabel={t("deviceTrust.forgetLabel", { device: device.label })} disabled={busy} onClick={onForget}>{t("deviceTrust.forget")}</Button></div>
+      )}
       {error && <Notice tone="error" role="alert">{error}</Notice>}
+    </section>
+  );
+}
+
+/** One row of tabs that never wraps. The row scrolls sideways and fades only while more is hidden past its edge. */
+function TabStrip({ label, groups, tab, onSelect, idFor, panelFor }: { label: string; groups: readonly ActionGroup[]; tab: ActionGroup; onSelect: (group: ActionGroup) => void; idFor: (group: ActionGroup) => string; panelFor: (group: ActionGroup) => string }) {
+  const { t } = useI18n();
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = strip.current;
+    if (!element) return;
+    const sync = (): void => {
+      if (element.scrollLeft + element.clientWidth >= element.scrollWidth - 2) element.setAttribute("data-end", "");
+      else element.removeAttribute("data-end");
+    };
+    sync();
+    element.addEventListener("scroll", sync, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+    observer?.observe(element);
+    return () => { element.removeEventListener("scroll", sync); observer?.disconnect(); };
+  }, [groups.length]);
+  return (
+    <div
+      ref={strip}
+      role="tablist"
+      aria-label={label}
+      className="dv-tabs"
+      onKeyDown={(event) => {
+        const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (step === 0) return;
+        event.preventDefault();
+        const next = groups[(groups.indexOf(tab) + step + groups.length) % groups.length];
+        onSelect(next);
+        document.getElementById(idFor(next))?.focus();
+      }}
+    >
+      {groups.map((group) => {
+        const active = group === tab;
+        return (
+          <button
+            key={group}
+            id={idFor(group)}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            aria-controls={panelFor(group)}
+            tabIndex={active ? 0 : -1}
+            className="ui-focus-ring dv-btn"
+            onClick={() => onSelect(group)}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              minHeight: TOUCH,
+              padding: "0 14px",
+              borderRadius: "var(--radius-control)",
+              border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
+              background: active ? "var(--bg-selected)" : "var(--bg)",
+              color: "var(--text)",
+              fontSize: 13,
+              fontWeight: active ? 700 : 500,
+              whiteSpace: "nowrap",
+              cursor: "pointer",
+            }}
+          >
+            <span aria-hidden="true" style={{ display: "inline-flex", color: active ? "var(--accent)" : "var(--text-muted)" }}>{GROUP_ICON[group]}</span>
+            {t(`devices.group.${group}`)}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -142,64 +202,68 @@ interface DeviceCardProps {
   operations: readonly DeviceOperationSnapshot[];
   selectedInputId: string | null;
   input: DeviceArtifact | undefined;
+  /** Opens the sheet that picks the loader or firmware file the actions will use. */
   onChooseFile: () => void;
-  /** Offered on a MediaTek card's Commands tab: catch the next power-on. */
-  catching?: CatchControls;
   onDisconnect: () => void;
+  /** Open when it first appears: the device in use takes the room, the others are one line. */
+  defaultOpen?: boolean;
 }
 
-/** One granted device: who it is, what mode it is in, and only the actions that mode supports. */
-export function DeviceCard({ sessionId, manager, device, activity, operations, selectedInputId, input, onChooseFile, catching, onDisconnect }: DeviceCardProps): React.ReactElement {
+/** The state word under a device's name: the most pressing thing first, so a question waiting on the person is never hidden behind "Ready". */
+export function deviceStateWord(device: DeviceInfo, operations: readonly DeviceOperationSnapshot[]): { key: string; tone?: "warn" } {
+  if (operations.some((operation) => operation.state === "awaiting-trust")) return { key: "deviceTrust.stateAwaiting", tone: "warn" };
+  if (operations.some((operation) => operation.state === "countdown")) return { key: "deviceTrust.stateCountdown" };
+  if (operations.some((operation) => !isTerminalState(operation.state))) return { key: "devices.operationStateRunning" };
+  return { key: device.open ? "devices.stateInUse" : "devices.stateReady" };
+}
+
+/** One granted device: who it is and what it is doing in one header, then only the actions its mode supports. */
+export function DeviceCard({ sessionId, manager, device, activity, operations, selectedInputId, input, onChooseFile, onDisconnect, defaultOpen = true }: DeviceCardProps): React.ReactElement {
   const { t } = useI18n();
   const baseId = useId();
   const mode = useMemo(() => deviceMode(device), [device]);
+  const [open, setOpen] = useState(defaultOpen);
+  const [details, setDetails] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const [selected, setSelected] = useState<ActionGroup>("overview");
+  const [selected, setSelected] = useState<ActionGroup | null>(null);
+  const [forgetBusy, setForgetBusy] = useState(false);
+  const [forgetError, setForgetError] = useState<string | null>(null);
+  const level = useTrustLevel(manager, device.id);
   const protocols = offeredProtocols(mode, showAll);
-  const groups = useMemo(() => availableGroups(protocols), [protocols]);
-  const tab = groups.includes(selected) ? selected : "overview";
-  const awaitingTrust = operations.some((operation) => operation.state === "awaiting-trust");
-  const counting = operations.some((operation) => operation.state === "countdown");
-  const running = operations.some((operation) => !isTerminalState(operation.state));
+  // Download-mode protocols (Qualcomm EDL, MediaTek, Rockchip) have their own card; the tabs are for the rest.
+  const tabProtocols = useMemo((): readonly HardwareProtocol[] => protocols.filter((protocol) => !isDownloadProtocol(protocol)), [protocols]);
+  const groups = useMemo((): ActionGroup[] => availableGroups(tabProtocols).filter((group) => group !== "overview"), [tabProtocols]);
+  const tab = selected && groups.includes(selected) ? selected : groups[0];
   const label = modeLabel(mode, operations, t);
+  const state = deviceStateWord(device, operations);
 
   const adbCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "adb") ?? [];
   const fastbootCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "fastboot") ?? [];
   const serialCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "serial") ?? [];
-  // Qualcomm EDL and MediaTek download-agent devices share the same workflow cards.
-  const downloadModes = (["edl", "mtk"] as const).filter((protocol) => protocols.includes(protocol)).map((protocol) => ({ protocol, candidate: device.protocolCandidates?.find((candidate) => candidate.protocol === protocol) }));
+  const downloadModes = DOWNLOAD_PROTOCOLS.filter((protocol) => protocols.includes(protocol)).map((protocol) => ({ protocol, candidate: device.protocolCandidates?.find((candidate) => candidate.protocol === protocol) }));
 
-  const form = (group: ActionGroup) => manager && (
-    <ActionForm key={group} sessionId={sessionId} manager={manager} device={device} group={group} protocols={protocols} selectedInputId={selectedInputId} onChooseFile={onChooseFile} />
+  const form = (group: ActionGroup, forProtocols: readonly HardwareProtocol[] = tabProtocols) => manager && (
+    <ActionForm key={group} sessionId={sessionId} manager={manager} device={device} group={group} protocols={forProtocols} selectedInputId={selectedInputId} onChooseFile={onChooseFile} />
   );
+
+  const forget = async (): Promise<void> => {
+    if (!manager) return;
+    setForgetBusy(true);
+    setForgetError(null);
+    try {
+      await manager.withdrawTrust(device.id);
+    } catch (caught) {
+      setForgetError(t("deviceTrust.forgetFailed", { message: caught instanceof Error ? caught.message : String(caught) }));
+    } finally {
+      setForgetBusy(false);
+    }
+  };
 
   const renderGroup = (group: ActionGroup): React.ReactNode => {
     if (!manager) return <Notice>{t("devices.operationsUnavailable")}</Notice>;
     switch (group) {
       case "overview":
-        return (
-          <>
-            <Facts device={device} mode={mode} t={t} />
-            {device.kind === "usb" && selectUsbHint({ android: isAndroidBrowser(), serialNumber: device.serialNumber }) === "no-serial" && <Notice tone="warning">{t("devices.hintNoSerial")}</Notice>}
-            {device.kind === "ble" ? <Notice>{t("devices.bleAgentOnly")}</Notice> : (
-              <>
-                {mode.id === "unknown-usb" && <Notice tone="warning">{t("devices.modeUnknownHint")}</Notice>}
-                {protocols.some((protocol) => formActions("overview", protocol).length > 0) && (
-                  <section aria-label={t("devices.action.detect")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <h4 style={sectionHeadingStyle}>{t("devices.identifyTitle")}</h4>
-                    {form("overview")}
-                  </section>
-                )}
-                {mode.id !== "unknown-usb" && (
-                  <Disclosure summary={t("devices.advanced")}>
-                    <div style={{ fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("devices.showAllProtocolsHint")}</div>
-                    <div><Button pressed={showAll} onClick={() => setShowAll((current) => !current)}>{showAll ? t("devices.showAllProtocolsOn") : t("devices.showAllProtocolsOff")}</Button></div>
-                  </Disclosure>
-                )}
-              </>
-            )}
-          </>
-        );
+        return null;
       case "terminal":
         return (
           <>
@@ -212,12 +276,10 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
       case "commands":
         return (
           <>
-            {protocols.includes("fastboot") && (fastbootCandidates.length > 0 ? fastbootCandidates : [undefined]).map((candidate) => (
+            {tabProtocols.includes("fastboot") && (fastbootCandidates.length > 0 ? fastbootCandidates : [undefined]).map((candidate) => (
               <FastbootCommand key={candidate ? `${candidate.interfaceNumber}:${candidate.alternateSetting}` : "fastboot"} manager={manager} deviceId={device.id} label={device.label} interfaceNumber={candidate?.interfaceNumber} alternateSetting={candidate?.alternateSetting} input={input} showTitle={fastbootCandidates.length > 1} />
             ))}
-            {catching && downloadModes.some((mode) => mode.protocol === "mtk") && <CatchOption catching={catching} label={t("devices.catchRearm")} />}
-            {downloadModes.map((mode) => <EdlCommands key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
-            {protocols.some((protocol) => formActions("commands", protocol).length > 0) && form("commands")}
+            {tabProtocols.some((protocol) => formActions("commands", protocol).length > 0) && form("commands")}
           </>
         );
       case "serial":
@@ -238,7 +300,6 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
           <>
             <Notice tone="warning">{t("devices.flashWarning")}</Notice>
             {form("flash")}
-            {downloadModes.map((mode) => <EdlFlash key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
           </>
         );
       case "backup":
@@ -246,8 +307,6 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
           <>
             <Notice>{t("devices.backupRestoreNote")}</Notice>
             {form("backup")}
-            {downloadModes.map((mode) => <EdlBackup key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
-            {downloadModes.map((mode) => <EdlBackupSets key={mode.protocol} protocol={mode.protocol} manager={manager} sessionId={sessionId} deviceId={device.id} operations={operations} interfaceNumber={mode.candidate?.interfaceNumber} alternateSetting={mode.candidate?.alternateSetting} input={input} onChooseFile={onChooseFile} />)}
           </>
         );
       case "ports":
@@ -260,87 +319,98 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
     }
   };
 
+  const parts: HeadPart[] = [
+    { key: "mode", text: label },
+    { key: "state", text: t(state.key), tone: state.tone },
+    ...(device.kind !== "ble" && level !== "none"
+      ? [level === "declined"
+        ? { key: "trust", text: t("deviceTrust.chipDeclined"), tone: "warn" as const, icon: <ShieldOff size={12} /> }
+        : { key: "trust", text: t("deviceTrust.chipRemembered"), tone: "good" as const, icon: <ShieldCheck size={12} /> }]
+      : []),
+  ];
+  const items: MenuItem[] = [
+    { id: "details", label: t("devices.menuDetails"), icon: <Info size={16} />, onSelect: () => setDetails(true) },
+    ...(device.kind !== "ble" && manager && (level === "remembered" || level === "session")
+      ? [{ id: "forget", label: t("deviceTrust.forget"), icon: <ShieldOff size={16} />, disabled: forgetBusy, onSelect: () => void forget() }]
+      : []),
+    { id: "disconnect", label: t("devices.disconnectLabel", { label: device.label }), icon: <Unplug size={16} />, tone: "danger", onSelect: onDisconnect },
+  ];
+  const bodyId = `${baseId}-body`;
+  const tabId = (group: ActionGroup) => `${baseId}-tab-${group}`;
+  const panelId = (group: ActionGroup) => `${baseId}-panel-${group}`;
+  const hint = device.kind === "usb" && selectUsbHint({ android: isAndroidBrowser(), serialNumber: device.serialNumber }) === "no-serial";
+
   return (
     <article aria-label={device.label} style={cardStyle}>
-      <header style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-        <span aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0, alignItems: "center", justifyContent: "center", width: TOUCH, height: TOUCH, borderRadius: "var(--radius-control)", background: "var(--bg)", color: device.open ? "var(--status-success)" : "var(--accent)" }}>
-          {modeIcon(mode, device)}
-        </span>
-        <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: "var(--text)", overflowWrap: "anywhere" }}>{device.label}</h3>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            <Chip tone="accent">{label}</Chip>
-            <Chip tone={device.open ? "good" : "neutral"}>{device.open ? t("devices.stateInUse") : t("devices.stateReady")}</Chip>
-            {awaitingTrust ? <Chip tone="warn">{t("deviceTrust.stateAwaiting")}</Chip> : counting ? <Chip tone="accent">{t("deviceTrust.stateCountdown")}</Chip> : running ? <Chip tone="neutral">{t("devices.operationStateRunning")}</Chip> : null}
+      <DeviceHead
+        icon={modeIcon(mode, device)}
+        name={device.label}
+        parts={parts}
+        menuLabel={t("devices.deviceMenu", { device: device.label })}
+        items={items}
+        expanded={open}
+        controls={bodyId}
+        onToggle={() => setOpen((value) => !value)}
+      />
+
+      {/* Closed only hides: a terminal or form keeps its state and its running operation. */}
+      <div id={bodyId} hidden={!open} style={{ display: open ? "flex" : "none", flexDirection: "column", gap: 12, minWidth: 0 }}>
+        {hint && <Notice tone="warning">{t("devices.hintNoSerial")}</Notice>}
+        {device.kind === "ble" && <Notice>{t("devices.bleAgentOnly")}</Notice>}
+        {mode.id === "unknown-usb" && <Notice tone="warning">{t("devices.modeUnknownHint")}</Notice>}
+        {activity?.lastError && <ActivityLine activity={activity} />}
+        {forgetError && <Notice tone="error" role="alert">{forgetError}</Notice>}
+        {!manager && <Notice>{t("devices.operationsUnavailable")}</Notice>}
+
+        {manager && downloadModes.map((download) => (
+          <DownloadModeCard
+            key={download.protocol}
+            protocol={download.protocol}
+            manager={manager}
+            sessionId={sessionId}
+            deviceId={device.id}
+            operations={operations}
+            interfaceNumber={download.candidate?.interfaceNumber}
+            alternateSetting={download.candidate?.alternateSetting}
+            input={input}
+            onChooseFile={onChooseFile}
+          />
+        ))}
+
+        {groups.length > 1 && tab && <TabStrip label={t("devices.actionsFor", { device: device.label })} groups={groups} tab={tab} onSelect={setSelected} idFor={tabId} panelFor={panelId} />}
+        {groups.map((group) => (
+          <div
+            key={group}
+            id={panelId(group)}
+            role={groups.length > 1 ? "tabpanel" : undefined}
+            aria-labelledby={groups.length > 1 ? tabId(group) : undefined}
+            hidden={group !== tab}
+            style={{ display: group === tab ? "flex" : "none", flexDirection: "column", gap: 12, minWidth: 0 }}
+          >
+            {renderGroup(group)}
           </div>
-          {device.kind !== "ble" && <TrustStatus manager={manager} device={device} t={t} />}
+        ))}
+      </div>
+
+      {details && (
+        <Sheet title={t("devices.detailsTitle", { device: device.label })} onClose={() => setDetails(false)}>
+          <Facts device={device} mode={mode} t={t} />
           {activity && <ActivityLine activity={activity} />}
-        </div>
-        <Button icon={<Unplug size={18} />} ariaLabel={t("devices.disconnectLabel", { label: device.label })} title={t("devices.disconnectLabel", { label: device.label })} onClick={onDisconnect} />
-      </header>
-
-      {groups.length > 1 && (
-        <div role="tablist" aria-label={t("devices.actionsFor", { device: device.label })} style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
-          onKeyDown={(event) => {
-            const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-            if (step === 0) return;
-            event.preventDefault();
-            const next = groups[(groups.indexOf(tab) + step + groups.length) % groups.length];
-            setSelected(next);
-            document.getElementById(`${baseId}-tab-${next}`)?.focus();
-          }}
-        >
-          {groups.map((group) => {
-            const active = group === tab;
-            return (
-              <button
-                key={group}
-                id={`${baseId}-tab-${group}`}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-controls={`${baseId}-panel-${group}`}
-                tabIndex={active ? 0 : -1}
-                className="ui-focus-ring dv-btn"
-                onClick={() => setSelected(group)}
-                style={{
-                  flex: "0 0 auto",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  minHeight: TOUCH,
-                  padding: "0 14px",
-                  borderRadius: "var(--radius-control)",
-                  border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
-                  background: active ? "var(--bg-selected)" : "var(--bg)",
-                  color: "var(--text)",
-                  fontSize: 13,
-                  fontWeight: active ? 700 : 500,
-                  whiteSpace: "nowrap",
-                  cursor: "pointer",
-                }}
-              >
-                <span aria-hidden="true" style={{ display: "inline-flex", color: active ? "var(--accent)" : "var(--text-muted)" }}>{GROUP_ICON[group]}</span>
-                {groupLabel(group, t)}
-              </button>
-            );
-          })}
-        </div>
+          {device.kind !== "ble" && <TrustDetails level={level} onForget={() => void forget()} busy={forgetBusy} error={forgetError} device={device} t={t} />}
+          {device.kind !== "ble" && manager && protocols.some((protocol) => formActions("overview", protocol).length > 0) && (
+            <section aria-label={t("devices.action.detect")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <h4 style={sectionHeadingStyle}>{t("devices.identifyTitle")}</h4>
+              {form("overview", protocols)}
+            </section>
+          )}
+          {device.kind !== "ble" && mode.id !== "unknown-usb" && (
+            <Disclosure summary={t("devices.advanced")}>
+              <div style={{ fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("devices.showAllProtocolsHint")}</div>
+              <div><Button pressed={showAll} onClick={() => setShowAll((current) => !current)}>{showAll ? t("devices.showAllProtocolsOn") : t("devices.showAllProtocolsOff")}</Button></div>
+            </Disclosure>
+          )}
+        </Sheet>
       )}
-
-      {/* Every panel stays mounted and only the chosen one is shown: a terminal or form on another tab keeps its state and its running operation. */}
-      {groups.map((group) => (
-        <div
-          key={group}
-          id={`${baseId}-panel-${group}`}
-          role={groups.length > 1 ? "tabpanel" : undefined}
-          aria-labelledby={groups.length > 1 ? `${baseId}-tab-${group}` : undefined}
-          hidden={group !== tab}
-          style={{ display: group === tab ? "flex" : "none", flexDirection: "column", gap: 12, minWidth: 0 }}
-        >
-          {renderGroup(group)}
-        </div>
-      ))}
     </article>
   );
 }

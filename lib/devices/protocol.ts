@@ -40,6 +40,7 @@ import type {
   PageOperationResultFrame,
   PageOperationSnapshotFrame,
 } from "./operations";
+import type { CandidateProtocol } from "./hardware-protocols";
 import { parseTunnelMessage, type TunnelFrame } from "./tunnel";
 export type DeviceKind = "serial" | "usb" | "ble";
 
@@ -47,7 +48,7 @@ export type DeviceKind = "serial" | "usb" | "ble";
  * of it (the polyfill has no signal control on some adapters). */
 export type SerialTransport = "web-serial" | "webusb-polyfill";
 export interface DeviceProtocolCandidate {
-  protocol: "adb" | "fastboot" | "dfu" | "edl" | "mtk" | "serial";
+  protocol: CandidateProtocol;
   interfaceNumber: number;
   alternateSetting: number;
 }

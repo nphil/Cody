@@ -492,6 +492,10 @@ lib/
                        no browser bridge, pairing or approval authority
   devices/wireless-workspace.ts  pinned workspace reads and no-overwrite file
                        publication for wireless transfer tools
+  devices/hardware-protocols.ts, rockchip*.ts, transfer-throughput.ts  the one list of
+                       hardware protocols and download modes; the Rockchip RK3576
+                       protocol (USB commands, loader file, MaskROM stages, session,
+                       backup sets); the transfer ladder MediaTek and Rockchip share
   session-acquire.ts   a chat's live engine session for work nobody is typing
                        for (scheduled messages, run recovery): reuses a live
                        child or starts one exactly as POST /api/agent/[id]
@@ -588,8 +592,18 @@ lib/
 
 components/
   AppShell.tsx        layout + URL state + tab management
-  devices/CatchOption.tsx  "Catch on power-on" as one slim row (arm, countdown, cancel, first-time grant) inside ConnectCard and a MediaTek DeviceCard; no card of its own (lib/devices/catch.ts)
-  devices/WirelessCard.tsx  Android wireless pairing, status, reconnect and forget
+  devices/DevicesSection.tsx  the Devices list: heading, ONE Add button, the device cards, the Wi-Fi tablet rows, the Add and pairing sheets
+  devices/AddDevice.tsx  Add a device: USB, serial, Bluetooth and Wi-Fi tiles, what this browser can do, the catch row; `AddDeviceCard` is the same as the empty state
+  devices/DeviceHead.tsx  the header every device row shares: icon, name, one state word, Trusted, the ⋯ menu
+  devices/DeviceCard.tsx  one granted device: header, tab strip with only the actions its mode has, Details sheet, DownloadModeCard for edl/mtk/rockchip
+  devices/DownloadModeCard.tsx  the ONE download-mode card for edl, mtk and rockchip: Loader row, Connect (also reads the partition table), partition checklist, action bar
+  devices/DownloadModeSheets.tsx  its Write, Erase, Restore, Whole disk and second-file sheets
+  devices/download-spec.ts  per-protocol DATA for that card (command parser, partition classifier, guarded option, text keys); a new download-mode protocol is a row here
+  devices/download-plan.ts  its pure decisions: partition table, connect stage, backup plan, fit advice, Connect chain
+  devices/PanelSheet.tsx  sheets over the panel (`Sheet`, host provider); the panel's own scroll goes `inert` while one is open
+  devices/FilePickerSheet.tsx  panel-level "Choose a file" sheet (add a file, use one from the list)
+  devices/CatchOption.tsx  "Catch on power-on": one slim row under the USB tile of Add (arm, countdown, cancel, first-time grant) and `CatchStatus`, one strip in the Devices list while armed; no card of its own (lib/devices/catch.ts)
+  devices/WirelessCard.tsx  Android wireless: a paired tablet is a normal row (`WirelessDeviceCard`), pairing is a sheet (`WirelessPairSheet`), forget
   devices/WirelessRootRequests.tsx  page-only approval of one exact Android command
   devices/WirelessShell.tsx  the chat owner's manual Android command and result
   SessionSidebar.tsx  session tree + FileExplorer

@@ -275,9 +275,8 @@ the first bulk transfer. Arming authorizes only that read-only detect: it is a u
 operation, never trust-gated and never a write. The window stays open for later
 arrivals (BootROM then Preloader) until expiry or Cancel; a second event for the same
 device within 250 ms is ignored. The UI is not a card: `CatchOption` is one slim row under
-the USB tile of `ConnectCard` ("Wait for a device that powers on") and one row on a
-MediaTek `DeviceCard`'s Commands tab ("Catch the next power-on"); both share the one
-`catchState`, so arming in either shows the countdown and Cancel in place in both. An info
+the USB tile of the Add sheet ("Wait for a device that powers on"); while a catch is
+armed one `CatchStatus` strip in the Devices list shows the countdown and Cancel. An info
 toggle opens "How it works" (scope, grant) so the body text stays out of the panel. A caught
 device is the ordinary job in Activity; only a catch that could not start adds an error row.
 The Android hint is not shown by the catch: it appears only in a failed claim's error or on a
@@ -324,18 +323,26 @@ lease alone, so they fail with a lease-busy error while any of those is open.
 
 #### Devices panel layout (connect -> device -> actions)
 
-`components/DevicePanel.tsx` reads top to bottom as the job does. `ConnectCard`
-offers the three ways a browser is handed hardware (USB, serial, Bluetooth) and
-states what this browser can do; it shrinks to one row once a device exists.
-Under the USB tile it carries the one slim "Wait for a device that powers on"
-row (`CatchOption`, see "Catch on power-on" above); there is no separate catch card.
-`DeviceCard` is one card per granted device: identity, current mode, state, and
-tabs holding only the actions that mode has. `ArtifactPanel` ("Files &
-backups") is the session-level file library the action forms draw their input
-from. Operations appear in the card of the device they ran on; those of
-disconnected devices are listed in a closed disclosure at the bottom.
+`components/DevicePanel.tsx` reads top to bottom as the job does: what needs the
+person (`NeedsYou`: trust questions and wireless root approvals, merged), what is
+running, then the Devices list, Backups and History. From about 720 px of panel
+width (a container query, `.device-panel`) the devices are the left column and
+Backups and History the right one; below that it is one column, down to 300 px.
+`DevicesSection` has ONE Add button (a sheet, `AddDevice`: USB, serial, Bluetooth,
+Wi-Fi, what this browser can do, and the one slim "Wait for a device that powers on"
+row, see "Catch on power-on" above; the same content is the empty state). Every
+device is a row with the same header (`DeviceHead`: icon, name, one state word,
+"Trusted", a ⋯ menu with Details, Forget, Disconnect). "Trusted for now" and the
+full trust wording are in Details. A paired Wi-Fi tablet is one of those rows
+(`WirelessDeviceCard`); pairing is a sheet. `DeviceCard` is one card per granted
+device with tabs holding only the actions that mode has. `ArtifactPanel`
+("Backups") lists backup sets first; loaders and firmware sit in a closed
+disclosure. Forms that need room (write, erase, restore, the Details of a device,
+the file picker) open as sheets over the panel (`PanelSheet.tsx`); the panel
+behind a sheet is `inert`. Operations appear in the card of the device they ran
+on; those of disconnected devices are listed in a closed disclosure at the bottom.
 
-`WirelessCard` is independent of the USB bridge. Use the connection port from
+The Wi-Fi tablet rows (`WirelessCard.tsx`) are independent of the USB bridge. Use the connection port from
 Android's main Wireless debugging screen and the separate pairing port from
 its code popup. The masked code goes only in the pairing POST body and clears
 on submission. The form, status and root approvals reset when the chat changes.
@@ -358,18 +365,19 @@ groups for those protocols (`availableGroups`) and which `(protocol, action)`
 pairs each group exposes. A new flasher action MUST be added to a group there;
 `ui-model.test.mjs` fails when any action a shipped flasher declares is
 unreachable. Terminal-shaped actions (`adb` monitor, `serial` monitor,
-`fastboot` exec) are covered by `DeviceTerminal` / `FastbootCommand`, and EDL's
-exec, dump and flash by `EdlWorkflow` (connect, partition tables, check, flash and
-erase of a partition picked from the last table read, the whole-area backup
-offered only after a passing check, a backup set and its restore), not by the
-generic `ActionForm`. A device in a mode Cody cannot read (`unknown-usb`),
+`fastboot` exec) are covered by `DeviceTerminal` / `FastbootCommand`, and the download modes' (EDL, MediaTek,
+Rockchip) exec, dump and flash by `DownloadModeCard` (Connect, which also reads the
+partition table, a checklist of the partitions, write and erase of one partition,
+the whole-disk backup offered only after a passing check, a backup set and its
+restore), not by the generic `ActionForm`. What differs per protocol is a row of data in
+`download-spec.ts`; a new download-mode protocol adds a row, not a card. A device in a mode Cody cannot read (`unknown-usb`),
 or a card with "Show every protocol" on, offers every protocol. There is no
 confirmation or armed card in `OperationList.tsx` any more: an operation
 waiting for the trust answer says so on its card (`awaiting-trust`; the question
 itself is in the chat), and one counting down shows `CountdownCard` ("Starting in
-N s", the exact action and target, its own Cancel). `DeviceCard` shows the
-Trusted / Agent blocked chip with Forget under its title (`TrustStatus`,
-`useTrustLevel`). The activity under each device is `ActivityFeed`, not a flat list.
+N s", the exact action and target, its own Cancel). `DeviceHead` shows
+"Trusted" (remembered or for now) or "Agent blocked" with Forget in the ⋯ menu
+(`useTrustLevel`); the whole wording is in the Details sheet (`TrustDetails`). The activity under each device is `ActivityFeed`, not a flat list.
 Every control is at least 44 px (`components/devices/ui.tsx`); the panel is
 used with a finger, and the right panel can be as narrow as 300 px, so layouts
 wrap rather than scroll sideways.
@@ -749,16 +757,15 @@ GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
   are refused, protected or ordinary), `edl-write.ts` (flash and erase),
   `edl-manifest.ts` (the backup-set manifest: format, strict parser, and every
   check a restore makes against the saved tables), `edl-backup.ts` (backup and
-  restore) and `edl.ts` (the flasher). Components: `components/devices/EdlWorkflow.tsx`
-  (Commands tab: connect, partition tables, check, reset; Flash tab: `EdlFlash`,
-  a partition from the last table read or typed, the chosen file as the image
-  with a pad choice, flash and erase; Backup tab: one partition, the whole area
-  after a passing check, `EdlBackupSets` for a backup set and a restore from the
-  manifests in the session). Nothing in these forms asks for a confirmation or an
+  restore) and `edl.ts` (the flasher). Components: `components/devices/DownloadModeCard.tsx`
+  (Connect, which also reads the partition tables; a checklist of the partitions with
+  a menu per partition; Back up all or the ticked ones, Restore, and in the bar's menu the whole
+  disk after a passing check and Restart) and `DownloadModeSheets.tsx` (Write: the chosen file as
+  the image with a pad choice; Erase; Restore a backup set from the manifests in the session). Nothing in these forms asks for a confirmation or an
   override: the person's own click, or the agent's trust, is the permission, and
   what each operation declares is in its log; `setbootablestoragedrive` has no form and is
-  reached through the agent tools. `adviseFlash` is the one decision the Flash
-  card makes (protected/refused name, size against the partition, pad); the
+  reached through the agent tools. `adviseFlash` (`download-plan.ts`) is the one decision the Write
+  sheet makes (protected/refused name, size against the partition, pad); the
   flasher checks it all again.
   - **Writes only inside a grant.** Firehose commands exist only as the closed
     union `FirehoseCommand`, built from validated integers and fixed words, and
@@ -901,7 +908,7 @@ GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
   `mtk-protect.ts` (`classifyMtkPartition`), `mtk-manifest.ts` and `mtk-backup.ts` (set and restore), `mtk.ts` (`mtkFlasher`, commands).
   It reuses the EDL modules (`edl-link.ts` pipe, `edl-gpt.ts`, `edl-disk.ts`, `edl-manifest.ts`, `edl-backup.ts` set/restore pieces,
   `edl-write.ts` `flashNamed`/`eraseNamed` through a `WriteBackend`, `edl-firehose.ts` write grants); the Devices panel reuses
-  `EdlWorkflow` with a `protocol` prop. The BootROM/preloader/agent CDC link arrives as the serial transport (`cdcSerialTransport`).
+  `DownloadModeCard` with the MediaTek row of `download-spec.ts`. The BootROM/preloader/agent CDC link arrives as the serial transport (`cdcSerialTransport`).
   Rules that differ from EDL: erase is a zero-fill through the write command (the agent's format command is never sent); a
   restore NEVER writes the refused-class partitions (`nvram`, `nvdata`, `nvcfg`, `protect1/2`, `persist`, `proinfo`, `otp`, `seccfg`; they are
   saved in a set but left as they are, and must already be in the device's table where the set has them); a set is bound to the chip's
@@ -918,7 +925,7 @@ GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
   Permanently refused, before the wire, with no override: eFuse, RPMB writes, boot1/boot2/preloader writes, the identity/security
   partitions, overlapping or out-of-range writes, exploit payloads, SLA/DAA bypass (a device that asks for vendor authorisation is
   refused with the limit named) and seccfg unlock. Not implemented: UFS, legacy DA, v6/XML DA.
-  **Speed (fastest by default, steps down only on trouble).** `mtk-throughput.ts` holds three transfer profiles: `fast` (reads in
+  **Speed (fastest by default, steps down only on trouble).** `transfer-throughput.ts` (shared with Rockchip) holds the ladder machinery; `MTK_TRANSFER_LADDER` (`mtk-session.ts`) has three transfer profiles: `fast` (reads in
   16 MiB command blocks, writes 8 MiB, USB requests of 512 KiB), `medium` (4 MiB / 2 MiB / 256 KiB), `safe` (512 KiB / 256 KiB / 64 KiB).
   Each is clamped by the packet sizes the agent reports (`negotiatePacketSizes`). A high-speed link starts at `fast`; a full-speed link
   starts at `medium` so Cancel never waits many seconds for a block. There is no pipelining: the link model has one outstanding
@@ -950,6 +957,14 @@ GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
   real `DeviceBridgeConnection` route (detect, catch, refused and cancelled flash, cancelled DA declaration, the speed switch with
   re-enumeration to `0e8d:2001`, the device not returning, no serial) with the fake CDC device `usb-mtk.test-helper.mjs`; the
   candidate and identity rules are in `client.test.mjs`. Everything is **UNVERIFIED on hardware** (`docs/hardware-checklist.md` "MediaTek MT6768").
+- **Rockchip RK3576 (protocol `rockchip`, USB `2207:350e`, vendor interface class `ff`/`06`/`05` with a bulk IN and OUT pair, `rockchip*.ts`) — detect, connect, reads, backup sets, restore, guarded `flash`/`erase`, reset.** One chip only: RK3576 (eMMC, GPT, A/B); a loader or flash that reports another chip is refused before anything is read. Cody is MIT; rkdeveloptool, upgrade_tool and U-Boot (GPL) were not consulted as code, no code, table or payload is copied, **Cody ships no loader**: the user picks their own RKBOOT loader file as a session artifact (declared once with its SHA-256, entry names and sizes, "File contains RK3576: yes/no"). Tests use synthetic loader files and an emulator written from the same wire description. The registry of protocols is `hardware-protocols.ts` (pure data: `HARDWARE_PROTOCOLS`, `DOWNLOAD_MODES`, `isDownloadMode`, `protocolSentence()`); every call site (flasher, jobs, artifact sets, socket, operation tools, `bin/cody-display-mcp.js`, UI model) reads it, there is no second list.
+  Files: `rockchip-usb.ts` (the 31-byte command block, status and the CLOSED command table `ROCKUSB_COMMANDS` — `frameCommand`/`commandFor` throw "refused" for any opcode outside it, including every eFuse/OTP write (0x1F, 0x20, 0x23) — plus `RockUsb`: reads, `writeLba` under a write grant), `rockchip-loader-file.ts` (RKBOOT header, entries, CRC-32, RC4, CRC-16), `rockchip-maskrom.ts` (the two boot-ROM stages through vendor control transfers), `rockchip-session.ts` (mode detection, `startLoader`, `openRockchip`, identity, `ROCKCHIP_BACKEND`, `ROCKCHIP_TRANSFER_LADDER`), `rockchip-protect.ts` (partition classes), `rockchip-manifest.ts` / `rockchip-backup.ts` (the backup set and restore), `rockchip.ts` (`rockchipFlasher`, `parseRockchipCommand`).
+  **Two modes.** MaskROM (the boot ROM waits; bcdUSB low bit clear) and Loader (the user's USB loader runs; bcdUSB low bit set, UNVERIFIED; if the bridge cannot read bcdUSB a TEST_UNIT_READY probe decides). Only `detect` and `connect` work in MaskROM; everything else is told to run Connect first, with nothing sent. `connect` in MaskROM declares the loader file once (`rockchip load loader`), sends the DDR stage (control request 0x0C, index 0x471) then the USB-loader stage (index 0x472), each RC4-encoded with the boot ROM's published fixed key (unless the header flag says not), a CRC-16 big-endian appended, 4096-byte chunks, one zero pad byte when the last chunk would be exactly full, and the per-entry delay from the file. The departure is announced (`expectDeviceRestart`), the unit is found again by its USB serial (`reacquireTransport`) and checked. A unit with no USB serial cannot be found again: Connect stops with `details.regrantNeeded` and "choose the device again", then Connect is run again (the loader is already running, nothing is re-sent). Cody never bypasses a signature check: a secure-boot unit refuses an unsigned loader and Cody reports that.
+  **Identity (what a restore can prove).** On connect the loader is asked for the chip's unique ID by ONE public read opcode (`READ_NEW_EFUSE` 0x24, offset 0x0A, 16 bytes; `RockUsb.readUniqueId`, fixed place and length, UNVERIFIED). A refusal, silence, or an all-zero/all-FF answer is not an error: the identity falls back to chip information + flash ID + capacity + disk GUID + USB serial. `details.identity` is `"chip-uid"` or `"fallback"` (the details of the unit are in `details.unit`) and `details.identityNote` says in plain words when Cody cannot prove it is the same physical unit (empty for a chip ID); the manifest records which was used (`unit.identity`); a chip-ID set refuses a unit whose ID differs or cannot be read, a fallback set refuses any differing recorded field. The read opcode is the only fuse-related command in the table; the test sweeps every other opcode.
+  **Protected areas (`rockchip-protect.ts`).** Never written, no override: sectors 0-16383 (the loader area; refused at three layers — the write layer's `rangeProblem`, `RockUsb.writeLba` and the restore plan — with one carve-out: a range entirely inside sectors 0-63, the GPT's own sectors, so a whole-set restore can rewrite the tables), `security`, the vendor-storage partitions (`vendor_storage`/`vendorstorage`/`vendor-storage`) and `idbloader`/`loader1`-style names. Written only when the request names that exact partition in `options.allowGuarded` (a string; classed `protected`, saved and declared as PROTECTED): `misc`, `uboot*`, `trust*`, `vbmeta*`. A restore skips the never-written ones and, unless allowed, the guarded ones; they must already be where the set has them in the device's table.
+  **Commands.** `exec`: `connect`, `printgpt` (`details.partitions [{name, bytes, index}]`, `partitionCount`), `check`, `backup` (`options.partitions` for a partial, not restorable set), `restore` (`options.manifestSha256`, optional `options.allowGuarded`), `erase` (target; a zero-fill through the write command followed by a readback, there is no vendor erase), `reset`, `reset-maskrom` (subcode 3, UNVERIFIED). `dump`: a partition name, `boot-area` (sectors 0-16383, read-only) or `user-area` (`options.sectors` must equal the measured capacity). `flash`: target + image + `options.pad` + `options.allowGuarded`; saved and read twice first, one declaration, mandatory readback, POSSIBLY MODIFIED / UNVERIFIED wording as EDL. Writes are never retried.
+  **Speed.** `ROCKCHIP_TRANSFER_LADDER` (`rockchip-session.ts`): `fast` (reads 2048 sectors = 1 MiB, writes 1024 sectors, 512 KiB USB requests), `medium` (512/256, 128 KiB), `safe` (128/64, 64 KiB); the machinery (`withThroughput`, `TransferLog`, `steppedReader`) is the same module MediaTek uses. A read cut off mid-data is drained, the unit probed with TEST_UNIT_READY; if it answers the same range is asked again one step lower (`ReadFault`), otherwise the session is marked out of step.
+  Tests: `rockchip-protocol.test.mjs` (framing, the closed table, reserved range, partition classes, RC4/CRC, loader parsing, stage encoding), `rockchip.test.mjs` (every command), `rockchip-backup.test.mjs` (identity, restore), `rockchip-speed.test.mjs`, on the emulator and synthetic loader generator in `rockchip.test-helper.mjs`; the candidate rule is in `client.test.mjs`. Everything is **UNVERIFIED on hardware** (`docs/hardware-checklist.md` "Rockchip RK3576"). The Latch Hardware bridge needs a Rockchip row for `2207:350e` (done in the Latch repo, not here).
 - **Serial bootloaders:** Gecko provides detection/XMODEM framing only until a
   verified readback-capable flash profile exists. STM32 flash is limited to ROM
   PID `0x0410` (STM32F103 medium-density), factory-size discovery, and 1 KiB

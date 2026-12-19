@@ -8,15 +8,19 @@ import { createJiti } from "jiti";
 import { rootRequests, shellResult, states } from "./devices/wireless-fixtures.mjs";
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { WirelessCard, ForgetGuide, RemoveConfirm } = await jiti.import("./devices/WirelessCard.tsx");
+const { WirelessDeviceCard, WirelessPairSheet, ForgetGuide, RemoveConfirm } = await jiti.import("./devices/WirelessCard.tsx");
 const { WirelessRootRequests } = await jiti.import("./devices/WirelessRootRequests.tsx");
 const { WirelessShellOutput, WirelessShellReview } = await jiti.import("./devices/WirelessShell.tsx");
 
-const card = (name) => renderToStaticMarkup(React.createElement(WirelessCard, { wireless: states[name] }));
+/** The paired tablet as a device card, and the pairing sheet: the two places the wireless state is shown now. */
+const card = (name) => renderToStaticMarkup(React.createElement(WirelessDeviceCard, { wireless: states[name], onRemoved() {} }));
+const pair = (name) => renderToStaticMarkup(React.createElement(WirelessPairSheet, { wireless: states[name], onClose() {} }));
 const inputs = (html) => [...html.matchAll(/<input\b[^>]*>/g)].map((match) => match[0]);
+const menu = (html) => [...html.matchAll(/role="menuitem"[^>]*>(?:(?!<\/button>).)*?<span[^>]*>([^<]+)<\/span><\/button>/gs)].map((match) => match[1]);
 
-test("an unpaired chat gets the pair form, with the connection port and the pairing port as two separate, labelled fields", () => {
-  const html = card("unpaired");
+test("an unpaired chat gets the pair form in a sheet, with the connection port and the pairing port as two separate, labelled fields", () => {
+  const html = pair("unpaired");
+  assert.match(html, /role="dialog"/);
   assert.match(html, /Pair once with the code Android shows/);
   assert.match(html, /<legend[^>]*>1 · Connection \(main screen\)<\/legend>/);
   assert.match(html, /<legend[^>]*>2 · Pairing \(one time only\)<\/legend>/);
@@ -26,10 +30,11 @@ test("an unpaired chat gets the pair form, with the connection port and the pair
   assert.match(html, /Where do I find these\?/);
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled=""[^>]*>[\s\S]*Pair and connect/, "nothing can be sent until every field is valid");
   assert.doesNotMatch(html, /Reconnect|Disconnect|Remove tablet/);
+  assert.equal(card("unpaired"), "", "with no tablet there is no device card");
 });
 
 test("the pairing code is masked and not a named form field; it starts empty", () => {
-  const field = inputs(card("unpaired")).find((input) => input.includes("data-wireless-pairing-code"));
+  const field = inputs(pair("unpaired")).find((input) => input.includes("data-wireless-pairing-code"));
   assert.ok(field, "the code field exists");
   assert.match(field, /type="password"/);
   assert.match(field, /inputMode="numeric"|inputmode="numeric"/i);
@@ -41,15 +46,15 @@ test("the pairing code is masked and not a named form field; it starts empty", (
   assert.doesNotMatch(field, /\bvalue=/);
 });
 
-test("a connected tablet has Disconnect and a tucked-away manual command form, with no pairing fields", () => {
+test("a connected tablet is a normal device card: its kind, state and address in the header, Disconnect and Remove in the menu, and a tucked-away command form", () => {
   const html = card("connected");
   assert.match(html, /Samsung Galaxy Tab S9 Ultra/);
+  assert.match(html, /Wi-Fi tablet/);
   assert.match(html, /192\.168\.100\.123:37099/);
-  assert.match(html, /Connected/);
+  assert.match(html, />Connected</);
   assert.match(html, /Last connected/);
-  assert.match(html, /Disconnect/);
   assert.match(html, /belongs to this chat only/);
-  assert.match(html, /Remove this tablet/);
+  assert.deepEqual(menu(html), ["Disconnect", "Remove tablet"]);
   assert.match(html, /Run a command yourself/);
   assert.match(html, /Review command/);
   assert.doesNotMatch(html, /Run this exact command/);
@@ -57,14 +62,13 @@ test("a connected tablet has Disconnect and a tucked-away manual command form, w
   assert.doesNotMatch(html, /Pairing code/);
 });
 
-test("an unreachable tablet offers Reconnect without a code, and the address form for a changed port has no code field", () => {
+test("an unreachable tablet offers one Reconnect button without a code; the address form for a changed port is in the menu's sheet and has no code field", () => {
   const html = card("offline");
   assert.match(html, /Not reachable/);
-  assert.match(html, /Reconnect/);
+  assert.equal([...html.matchAll(/<button[^>]*>(?:(?!<\/button>).)*Reconnect/gs)].length >= 1, true);
   assert.match(html, /Nothing answered at 192\.168\.100\.123:37099\./, "the server's reason is shown");
-  assert.match(html, /Address or port changed\?/);
-  assert.match(html, /Save and reconnect/);
-  assert.equal(inputs(html).length, 2, "address and connection port only");
+  assert.deepEqual(menu(html), ["Reconnect", "Address or port changed?", "Remove tablet"]);
+  assert.equal(inputs(html).length, 0, "no form is open until it is asked for");
   assert.doesNotMatch(html, /Pairing code|Pairing port/);
 });
 
@@ -86,24 +90,23 @@ test("a command result shows its exit code and both output streams as text", () 
 
 test("a rejected pairing must be removed before Cody offers another pairing code form", () => {
   const html = card("needsPairing");
-  assert.match(html, /Pair again/);
   assert.match(html, /The tablet refused that pairing code\./);
   assert.match(html, /role="alert"/);
-  assert.match(html, /Remove the old pairing below/);
-  assert.match(html, /Remove tablet/);
+  assert.match(html, /Remove the old pairing from the ⋯ menu/);
+  assert.deepEqual(menu(html), ["Remove tablet"]);
   assert.doesNotMatch(html, /data-wireless-pairing-code|Pair and connect/);
 });
 
 test("the in-between and failure states say what is going on and offer the right next step", () => {
-  assert.match(card("checking"), /Checking wireless status/);
-  assert.match(card("loadFailed"), /Could not read the wireless status: The server answered 502\./);
-  assert.match(card("loadFailed"), /Try again/);
-  assert.match(card("unsupported"), /adb is not installed on this server\./);
-  assert.equal(inputs(card("unsupported")).length, 0);
+  assert.match(pair("checking"), /Checking wireless status/);
+  assert.match(pair("loadFailed"), /Could not read the wireless status: The server answered 502\./);
+  assert.match(pair("loadFailed"), /Try again/);
+  assert.match(pair("unsupported"), /adb is not installed on this server\./);
+  assert.equal(inputs(pair("unsupported")).length, 0);
   assert.match(card("connecting"), /Connecting…/);
-  assert.match(card("connecting"), /Disconnect/, "a stuck attempt can be stopped");
+  assert.deepEqual(menu(card("connecting")), ["Disconnect", "Remove tablet"], "a stuck attempt can be stopped");
   assert.match(card("stale"), /last state it knew/);
-  const busy = card("pairingBusy");
+  const busy = pair("pairingBusy");
   assert.match(busy, /Pairing…/);
   assert.ok(inputs(busy).every((input) => /disabled=""/.test(input)), "nothing can be edited or sent twice while pairing");
 });
