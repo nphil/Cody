@@ -30,10 +30,12 @@ export const RUNNER_API_KINDS: Record<string, string> = {
   "workers-ai-systemone": "judge",
   "liquid-systemone": "judge",
   "nace-systemone": "judge",
+  "stencil-systemone": "judge",
   "openai-images": "image",
   "openrouter-images": "image",
   "xai-tts": "tts",
   "openai-speech": "tts",
+  "xiaomi-tts": "tts",
   "openai-embeddings": "embedding",
   "openrouter-rerank": "rerank",
   "openrouter-video": "video",
@@ -52,6 +54,8 @@ export const RUNNER_API_SINCE: Record<string, string> = {
   "google-decisions": "18.20.0",
   "nace-systemone": "18.20.0",
   "xai-stt": "19.3.0",
+  "xiaomi-tts": "19.7.1",
+  "stencil-systemone": "19.8.0",
 };
 
 /** The chat apis models.yml's closed `api` enum lists (omp config/models-config-schema.ts),

@@ -2107,7 +2107,9 @@ function CustomMessageView({ message, cwd, onOpenFile, activityDisplayMode }: { 
       ? t("messageView.advisorLabel")
       : message.customType === "session-transfer"
         ? t("messageView.sessionTransferLabel")
-        : formatCustomType(message.customType);
+        : message.customType === "btw-inject"
+          ? t("messageView.btwInjectLabel")
+          : formatCustomType(message.customType);
   const time = formatTime(message.timestamp, locale);
 
 

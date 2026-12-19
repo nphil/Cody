@@ -93,6 +93,11 @@ const TERMINAL_ONLY_KEYS = new Set([
   // (modes/controllers/composer-prediction-controller.ts, next to `composer.predictions` below).
   "composer.bar",
   "composer.predictionTimeoutMs",
+  // omp 19.8.0: whether a message typed while the agent works steers it (`steer`) or goes to the /btw aside topic
+  // (`aside`). Read only by the TUI (input-controller.ts, btw-controller.ts, ui/shell/dock.ts); session/btw-turn.ts
+  // mentions it in a comment, and nothing under modes/rpc does. Cody's own /btw sends `btw` over RPC and its composer
+  // steers through its own queue, so the setting reaches nothing here.
+  "steeringTarget",
   // omp 18.4.4: inside a Tern terminal pane (TERM_PROGRAM=tern) the browser
   // tool opens tabs as picture-in-pictures over omp's pane. Cody's rpc-ui child
   // never runs in one, so it only matters to a CLI started in a Tern terminal.
