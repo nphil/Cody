@@ -27,7 +27,7 @@
 import { SerialPort as PolyfillSerialPort } from "web-serial-polyfill";
 import type { HardwareTransport } from "./flasher";
 import { CatchController, IDLE_CATCH_STATE, catchTarget, matchesCatchTarget, type CatchState, type CatchTarget } from "./catch";
-import type { DeviceOperationManager, HardwareBorrowOptions, HardwareTransportLease, PageOperationBridge, PageOperationCommand, PageOperationDelegate, PageOperationProgressFrame, PageOperationResultFrame, PageOperationSnapshotFrame } from "./operations";
+import type { DeviceOperationManager, DeviceOperationRequest, HardwareBorrowOptions, HardwareTransportLease, PageOperationBridge, PageOperationCommand, PageOperationDelegate, PageOperationProgressFrame, PageOperationResultFrame, PageOperationSnapshotFrame } from "./operations";
 import { DeviceLeaseBook, type DeviceBorrowLease, type DeviceRawLease, type DeviceReservation } from "./device-leases";
 import { QuietReadGate, assertQuietReadTimeout, isAbortError } from "./quiet-read";
 import { stableUsbIdentity, USB_REGRANT_MESSAGE } from "./usb-identity";
@@ -855,21 +855,45 @@ interface DeviceOpHooks {
  * interface gets the failure thrown instead — there is no partial success to
  * report when only one thing was asked for.
  */
-async function claimUsbInterface(device: USBDevice, iface: USBInterface, native: NativeCall, alternate = iface.alternate): Promise<UsbInterfaceClaimError | null> {
-  return native(`claiming interface ${iface.interfaceNumber}`, async () => {
-    try {
-      await device.claimInterface(iface.interfaceNumber);
-      return null;
-    } catch (cause) {
-      return new UsbInterfaceClaimError({
-        interfaceNumber: iface.interfaceNumber,
-        alternateSetting: alternate?.alternateSetting,
-        classCode: alternate?.interfaceClass,
-        subclassCode: alternate?.interfaceSubclass,
-        protocolCode: alternate?.interfaceProtocol,
-      }, cause);
+async function claimUsbInterface(device: USBDevice, iface: USBInterface, native: NativeCall, alternate = iface.alternate, settleMs = 0): Promise<UsbInterfaceClaimError | null> {
+  // `settleMs` covers a device that has only just appeared: on Android the system's own driver (cdc_acm) binds it first and
+  // Latch's Hardware bridge unbinds it a few milliseconds later, so a claim in that gap is refused with NetworkError and the
+  // same claim succeeds once the driver has let go. Only that refusal is retried, every CLAIM_RETRY_MS, never past
+  // `settleMs`; each attempt is its own native step, so Cancel stops the wait at the next attempt.
+  const started = Date.now();
+  for (;;) {
+    const cause = await native(`claiming interface ${iface.interfaceNumber}`, async () => {
+      try {
+        await device.claimInterface(iface.interfaceNumber);
+        return null;
+      } catch (error) {
+        return { error };
+      }
+    });
+    if (!cause) return null;
+    const waited = Date.now() - started;
+    if (isClaimRace(cause.error) && waited + CLAIM_RETRY_MS <= settleMs) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, CLAIM_RETRY_MS);
+      await promise;
+      continue;
     }
-  });
+    return new UsbInterfaceClaimError({
+      interfaceNumber: iface.interfaceNumber,
+      alternateSetting: alternate?.alternateSetting,
+      classCode: alternate?.interfaceClass,
+      subclassCode: alternate?.interfaceSubclass,
+      protocolCode: alternate?.interfaceProtocol,
+      ...(waited > 0 ? { waitedMs: waited } : {}),
+    }, cause.error);
+  }
+}
+
+const CLAIM_RETRY_MS = 25;
+
+/** The refusal a driver still letting go of the interface produces (Chrome reports `NetworkError: Unable to claim interface`). */
+function isClaimRace(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "NetworkError";
 }
 
 async function claimUsbInterfaces(
@@ -878,6 +902,7 @@ async function claimUsbInterfaces(
   requestedAlternate: { interfaceNumber: number; alternateSetting: number } | undefined,
   native: NativeCall,
   refusals?: Map<number, UsbInterfaceClaimError>,
+  settleMs = 0,
 ): Promise<UsbOpenResult> {
   if (requestedAlternate && only !== undefined && only !== requestedAlternate.interfaceNumber) {
     throw new Error("The requested USB interface and alternate interface must be the same.");
@@ -895,7 +920,7 @@ async function claimUsbInterfaces(
       throw new Error(`USB interface ${iface.interfaceNumber} has no alternate setting ${alternateRequest.alternateSetting}.`);
     }
     if (!iface.claimed) {
-      const refusal = await claimUsbInterface(device, iface, native, target ?? iface.alternate ?? iface.alternates[0]);
+      const refusal = await claimUsbInterface(device, iface, native, target ?? iface.alternate ?? iface.alternates[0], settleMs);
       if (refusal) {
         if (only !== undefined || alternateRequest || !iface.alternate) throw refusal;
         refusals?.set(iface.interfaceNumber, refusal);
@@ -1429,6 +1454,11 @@ function operationCommandFrom(raw: unknown): PageOperationCommand | null {
     if (typeof candidate.operationId !== "string" || typeof candidate.request !== "object" || candidate.request === null || Array.isArray(candidate.request)) return null;
     return { type: "operation.start", id: candidate.id, operationId: candidate.operationId, request: candidate.request as Extract<PageOperationCommand, { type: "operation.start" }>["request"] };
   }
+  if (candidate.type === "operation.catch") {
+    if (typeof candidate.operationId !== "string" || typeof candidate.targetId !== "string" || typeof candidate.seconds !== "number") return null;
+    if (typeof candidate.request !== "object" || candidate.request === null || Array.isArray(candidate.request)) return null;
+    return { type: "operation.catch", id: candidate.id, operationId: candidate.operationId, targetId: candidate.targetId, seconds: candidate.seconds, request: candidate.request as Extract<PageOperationCommand, { type: "operation.catch" }>["request"] };
+  }
   const operationId = candidate.operationId;
   if (candidate.type === "operation.cancel") {
     return typeof operationId === "string" ? { type: "operation.cancel", id: candidate.id, operationId } : null;
@@ -1520,6 +1550,8 @@ export class DeviceBridgeConnection implements PageOperationBridge {
   private trustRegistration: (() => void) | null = null;
   private usbConnectListener: ((event: USBConnectionEvent) => void) | null = null;
   private catchController: CatchController<USBDevice> | null = null;
+  /** Set while the open catch window was armed by the chat's agent: the detect that arrival starts is that agent's operation. */
+  private agentCatch: { operationId: string; request: Omit<DeviceOperationRequest, "deviceId"> } | null = null;
   /** adb forward/reverse relay to the Cody server for this session. */
   readonly tunnels = new TunnelClient((message) => this.send({ type: "tunnel", message }));
 
@@ -1614,8 +1646,36 @@ export class DeviceBridgeConnection implements PageOperationBridge {
    */
   armCatch(targetId: string, durationMs?: number): void {
     if (!this.capabilities.usb) throw new Error("This browser has no WebUSB support.");
+    if (this.agentCatch) throw new Error("This chat's agent already armed a power-on catch; cancel it first (the row with the countdown) or wait for it to end.");
     this.catchController ??= this.createCatchController();
     this.catchController.arm(targetId, durationMs);
+  }
+
+  /**
+   * The agent's arm (`operation.catch`): the same window the panel's button opens, so the panel shows it and the person can
+   * cancel it. One window per page: a second arm is refused, never restarted. The first arrival runs `command.request` as
+   * the agent's own operation and closes the window; the window ending first is told to the server with `catch.ended`.
+   */
+  private armAgentCatch(command: Extract<PageOperationCommand, { type: "operation.catch" }>): void {
+    if (!this.capabilities.usb) throw new Error("This browser has no WebUSB support.");
+    if (this.catchController?.armed) {
+      throw new Error(`A power-on catch is already armed ${this.agentCatch ? "for this chat" : "in the Devices panel"}; only one window is open at a time. ${this.agentCatch ? "Wait for it to end or cancel it in the Devices panel" : "Cancel it there or wait for it to end"}. Nothing was sent.`);
+    }
+    this.catchController ??= this.createCatchController();
+    this.agentCatch = { operationId: command.operationId, request: command.request };
+    try {
+      this.catchController.arm(command.targetId, command.seconds * 1000);
+    } catch (error) {
+      this.agentCatch = null;
+      throw error;
+    }
+  }
+
+  private endAgentCatch(reason: "expired" | "cancelled" | "failed", error?: string): void {
+    const agent = this.agentCatch;
+    if (!agent) return;
+    this.agentCatch = null;
+    this.send({ type: "catch.ended", operationId: agent.operationId, reason, ...(error === undefined ? {} : { error }) });
   }
 
   cancelCatch(): void {
@@ -1646,7 +1706,9 @@ export class DeviceBridgeConnection implements PageOperationBridge {
       start: (device, target) => this.startCatch(device, target),
     });
     controller.subscribe(() => {
-      this.setSnapshot({ catchState: controller.getState() });
+      const state = controller.getState();
+      this.setSnapshot({ catchState: state });
+      if (state.phase === "idle" && state.ended) this.endAgentCatch(state.ended);
       evictIdleDeviceConnection(this.sessionId);
     });
     return controller;
@@ -1665,7 +1727,19 @@ export class DeviceBridgeConnection implements PageOperationBridge {
     const manager = this.operationManager;
     if (!manager) throw new Error("Device operations are not ready on this page yet.");
     const info = this.adoptCaughtDevice(device);
-    manager.startUser({ protocol: target.protocol, action: "detect", deviceId: info.id, options: { ...target.options } });
+    const agent = this.agentCatch;
+    if (agent) {
+      // The agent's window is single-shot: the arrival is consumed here, and the window closes right after (its end is not news).
+      this.agentCatch = null;
+      const request = { ...agent.request, protocol: target.protocol, action: "detect" as const, deviceId: info.id, options: { ...agent.request.options, ...target.options } };
+      void this.operationDelegate?.start({ type: "operation.start", id: "", operationId: agent.operationId, request }, this).catch((error: unknown) => {
+        this.agentCatch = { operationId: agent.operationId, request: agent.request };
+        this.endAgentCatch("failed", error instanceof Error ? error.message : String(error));
+      });
+      queueMicrotask(() => this.catchController?.cancel());
+    } else {
+      manager.startUser({ protocol: target.protocol, action: "detect", deviceId: info.id, options: { ...target.options } });
+    }
     // After the start: the hand-off to the protocol is the time-critical part, the panel can catch up a tick later.
     queueMicrotask(() => this.refresh());
   }
@@ -1718,6 +1792,8 @@ export class DeviceBridgeConnection implements PageOperationBridge {
           this.artifactConnection = new AbortController();
           this.clearActivity();
           this.tunnels.dropAll("The connection to the Cody server closed.");
+          // The server stopped waiting with the link: an agent's window must not catch a device nobody is listening for.
+          if (this.agentCatch) this.cancelCatch();
           const replaced = event.code === 4001 && event.reason === "Device host authority replaced.";
           if (replaced) {
             this.authorityRevoked = true;
@@ -1795,7 +1871,9 @@ export class DeviceBridgeConnection implements PageOperationBridge {
       return;
     }
     try {
-      if (command.type === "operation.start") await delegate.start(command, this);
+      if (command.type === "operation.catch") this.armAgentCatch(command);
+      else if (command.type === "operation.cancel" && this.agentCatch?.operationId === command.operationId) this.cancelCatch();
+      else if (command.type === "operation.start") await delegate.start(command, this);
       else if (command.type === "operation.cancel") await delegate.cancel(command, this);
       else if (command.type === "operation.send") await delegate.send(command, this);
       else await delegate.status(command, this);
@@ -2107,7 +2185,7 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         }
       }
       refusals.clear();
-      await claimUsbInterfaces(device, requestedInterface, requestedAlternate, native, refusals);
+      await claimUsbInterfaces(device, requestedInterface, requestedAlternate, native, refusals, options.claimSettleMs ?? 0);
       assertUsable();
       if (signal.aborted) throw abortError(signal);
     };
@@ -2137,7 +2215,7 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         const iface = device.configuration?.interfaces.find((candidate) => candidate.interfaceNumber === controlInterface);
         if (!iface) throw new Error(`USB CDC control interface ${controlInterface} is unavailable.`);
         if (iface.claimed) return;
-        const refusal = await claimUsbInterface(device, iface, steps.within(signal));
+        const refusal = await claimUsbInterface(device, iface, steps.within(signal), iface.alternate, options.claimSettleMs ?? 0);
         if (refusal) throw refusal;
       };
       if (selectedAlternate?.interfaceClass === 0x0a && interfaceNumber !== undefined) {

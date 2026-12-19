@@ -79,6 +79,12 @@ export interface HardwareBorrowOptions {
   alternateSetting?: number;
   pinConnection?: boolean;
   /**
+   * How long a `NetworkError` from `claimInterface()` is retried before it counts (0: one attempt). Set for MediaTek, whose
+   * device is always one that has just appeared (caught at power-on, or re-enumerated by a speed switch): on Android the
+   * system's cdc_acm binds it first and Latch's Hardware bridge frees it milliseconds later.
+   */
+  claimSettleMs?: number;
+  /**
    * Aborts when nobody wants the connection any more (the operation was cancelled or stopped waiting). A provider stops taking
    * native steps and rejects when it can; its device stays reserved until the native call it has in flight ends. The manager has
    * already moved on and never uses what this promise settles with afterwards: a lease that arrives after the abort is released unused.
@@ -86,6 +92,16 @@ export interface HardwareBorrowOptions {
    */
   signal?: AbortSignal;
   onProgress?: (progress: HardwareAcquisitionProgress) => void;
+}
+
+/**
+ * The bridge frees the device just after it appears, so half a second leaves room while staying well inside a Preloader's
+ * ~2 s window. On the Xiaomi Pad 8 Pro the first claim came before the unbind and was refused.
+ */
+export const MTK_CLAIM_SETTLE_MS = 500;
+
+function claimSettleFor(protocol: string): { claimSettleMs?: number } {
+  return protocol === "mtk" ? { claimSettleMs: MTK_CLAIM_SETTLE_MS } : {};
 }
 
 /** The bridge owns this lease. No raw tool or RX pump may use it while a run is active. */
@@ -786,7 +802,7 @@ export class DeviceOperationManager {
   private acquireLease(record: OperationRecord, deadline?: number, whenLate = "its USB connection was still being opened when it stopped waiting"): Promise<HardwareTransportLease> {
     if (record.controller.signal.aborted) return Promise.reject(new DOMException("Operation cancelled.", "AbortError"));
     const { request } = record;
-    const options = { interfaceNumber: request.interfaceNumber, alternateSetting: request.alternateSetting, ...(request.protocol === "fastboot" ? { pinConnection: true } : {}) };
+    const options = { interfaceNumber: request.interfaceNumber, alternateSetting: request.alternateSetting, ...(request.protocol === "fastboot" ? { pinConnection: true } : {}), ...claimSettleFor(request.protocol) };
     return sharesAdbConnection(request) ? this.joinSharedAdb(record, options, deadline, whenLate) : this.borrowOwn(record, options, deadline, whenLate);
   }
 
@@ -1552,6 +1568,7 @@ export class DeviceOperationManager {
     const requested = {
       interfaceNumber: record.request.interfaceNumber,
       alternateSetting: record.request.alternateSetting,
+      ...claimSettleFor(record.request.protocol),
     };
     const attempt = this.openAttempt(record);
     const counter = newCounter(false);
@@ -1837,6 +1854,13 @@ export class DeviceOperationManager {
 /** Server-to-page commands. id settles the command; operationId owns the durable run. */
 export type PageOperationCommand =
   | { type: "operation.start"; id: string; operationId: string; request: DeviceOperationRequest }
+  /**
+   * An agent asks the page to arm the power-on catch (catch.ts) and run `request` as ITS operation (`operationId`) on the
+   * device that appears. The page acknowledges once the window is open (or refuses); the operation exists only after
+   * the device arrives, and the window ending first is reported with a `catch.ended` frame. Authorizes the read-only
+   * detect named here and nothing else.
+   */
+  | { type: "operation.catch"; id: string; operationId: string; targetId: string; seconds: number; request: Omit<DeviceOperationRequest, "deviceId"> }
   | { type: "operation.cancel"; id: string; operationId: string }
   | { type: "operation.send"; id: string; operationId: string; text: string }
   | { type: "operation.status"; id: string; operationId?: string };

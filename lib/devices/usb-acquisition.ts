@@ -166,6 +166,8 @@ export interface UsbClaimTarget {
   protocolCode?: number;
   /** Chrome for Android, for the guidance only; detected from the browser when absent. */
   android?: boolean;
+  /** How long Cody kept retrying a refusal while a just-arrived device settled (see claimUsbInterface); absent after one attempt. */
+  waitedMs?: number;
 }
 
 const hex = (value: number) => value.toString(16).padStart(2, "0");
@@ -192,7 +194,11 @@ export class UsbInterfaceClaimError extends Error {
     ].filter(Boolean).join(", ");
     super(
       `${original.message.replace(/[.\s]+$/, "") || original.name}. `
-      + `Cody could not claim USB interface ${target.interfaceNumber}${details ? ` (${details})` : ""}; the browser reported ${original.name}. ${(target.android ?? isAndroidBrowser()) ? ONE_ATTEMPT + androidClaimHint() : CLAIM_GUIDANCE}`,
+      + `Cody could not claim USB interface ${target.interfaceNumber}${details ? ` (${details})` : ""}; the browser reported ${original.name}. `
+      + (target.waitedMs === undefined ? "" : `Cody kept trying for ${target.waitedMs} ms while the device settled, then stopped. `)
+      + ((target.android ?? isAndroidBrowser())
+        ? (target.waitedMs === undefined ? ONE_ATTEMPT : "It will not retry again on its own. ") + androidClaimHint()
+        : target.waitedMs === undefined ? CLAIM_GUIDANCE : CLAIM_GUIDANCE.replace(ONE_ATTEMPT, "It will not retry again on its own. ")),
       { cause },
     );
     this.name = original.name;

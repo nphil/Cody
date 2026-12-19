@@ -46,6 +46,8 @@ export interface DeviceToolContext {
   /** Bound by the session dispatcher, never supplied in agent arguments. */
   cwd?: string;
   sessionId?: string;
+  /** Ends a tool that waits for a person or a device when its caller hangs up (the MCP route passes the request's). */
+  signal?: AbortSignal;
 }
 
 export type DeviceToolArgs = Record<string, unknown>;

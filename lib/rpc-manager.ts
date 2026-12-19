@@ -1493,18 +1493,22 @@ export class AgentSessionWrapper {
     };
     let lastAttached = bridge.attached;
     let lastCount = bridge.attached ? bridge.list().length : 0;
-    if (lastCount > 0 && !this.workingDeviceToolsPublished) {
+    let lastReachable = bridge.hardwareReachable;
+    if (bridge.hardwareReachable && !this.workingDeviceToolsPublished) {
       this.workingDeviceToolsPublished = true;
       republish();
     }
     this.deviceWatch = bridge.onChange(() => {
       const attached = bridge.attached;
       const count = attached ? bridge.list().length : 0;
-      if (count === lastCount && attached === lastAttached) return;
+      const reachable = bridge.hardwareReachable;
+      if (count === lastCount && attached === lastAttached && reachable === lastReachable) return;
       const previous = lastCount;
       lastAttached = attached;
       lastCount = count;
-      if (count > 0) {
+      lastReachable = reachable;
+      // A page that can reach USB is enough for the working tools: a power-on catch is armed before the device exists.
+      if (reachable) {
         clearTimeout(this.deviceToolsReleaseTimer ?? undefined);
         this.deviceToolsReleaseTimer = null;
         if (!this.workingDeviceToolsPublished) {
@@ -1514,7 +1518,7 @@ export class AgentSessionWrapper {
       } else if (this.workingDeviceToolsPublished && !this.deviceToolsReleaseTimer) {
         this.deviceToolsReleaseTimer = setTimeout(() => {
           this.deviceToolsReleaseTimer = null;
-          if (lastCount > 0 || !this.workingDeviceToolsPublished) return;
+          if (lastReachable || !this.workingDeviceToolsPublished) return;
           this.workingDeviceToolsPublished = false;
           republish();
         }, DEVICE_TOOLS_RELEASE_GRACE_MS);
