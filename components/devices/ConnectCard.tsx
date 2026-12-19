@@ -4,6 +4,7 @@ import { Bluetooth, Cable, Check, Usb, X } from "lucide-react";
 import { useState } from "react";
 import type { DeviceCapabilities, DeviceKind } from "@/lib/devices/protocol";
 import { useI18n } from "@/lib/i18n";
+import { CatchOption, type CatchControls } from "./CatchOption";
 import { cardStyle, Chip, Disclosure, Notice, sectionHeadingStyle, TextField } from "./ui";
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
@@ -82,7 +83,7 @@ function SupportChip({ label, supported }: { label: string; supported: boolean }
  * ways a browser can be handed hardware, so they are the three tiles; what
  * this browser can actually do is stated right under them.
  */
-export function ConnectCard({ capabilities, connect, compact }: { capabilities: DeviceCapabilities; compact: boolean; connect: (kind: DeviceKind, bleOptionalServices?: readonly string[]) => Promise<void> }): React.ReactElement {
+export function ConnectCard({ capabilities, connect, compact, catching }: { capabilities: DeviceCapabilities; compact: boolean; connect: (kind: DeviceKind, bleOptionalServices?: readonly string[]) => Promise<void>; catching?: CatchControls }): React.ReactElement {
   const { t } = useI18n();
   const [bleOptionalServices, setBleOptionalServices] = useState("");
   const usbReason = usbDisabledReason(capabilities, t);
@@ -142,6 +143,7 @@ export function ConnectCard({ capabilities, connect, compact }: { capabilities: 
         <ConnectTile compact={compact} icon={<Cable size={20} />} label={t("devices.kindSerial")} hint={capabilities.serial ? t("devices.connectSerialHint") : t("devices.connectSerialViaUsbHint")} unavailableLabel={t("devices.notAvailableHere")} buttonLabel={t("devices.connectSerial")} disabledReason={serialReason} onClick={() => void connect("serial")} />
         <ConnectTile compact={compact} icon={<Bluetooth size={20} />} label={t("devices.kindBluetooth")} hint={t("devices.connectBluetoothHint")} unavailableLabel={t("devices.notAvailableHere")} buttonLabel={t("devices.connectBluetooth")} disabledReason={bleReason} onClick={() => void connect("ble", bleOptionalServices.split(/[\s,]+/).filter(Boolean))} />
       </div>
+      {catching && usbReason === null && <CatchOption catching={catching} label={t("devices.catchOption")} />}
       {compact ? <Disclosure summary={t("devices.browserSupportMore")}>{support}</Disclosure> : <>{support}</>}
     </section>
   );

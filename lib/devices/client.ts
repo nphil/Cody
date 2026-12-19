@@ -26,6 +26,7 @@
 
 import { SerialPort as PolyfillSerialPort } from "web-serial-polyfill";
 import type { HardwareTransport } from "./flasher";
+import { CatchController, IDLE_CATCH_STATE, catchTarget, matchesCatchTarget, type CatchState, type CatchTarget } from "./catch";
 import type { DeviceOperationManager, HardwareBorrowOptions, HardwareTransportLease, PageOperationBridge, PageOperationCommand, PageOperationDelegate, PageOperationProgressFrame, PageOperationResultFrame, PageOperationSnapshotFrame } from "./operations";
 import { DeviceLeaseBook, type DeviceBorrowLease, type DeviceRawLease, type DeviceReservation } from "./device-leases";
 import { QuietReadGate, assertQuietReadTimeout, isAbortError } from "./quiet-read";
@@ -36,6 +37,8 @@ import { SessionConnectionPool, type RetainedSessionConnection } from "./session
 import { reconnectDelayMs } from "@/lib/stream-recovery";
 import { NO_CAPABILITIES, type BleServiceInfo, type BleTraceEvent, type DeviceActivity, type DeviceCapabilities, type DeviceClientFrame, type DeviceInfo, type DeviceKind, type DeviceOpName, type DeviceProtocolCandidate, type DeviceServerFrame, type UsbOpenResult } from "./protocol";
 import { cdcControlInterface, cdcSerialTransport } from "./cdc";
+import { MTK_AGENT_PRODUCT_ID, MTK_BROM_PRODUCT_ID, MTK_PRELOADER_PRODUCT_ID, MTK_VENDOR_ID } from "./mtk-brom";
+import { createUsbSerialDriver, USB_VENDOR_CLASS, usbSerialFamilyFor, usbSerialPickerFilters, usbSerialTransport, type UsbSerialDriver } from "./usb-serial";
 import { TunnelClient } from "./tunnel-client";
 import { parseTunnelMessage } from "./tunnel";
 import { deviceTrustKey, type DeviceTrustSubject } from "./trust";
@@ -232,7 +235,14 @@ function usbProtocolCandidates(device: USBDevice): readonly DeviceProtocolCandid
         }
         if (alternate.interfaceClass === 0xfe && alternate.interfaceSubclass === 0x01 && alternate.interfaceProtocol === 0x02) protocol = "dfu";
         if (alternate.interfaceClass === 0x0a && alternate.endpoints.some(endpoint => endpoint.type === "bulk" && endpoint.direction === "in") && alternate.endpoints.some(endpoint => endpoint.type === "bulk" && endpoint.direction === "out")) protocol = "serial";
+        // FTDI / CP210x / CH34x adapters: a listed VID:PID on a vendor-class interface with a bulk pair (see usb-serial.ts).
+        if (!protocol && usbSerialFamilyFor(device.vendorId, device.productId) && alternate.interfaceClass === USB_VENDOR_CLASS && hasBulkPair(alternate)) protocol = "serial";
         if (!protocol && device.vendorId === QUALCOMM_VENDOR_ID && device.productId === QUALCOMM_EDL_PRODUCT_ID && alternate.interfaceClass === 0xff && hasBulkPair(alternate)) protocol = "edl";
+        // MediaTek BootROM / Preloader (and the download agent after its high-speed switch): a CDC-ACM data interface, so it is
+        // also a "serial" candidate; listed first, it names the mode.
+        if (device.vendorId === MTK_VENDOR_ID && (device.productId === MTK_BROM_PRODUCT_ID || device.productId === MTK_PRELOADER_PRODUCT_ID || device.productId === MTK_AGENT_PRODUCT_ID) && alternate.interfaceClass === 0x0a && hasBulkPair(alternate)) {
+          candidates.push({ protocol: "mtk", interfaceNumber: iface.interfaceNumber, alternateSetting: alternate.alternateSetting });
+        }
         if (protocol) candidates.push({ protocol, interfaceNumber: iface.interfaceNumber, alternateSetting: alternate.alternateSetting });
       }
     }
@@ -322,7 +332,9 @@ export async function requestSerialPort(): Promise<DeviceInfo> {
     return deriveDeviceInfo(id, entry);
   }
   if (!capabilities.usb) throw new Error("This browser has no Web Serial or WebUSB support.");
-  const device = await navigator.usb.requestDevice({ filters: [{ classCode: USB_CDC_CONTROL_CLASS }] });
+  const device = await navigator.usb.requestDevice({ filters: [{ classCode: USB_CDC_CONTROL_CLASS }, ...usbSerialPickerFilters()] });
+  // A vendor-class adapter has no CDC polyfill: it is a USB device whose serial driver `borrowUsbTransport` adds.
+  if (usbSerialFamilyFor(device.vendorId, device.productId) && !looksLikeSerialPort(device)) return registerUsbDevice(device);
   const knownId = findUsbDeviceId(device);
   if (knownId) {
     const existing = registry.get(knownId);
@@ -451,7 +463,9 @@ export async function adoptPermittedUsbDevices(sessionId: string, signal?: Abort
   for (const device of devices) {
     const identity = stableUsbIdentity(device);
     if (!identity || usbOwnerFor(identity) !== sessionId) continue;
-    if (looksLikeSerialPort(device) && !findUsbDeviceId(device)) continue;
+    // A CDC serial port is not adopted as raw USB, unless it is a unit already granted as USB (a MediaTek preloader that
+    // re-enumerates as its download agent after the speed switch).
+    if (looksLikeSerialPort(device) && !findUsbDeviceId(device) && !findStableUsbEntryId(identity)) continue;
     const info = registerUsbDevice(device, observedGeneration);
     deviceLeases.claim(sessionId, info.id);
     adopted.push(info);
@@ -1383,6 +1397,8 @@ export interface DeviceBridgeSnapshot {
    * really "is this browser tab the device host for this session right now". */
   attached: boolean;
   error: string | null;
+  /** The "Catch on power-on" window (see catch.ts). */
+  catchState: CatchState;
 }
 
 /**
@@ -1503,13 +1519,14 @@ export class DeviceBridgeConnection implements PageOperationBridge {
   private operationUnsubscribe: (() => void) | null = null;
   private trustRegistration: (() => void) | null = null;
   private usbConnectListener: ((event: USBConnectionEvent) => void) | null = null;
+  private catchController: CatchController<USBDevice> | null = null;
   /** adb forward/reverse relay to the Cody server for this session. */
   readonly tunnels = new TunnelClient((message) => this.send({ type: "tunnel", message }));
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
     this.capabilities = detectDeviceCapabilities();
-    this.snapshot = { capabilities: this.capabilities, devices: listDeviceInfos(this.sessionId), attached: false, error: null };
+    this.snapshot = { capabilities: this.capabilities, devices: listDeviceInfos(this.sessionId), attached: false, error: null, catchState: IDLE_CATCH_STATE };
     this.coalescer = new DataCoalescer((key, bytes) => this.sendData(key, bytes));
   }
 
@@ -1543,6 +1560,7 @@ export class DeviceBridgeConnection implements PageOperationBridge {
 
   isIdle(): boolean {
     if (deviceLeases.sessionOwnsDevices(this.sessionId)) return false;
+    if (this.catchController?.armed) return false;
     return !(this.operationManager?.snapshots().some((snapshot) => snapshot.state !== "succeeded" && snapshot.state !== "failed" && snapshot.state !== "cancelled"));
   }
 
@@ -1590,7 +1608,71 @@ export class DeviceBridgeConnection implements PageOperationBridge {
     this.refresh();
   }
 
+  /**
+   * Opens the catch window for `targetId`: until it expires or is cancelled, a granted device matching the target that
+   * appears on USB gets the target's read-only detect started in the connect event itself. Authorizes nothing else.
+   */
+  armCatch(targetId: string, durationMs?: number): void {
+    if (!this.capabilities.usb) throw new Error("This browser has no WebUSB support.");
+    this.catchController ??= this.createCatchController();
+    this.catchController.arm(targetId, durationMs);
+  }
+
+  cancelCatch(): void {
+    this.catchController?.cancel();
+  }
+
+  /**
+   * The first-time grant, to be done before power-on: Chrome only reports `connect` for devices this origin already holds
+   * a grant for. Must run inside a click. A device that is already plugged in and granted here counts as an arrival.
+   */
+  async grantCatchDevice(targetId: string): Promise<DeviceInfo> {
+    const target = catchTarget(targetId);
+    if (!this.capabilities.usb) throw new Error("This browser has no WebUSB support.");
+    const device = await navigator.usb.requestDevice({ filters: [...target.filters] });
+    const info = this.adoptCaughtDevice(device);
+    this.catchController?.arrived(device);
+    this.refresh();
+    return info;
+  }
+
+  private createCatchController(): CatchController<USBDevice> {
+    const controller = new CatchController<USBDevice>({
+      usb: navigator.usb as unknown as { addEventListener(type: "connect", listener: (event: { device: USBDevice }) => void): void; removeEventListener(type: "connect", listener: (event: { device: USBDevice }) => void): void },
+      now: () => Date.now(),
+      tick: () => performance.now(),
+      setTimer: (callback, ms) => setTimeout(callback, ms),
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      start: (device, target) => this.startCatch(device, target),
+    });
+    controller.subscribe(() => {
+      this.setSnapshot({ catchState: controller.getState() });
+      evictIdleDeviceConnection(this.sessionId);
+    });
+    return controller;
+  }
+
+  /** Registers an arrived device (BootROM has no serial number, so adoption by identity would skip it) and puts it in this session. */
+  private adoptCaughtDevice(device: USBDevice): DeviceInfo {
+    const info = registerUsbDevice(device);
+    deviceLeases.claim(this.sessionId, info.id);
+    this.watchLifecycle(info.id);
+    return info;
+  }
+
+  private startCatch(device: USBDevice, target: CatchTarget): void {
+    if (!matchesCatchTarget(device, target)) return;
+    const manager = this.operationManager;
+    if (!manager) throw new Error("Device operations are not ready on this page yet.");
+    const info = this.adoptCaughtDevice(device);
+    manager.startUser({ protocol: target.protocol, action: "detect", deviceId: info.id, options: { ...target.options } });
+    // After the start: the hand-off to the protocol is the time-critical part, the panel can catch up a tick later.
+    queueMicrotask(() => this.refresh());
+  }
+
   destroy(): void {
+    this.catchController?.dispose();
+    this.catchController = null;
     this.destroyed = true;
     this.artifactConnection.abort();
     this.usbAuthority.abort("Device connection closed.");
@@ -2062,6 +2144,11 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         controlInterface = await cdcControlInterface(device, interfaceNumber, steps.within(acquisitionSignal));
         await claimControl(acquisitionSignal);
       }
+      let adapter: { driver: UsbSerialDriver; packetSize: number } | undefined;
+      if (selectedAlternate?.interfaceClass === USB_VENDOR_CLASS && interfaceNumber !== undefined && usbSerialFamilyFor(device.vendorId, device.productId)) {
+        const bulkIn = selectedAlternate.endpoints.find((endpoint) => endpoint.direction === "in" && endpoint.type === "bulk");
+        if (bulkIn) adapter = { driver: createUsbSerialDriver(device, interfaceNumber), packetSize: bulkIn.packetSize };
+      }
       if (acquisitionSignal.aborted) throw abortError(acquisitionSignal);
       initialized = true;
       assertUsable();
@@ -2128,7 +2215,7 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         connected: () => !released && stillAttached(),
       };
       return {
-        transport: controlInterface === undefined ? transport : cdcSerialTransport(transport, controlInterface),
+        transport: adapter ? usbSerialTransport(transport, adapter.driver, adapter.packetSize) : controlInterface === undefined ? transport : cdcSerialTransport(transport, controlInterface),
         identity: entry.stableIdentity ?? undefined,
         generation,
         release: async () => {

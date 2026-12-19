@@ -244,6 +244,56 @@ CDC Union descriptors disambiguate composite devices. Stalled/short USB writes
 fail instead of reporting delivery. Prompt chunks appear without waiting for a
 newline. Explicit disconnect waits for the borrowed operation lease to finish.
 
+#### USB serial adapters, catch on power-on and Android hints
+
+Chrome on Android has no Web Serial, and the tablet kernel only carries
+`cdc_acm` and `ftdi_sio`. So FTDI, CP210x and CH340/CH341 adapters are driven
+from WebUSB, written from the vendors' public notes (no GPL driver text):
+
+- `lib/devices/usb-serial.ts` holds the shared shape (`UsbSerialDriver`: open,
+  `setBaudRate`, `setSignals`, per-read framing) and the VID:PID rules
+  (`USB_SERIAL_RULES`); `usbSerialTransport` wraps a raw USB transport into the
+  same `kind: "serial"` `HardwareTransport` as `cdcSerialTransport` (lazy open,
+  chunked abortable writes, FTDI status bytes stripped). The drivers are
+  `usb-serial-ftdi.ts`, `usb-serial-cp210x.ts`, `usb-serial-ch34x.ts`.
+- A candidate needs the listed VID:PID, interface class 0xff and a bulk pair
+  (`usbProtocolCandidates` in `client.ts`); CDC-ACM keeps its class-0x0a rule.
+  The adapter stays a `kind: "usb"` registry entry; `borrowUsbTransport` picks the
+  wrapper at borrow time, so ESP, STM32, STK500, Gecko and the terminal work
+  unchanged. The Serial picker offers CDC plus the adapter filters when the
+  browser has no Web Serial; with Web Serial the OS driver and the native picker are used.
+- Register values are UNVERIFIED on silicon (docs/hardware-checklist.md).
+
+"Catch on power-on" (`lib/devices/catch.ts`, `components/devices/CatchOption.tsx`, `DeviceBridgeConnection.armCatch`
+/ `cancelCatch` / `grantCatchDevice`): arming lasts 3 minutes by default (1 s to 10 min), shows a
+countdown and Cancel, and listens for `navigator.usb` `connect`. A matching device
+(`CATCH_TARGETS`: only `mtk`, `0e8d:0003` BootROM and `0e8d:2000` Preloader) is
+registered and leased directly (BootROM has no serial number, so the normal
+adoption path would skip it) and `startUser({protocol:"mtk", action:"detect",
+options:{catch:true}})` runs within 100 ms; the MTK detect sends its handshake as
+the first bulk transfer. Arming authorizes only that read-only detect: it is a user
+operation, never trust-gated and never a write. The window stays open for later
+arrivals (BootROM then Preloader) until expiry or Cancel; a second event for the same
+device within 250 ms is ignored. The UI is not a card: `CatchOption` is one slim row under
+the USB tile of `ConnectCard` ("Wait for a device that powers on") and one row on a
+MediaTek `DeviceCard`'s Commands tab ("Catch the next power-on"); both share the one
+`catchState`, so arming in either shows the countdown and Cancel in place in both. An info
+toggle opens "How it works" (scope, grant) so the body text stays out of the panel. A caught
+device is the ordinary job in Activity; only a catch that could not start adds an error row.
+The Android hint is not shown by the catch: it appears only in a failed claim's error or on a
+USB device that reports no serial number. "Choose device first" (inside "How it works") runs `requestDevice` with both
+filters so Chrome has granted the device before power-on; a device picked while armed
+counts as an arrival. To add a target, add a `CatchTarget` row with its protocol and
+detect options; only `mtk` ships.
+
+Android hints (`lib/devices/android-hints.ts`): `isAndroidBrowser`, `selectUsbHint`
+and `androidClaimHint` tell the person to switch on Latch's Hardware bridge when a
+claim is refused (`UsbInterfaceClaimError` in `usb-acquisition.ts`, message names
+`cdc_acm`/`ftdi_sio`) or a device has no serial number, so trust cannot persist
+(`DeviceCard` notice, i18n `devices.hintNoSerial`). Other platforms keep the generic guidance.
+ADB, Fastboot and CDC need no Android-specific code: ADB is found by descriptor
+(0xff/0x42/0x01, so `0e8d:201c` too), and Fastboot's commands are protocol-level.
+
 For an agent-run TWRP command the device is trusted first (the one question in
 the chat), then device_exec accepts protocol adb and the exact command without a
 regex filter or per-command prompt. No total shell-command timeout is imposed;
@@ -259,6 +309,8 @@ lease alone, so they fail with a lease-busy error while any of those is open.
 `components/DevicePanel.tsx` reads top to bottom as the job does. `ConnectCard`
 offers the three ways a browser is handed hardware (USB, serial, Bluetooth) and
 states what this browser can do; it shrinks to one row once a device exists.
+Under the USB tile it carries the one slim "Wait for a device that powers on"
+row (`CatchOption`, see "Catch on power-on" above); there is no separate catch card.
 `DeviceCard` is one card per granted device: identity, current mode, state, and
 tabs holding only the actions that mode has. `ArtifactPanel` ("Files &
 backups") is the session-level file library the action forms draw their input
@@ -654,8 +706,7 @@ GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
   the device returning as a NEW USB object with the same vendor/product/serial;
   a `device.open` replaced by a held promise for the slow-open cases).
   yume's `AdbBanner` has no string form: use `banner.state` (`bannerText` builds
-  the `state::props` text). MTK
-  preloader/BROM/download-agent support is **not implemented** (parked); see
+  the `state::props` text). MediaTek MT6768 support is described below; see
   `docs/hardware-parity.md` for every tool's command-by-command status.
 - **Qualcomm EDL (USB `05c6:9008`, `edl*.ts`) — read-only commands plus guarded `flash`, `erase`, backup sets, restore and the boot-drive change.** Implemented
   from the Sahara/Firehose wire format; the GPLv3 `edl` tool was read as a
@@ -822,6 +873,57 @@ GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
     whether Android Chrome claims the 9008 interface, and whether browser storage
     can hold a 3.5 GB artifact. Not covered: UFS, NAND/SPI-NOR, other LUNs, the
     eMMC boot areas and RPMB, Sahara 3, memory-debug (900E).
+- **MediaTek MT6768/MT6769 (protocol `mtk`, USB `0e8d:0003` BootROM and `0e8d:2000` Preloader, `mtk*.ts`) — detect, connect, reads, backup sets, restore, guarded `flash`/`erase`, reset.** One chip only
+  (hardware code `0x0707`, eMMC, XFLASH download agent); every other hardware code is refused plainly. Implemented from the wire
+  behaviour (Cody is MIT; mtkclient, GPLv3, was a behavioural reference only, no code or tables copied). Cody ships no Download Agent,
+  no preloader and no exploit payload: the user chooses an all-in-one DA package (and, from the BootROM, their own preloader image,
+  named by `options.preloaderSha256`) as session artifacts; the package is declared before sending, bound to its SHA-256, with
+  "contains MT6768: yes/no". Layout: `mtk-brom.ts` (handshake, identity, DA upload, `mtkTimeouts`), `mtk-da-file.ts` (package and
+  preloader parsing), `mtk-xflash.ts` (the agent's closed command tables, reads, writes), `mtk-session.ts` (`openAgent`, identity, `MTK_BACKEND`),
+  `mtk-protect.ts` (`classifyMtkPartition`), `mtk-manifest.ts` and `mtk-backup.ts` (set and restore), `mtk.ts` (`mtkFlasher`, commands).
+  It reuses the EDL modules (`edl-link.ts` pipe, `edl-gpt.ts`, `edl-disk.ts`, `edl-manifest.ts`, `edl-backup.ts` set/restore pieces,
+  `edl-write.ts` `flashNamed`/`eraseNamed` through a `WriteBackend`, `edl-firehose.ts` write grants); the Devices panel reuses
+  `EdlWorkflow` with a `protocol` prop. The BootROM/preloader/agent CDC link arrives as the serial transport (`cdcSerialTransport`).
+  Rules that differ from EDL: erase is a zero-fill through the write command (the agent's format command is never sent); a
+  restore NEVER writes the refused-class partitions (`nvram`, `nvdata`, `nvcfg`, `protect1/2`, `persist`, `proinfo`, `otp`, `seccfg`; they are
+  saved in a set but left as they are, and must already be in the device's table where the set has them); a set is bound to the chip's
+  ME_ID, the eMMC CID and the disk GUID, the ME_ID is checked before the agent is even declared, and a set taken while an agent
+  was already running has no ME_ID and is not restorable. A cut-off transfer marks the agent out of step: power-cycle and Connect again.
+  Permanently refused, before the wire, with no override: eFuse, RPMB writes, boot1/boot2/preloader writes, the identity/security
+  partitions, overlapping or out-of-range writes, exploit payloads, SLA/DAA bypass (a device that asks for vendor authorisation is
+  refused with the limit named) and seccfg unlock. Not implemented: UFS, legacy DA, v6/XML DA.
+  **Speed (fastest by default, steps down only on trouble).** `mtk-throughput.ts` holds three transfer profiles: `fast` (reads in
+  16 MiB command blocks, writes 8 MiB, USB requests of 512 KiB), `medium` (4 MiB / 2 MiB / 256 KiB), `safe` (512 KiB / 256 KiB / 64 KiB).
+  Each is clamped by the packet sizes the agent reports (`negotiatePacketSizes`). A high-speed link starts at `fast`; a full-speed link
+  starts at `medium` so Cancel never waits many seconds for a block. There is no pipelining: the link model has one outstanding
+  request, so "multiple in flight" is not possible and larger requests and blocks are the lever instead.
+  (1) *USB speed switch:* at `connect`, an agent that reports a full-speed link is asked to switch (`DA.switchUsbSpeed`, word
+  `0x0E8D2001`; `Xflash.usbSpeed()` reads the answer). The device leaves the bus and returns as `0e8d:2001`. `raiseUsbSpeed`
+  (`mtk-session.ts`) announces it with `expectDeviceRestart` (a departure the operation expected, not a cancel), then calls the runner's
+  `context.reacquireTransport({deadline})`, which waits for the SAME unit (identity-based, `operations.ts`), swaps the link's transport
+  (`EdlLink.useTransport`), and checks the eMMC CID and serial before anything else is sent (a different unit is refused). For this
+  to work, `stableUsbIdentity` (`usb-identity.ts`) gives a MediaTek preloader (`0e8d:2000`) and agent (`0e8d:2001`) with one serial the
+  SAME identity, and `adoptPermittedUsbDevices` re-adopts a CDC unit already granted as USB. On Android the Latch Hardware bridge
+  auto-grants and gives a stable serial, so no click is needed. Without a serial, or if the device does not return within
+  `mtkTimeouts.usbReturn` (15 s), the connect still succeeds with `details.transfer.speedSwitch.state = "not-reopened"` and a plain
+  "choose the device again" summary; the running agent is used as it is once the device is chosen again. High speed cannot be undone
+  without a power cycle: `options.usbSpeed: "full"` on connect leaves the link alone (`declined`).
+  (2) *Step-down on read trouble:* a transfer error, timeout or stall inside a data packet of a READ drains the link, acknowledges
+  and discards the rest of the cut-off block (`Xflash.finishCutOffRead`), throws `ReadFault`, and `readerFor` retries the SAME
+  range at the next profile (fast, medium, safe), saying so in the output and in `details.transfer.stepDowns`. A fault at a header or
+  between packets is not guessed at (the agent may await an ack): the session is marked out of step (power-cycle message). Exhausting
+  the ladder fails with the cause and "nothing was changed". The browser transport's quiet-read gate remembers the largest request
+  of a connection, so a smaller request size only takes effect for writes and on a new connection; the command block size is the
+  step-down lever for reads. (3) *Writes are never retried:* `writeBlock` has no retry path; a failed write stays POSSIBLY MODIFIED.
+  (4) *Progress:* `runMtk` wraps progress in `withThroughput`, adding `bytesPerSecond`, `etaSeconds` and "(X MB/s, about N min left)"
+  to the message for transfers of at least 1 MiB (8 s window, nothing shown in the first second). Every MTK result carries
+  `details.transfer` (`usbSpeed`, `profile`, `speedSwitch`, `stepDowns`).
+  Tests: `mtk-protocol.test.mjs`, `mtk.test.mjs`, `mtk-backup.test.mjs`, `mtk-speed.test.mjs` (sizes, throughput against block size,
+  the switch, re-adoption failure, step-down and retry, writes never retried, progress) on the emulator in
+  `mtk.test-helper.mjs` (options `usbSpeed`, `speedSwitchRejectCode`, `glitch`, `readDelayMs`); `mtk-browser.test.mjs` drives the
+  real `DeviceBridgeConnection` route (detect, catch, refused and cancelled flash, cancelled DA declaration, the speed switch with
+  re-enumeration to `0e8d:2001`, the device not returning, no serial) with the fake CDC device `usb-mtk.test-helper.mjs`; the
+  candidate and identity rules are in `client.test.mjs`. Everything is **UNVERIFIED on hardware** (`docs/hardware-checklist.md` "MediaTek MT6768").
 - **Serial bootloaders:** Gecko provides detection/XMODEM framing only until a
   verified readback-capable flash profile exists. STM32 flash is limited to ROM
   PID `0x0410` (STM32F103 medium-density), factory-size discovery, and 1 KiB

@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { IDLE_CATCH_STATE } from "@/lib/devices/catch";
 import { detectDeviceCapabilities, retainDeviceBridgeConnection, type DeviceBridgeSnapshot } from "@/lib/devices/client";
 import { createDefaultPageOperationDelegate, type DeviceOperationManager } from "@/lib/devices/operations";
 import type { DeviceActivity, DeviceKind } from "@/lib/devices/protocol";
@@ -21,10 +22,14 @@ export interface UseDeviceBridgeResult extends DeviceBridgeSnapshot {
    * user gesture on the browser's permission prompt. */
   connect: (kind: DeviceKind, bleOptionalServices?: readonly string[]) => Promise<void>;
   disconnect: (id: string) => Promise<void>;
+  /** "Catch on power-on" (lib/devices/catch.ts): open the window, close it, or do the first-time grant (needs a click). */
+  armCatch: (targetId: string) => void;
+  cancelCatch: () => void;
+  grantCatch: (targetId: string) => Promise<void>;
 }
 
 function initialSnapshot(): DeviceBridgeSnapshot {
-  return { capabilities: detectDeviceCapabilities(), devices: [], attached: false, error: null };
+  return { capabilities: detectDeviceCapabilities(), devices: [], attached: false, error: null, catchState: IDLE_CATCH_STATE };
 }
 
 export function useDeviceBridge(sessionId: string | null): UseDeviceBridgeResult {
@@ -79,5 +84,24 @@ export function useDeviceBridge(sessionId: string | null): UseDeviceBridgeResult
     }
   }, []);
 
-  return { ...snapshot, activity, operationManager: operationManager?.sessionId === sessionId ? operationManager.manager : null, connect, disconnect };
+  const reportError = useCallback((error: unknown) => {
+    setSnapshot((current) => ({ ...current, error: error instanceof Error ? error.message : String(error) }));
+  }, []);
+
+  const armCatch = useCallback((targetId: string) => {
+    try { connectionRef.current?.armCatch(targetId); } catch (error) { reportError(error); }
+  }, [reportError]);
+
+  const cancelCatch = useCallback(() => { connectionRef.current?.cancelCatch(); }, []);
+
+  const grantCatch = useCallback(async (targetId: string) => {
+    try {
+      await connectionRef.current?.grantCatchDevice(targetId);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotFoundError") return;
+      reportError(error);
+    }
+  }, [reportError]);
+
+  return { ...snapshot, activity, operationManager: operationManager?.sessionId === sessionId ? operationManager.manager : null, connect, disconnect, armCatch, cancelCatch, grantCatch };
 }

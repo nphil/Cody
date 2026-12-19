@@ -12,6 +12,7 @@
 import { adbFlasher } from "./adb";
 import { dfuFlasher } from "./dfu";
 import { edlFlasher } from "./edl";
+import { mtkFlasher } from "./mtk";
 import { espFlasher } from "./esp";
 import { fastbootFlasher } from "./fastboot";
 import type { HardwareAction, HardwareProtocol } from "./flasher";
@@ -22,7 +23,7 @@ import { serialFlasher } from "./serial-monitor";
 import { stk500Flasher } from "./stk500";
 import { stm32Flasher } from "./stm32";
 
-export const SHIPPED_FLASHERS = [serialFlasher, espFlasher, adbFlasher, fastbootFlasher, geckoFlasher, stm32Flasher, stk500Flasher, dfuFlasher, edlFlasher] as const;
+export const SHIPPED_FLASHERS = [serialFlasher, espFlasher, adbFlasher, fastbootFlasher, geckoFlasher, stm32Flasher, stk500Flasher, dfuFlasher, edlFlasher, mtkFlasher] as const;
 
 /** The same protocol declarations used by the page operation delegate. */
 export const ACTIONS_BY_PROTOCOL = Object.fromEntries(SHIPPED_FLASHERS.map((flasher) => [
@@ -43,13 +44,13 @@ export const GROUP_ORDER: readonly ActionGroup[] = ["overview", "terminal", "com
  * monitor, which the card renders as a real terminal rather than a form.
  */
 const GROUP_ACTIONS: Readonly<Record<ActionGroup, Readonly<Partial<Record<HardwareProtocol, readonly HardwareAction[]>>>>> = {
-  overview: { esp: ["detect"], adb: ["detect"], fastboot: ["detect"], gecko: ["detect"], stm32: ["detect"], stk500: ["detect"], dfu: ["detect"], edl: ["detect"] },
+  overview: { esp: ["detect"], adb: ["detect"], fastboot: ["detect"], gecko: ["detect"], stm32: ["detect"], stk500: ["detect"], dfu: ["detect"], edl: ["detect"], mtk: ["detect"] },
   terminal: { adb: ["monitor", "exec"] },
-  commands: { fastboot: ["exec"], dfu: ["exec"], esp: ["exec"], edl: ["exec"] },
+  commands: { fastboot: ["exec"], dfu: ["exec"], esp: ["exec"], edl: ["exec"], mtk: ["exec"] },
   serial: { serial: ["monitor", "exec"] },
   files: { adb: ["push", "pull", "sideload", "install"] },
-  flash: { esp: ["flash"], fastboot: ["flash"], dfu: ["flash"], stm32: ["flash"], stk500: ["flash"], edl: ["flash"] },
-  backup: { esp: ["dump"], adb: ["dump", "verify"], fastboot: ["dump"], dfu: ["dump"], stm32: ["dump"], stk500: ["dump"], edl: ["dump"] },
+  flash: { esp: ["flash"], fastboot: ["flash"], dfu: ["flash"], stm32: ["flash"], stk500: ["flash"], edl: ["flash"], mtk: ["flash"] },
+  backup: { esp: ["dump"], adb: ["dump", "verify"], fastboot: ["dump"], dfu: ["dump"], stm32: ["dump"], stk500: ["dump"], edl: ["dump"], mtk: ["dump"] },
   ports: { adb: ["forward", "reverse"] },
 };
 
@@ -66,12 +67,14 @@ export const TERMINAL_COVERED: Readonly<Partial<Record<HardwareProtocol, readonl
   fastboot: ["exec"],
   // The EDL workflow cards (connect, partition table, check, flash and erase, backup set, restore) stand in for generic forms.
   edl: ["exec", "dump", "flash"],
+  // The MediaTek workflow cards (connect, partition table, check, flash and erase, backup set, restore) stand in for generic forms.
+  mtk: ["exec", "dump", "flash"],
 };
 
 /** Protocols a UART-attached chip can speak: a plain monitor plus the ROM/bootloader flashers. */
 const SERIAL_PROTOCOLS: readonly HardwareProtocol[] = ["serial", "esp", "stm32", "stk500", "gecko"];
 
-export type DeviceModeId = "adb" | "fastboot" | "dfu" | "edl" | "serial" | "unknown-usb" | "ble";
+export type DeviceModeId = "adb" | "fastboot" | "dfu" | "edl" | "mtk" | "serial" | "unknown-usb" | "ble";
 
 export interface DeviceMode {
   id: DeviceModeId;

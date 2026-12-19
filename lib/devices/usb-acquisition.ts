@@ -12,6 +12,7 @@
  * the exact native handle it started with.
  */
 import type { DeviceReservation } from "./device-leases";
+import { androidClaimHint, isAndroidBrowser } from "./android-hints";
 import { pause } from "./pause";
 
 /** Reported on entering each browser step of an acquisition. */
@@ -148,7 +149,8 @@ function describeRejection(cause: unknown): { name: string; message: string } {
   return { name: "Error", message: String(cause) };
 }
 
-const CLAIM_GUIDANCE = "Cody made one attempt and will not retry on its own. "
+const ONE_ATTEMPT = "Cody made one attempt and will not retry on its own. ";
+const CLAIM_GUIDANCE = ONE_ATTEMPT
   + "Another program or driver may hold this interface, or the operating system may refuse access to it: "
   + "another Cody tab or window, a program using the device (`adb kill-server` stops the local ADB server), or, on Windows, a driver other than WinUSB. "
   + "Close what holds it, then start the operation again. "
@@ -162,6 +164,8 @@ export interface UsbClaimTarget {
   classCode?: number;
   subclassCode?: number;
   protocolCode?: number;
+  /** Chrome for Android, for the guidance only; detected from the browser when absent. */
+  android?: boolean;
 }
 
 const hex = (value: number) => value.toString(16).padStart(2, "0");
@@ -188,7 +192,7 @@ export class UsbInterfaceClaimError extends Error {
     ].filter(Boolean).join(", ");
     super(
       `${original.message.replace(/[.\s]+$/, "") || original.name}. `
-      + `Cody could not claim USB interface ${target.interfaceNumber}${details ? ` (${details})` : ""}; the browser reported ${original.name}. ${CLAIM_GUIDANCE}`,
+      + `Cody could not claim USB interface ${target.interfaceNumber}${details ? ` (${details})` : ""}; the browser reported ${original.name}. ${(target.android ?? isAndroidBrowser()) ? ONE_ATTEMPT + androidClaimHint() : CLAIM_GUIDANCE}`,
       { cause },
     );
     this.name = original.name;

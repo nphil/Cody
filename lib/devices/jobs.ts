@@ -367,7 +367,7 @@ export function etaLabel(seconds: number): EtaLabel {
 // ---- titles ----------------------------------------------------------------------------------------------------------
 
 /** The protocols whose items are partitions, for the title of a series. */
-const PARTITION_PROTOCOLS: Record<string, true> = { edl: true, fastboot: true, dfu: true };
+const PARTITION_PROTOCOLS: Record<string, true> = { edl: true, mtk: true, fastboot: true, dfu: true };
 
 export interface JobTitle {
   /** The translation key; `count` selects its `.one` or `.other` form when present. */

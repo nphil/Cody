@@ -350,6 +350,35 @@ Boot drive (emulator-tested only; changes what the unit may start from, so it ne
 - [ ] **UNVERIFIED** The programmer lists `setbootablestoragedrive` among its functions and accepts `setbootablestoragedrive` with a single `value` attribute. Record what the number means on this unit (UFS logical unit or eMMC boot partition) and the programmer's answer.
 - [ ] **UNVERIFIED** The declared risk says that there is no saved copy (nothing is typed), and the result reads UNVERIFIED whatever the programmer answers. Record what the unit does after `Reset`, and the PC tool's reading of the setting, if it has one.
 
+### MediaTek MT6768 (protocol `mtk`: reads, backup sets, flash, erase, restore)
+
+Device in mind: an MT8786/MT6768 (hardware code `0x0707`) phone or display with 16 GB eMMC (A/B). **Nothing here has run on a real unit**: the code is tested against an emulator written from the same wire description. No contact with a unit is authorised by these notes; each session needs Nitin's go-ahead and a trust grant for that device. Bring your own all-in-one DA package (SHA-256 recorded) and, for the BootROM, the unit's own preloader image. Read items first; flash, erase and restore change the unit. The PC tool's output (mtkclient `printgpt`, `gettargetconfig`) is the reference to compare with.
+
+- [ ] **UNVERIFIED** The picker offers `0e8d:0003`/`0e8d:2000`, the CDC wrap claims the interface, and `device_list` shows an `mtk` candidate.
+- [ ] **UNVERIFIED** `device_detect` in preloader mode and in BootROM mode reports the right stage, hardware code `0x0707`, security flags and ME_ID/SOC_ID, matching the PC tool. Record whether ME_ID/SOC_ID are readable in preloader mode, and whether the preloader's first byte is swallowed (the first-byte quirk).
+- [ ] **UNVERIFIED** "Catch on power-on" arrives inside the preloader's short listening window: the first USB transfer after claim is the 0xA0 handshake byte. Record the time from connect event to handshake.
+- [ ] **UNVERIFIED** A re-handshake on a device that is already past the handshake (a second detect after a detect) behaves as the emulator assumes (answers 0x5F again). Record what happens otherwise.
+- [ ] **UNVERIFIED** `connect` declares the package with its SHA-256 (equal to `sha256sum`) and "contains MT6768: yes". The DA all-in-one header (`MTK_` prefix) and the entry layout parse on a real package; the entry chosen is right for the unit.
+- [ ] **UNVERIFIED** The first stage uploads and starts from the preloader; the 32-bit JUMP_DA form is accepted; the zero-length packet after the upload is (or is not) needed. Record the watchdog register write's effect.
+- [ ] **UNVERIFIED** From the BootROM, the memory settings extracted from the user's preloader image are accepted by the agent (EMI extraction); a wrong preloader is reported, not hung on.
+- [ ] **UNVERIFIED** The second stage starts: SETUP_ENVIRONMENT / hardware-init framing, GET_PACKET_LENGTH and the transfer boundaries, the `SET_RESET_KEY` and `GET_EXPIRE_DATE` steps (needed or not), and the checksum level setting.
+- [ ] **UNVERIFIED** A device that asks for vendor authorisation (SLA/DAA) is refused with the named limit and nothing is read. Record the status codes seen.
+- [ ] **UNVERIFIED** `printgpt` matches the PC tool; the backup table is the real one at the last sector; `check` passes; the 512-byte block size assumption holds.
+- [ ] **UNVERIFIED** A partition dump's SHA-256 equals the PC tool's dump of the same partition; `boot1`/`boot2` dumps equal the PC tool's; the whole-user-area dump matches.
+- [ ] **UNVERIFIED** `reset` powers the device off, the announced departure is not shown as a cancel, and the closing status may or may not arrive.
+- [ ] **UNVERIFIED** `backup` takes a set whose files match the PC tool's per-partition dumps; the manifest records ME_ID, eMMC CID and disk GUID. A set taken while an agent was already running says it is not restorable.
+- [ ] **UNVERIFIED** `flash` of a harmless partition (pre-saved, e.g. a spare slot): saved twice, one declaration, written in blocks, read back identical. The closing action's answer (`CC_OPTIONAL_DOWNLOAD_ACT`) after a write is or is not sent; record it. Cancel between blocks leaves the agent idle.
+- [ ] **UNVERIFIED** `erase` (zero-fill) of a spare partition reads back all zero.
+- [ ] **UNVERIFIED** `restore` onto the same unit puts a changed partition back; the refused partitions (`nvram`, `persist`, ...) are left exactly as they are; a set from another unit is refused by ME_ID before the package is sent.
+- [ ] **UNVERIFIED** After a cut-off transfer (unplug mid-read), Cody tells the user to power-cycle; Connect then works again.
+- [ ] **UNVERIFIED** Speed query: `connect` records the agent's USB speed (`details.transfer.usbSpeed`); the agent's answer to the speed query is the ASCII text `full-speed` / `high-speed` (or similar), and it parses.
+- [ ] **UNVERIFIED** Speed switch: with the agent at full speed, `connect` announces the switch (the departure is not shown as a cancel), the unit leaves the bus and returns as `0e8d:2001` with the SAME serial number, Cody reopens it by itself (no picker on Android with the Latch Hardware bridge; on desktop record whether Chrome keeps the grant across the PID change), the eMMC CID check passes, and the link then reports high speed. Record the return time (the wait is bounded at 15 s) and the PID/serial actually seen. If the serial differs or is empty, the summary must say "choose the device again" and the agent must still work once chosen.
+- [ ] **UNVERIFIED** The speed-switch word `0x0E8D2001` and the command code `0x01000B` are accepted by the agent; a refusal is reported as "declined" and the link stays usable. `options.usbSpeed: "full"` really skips it.
+- [ ] **UNVERIFIED** Throughput: record MB/s of a whole-user-area read at full speed (medium, 4 MiB blocks) and at high speed (fast, 16 MiB blocks), and the time for the full 16 GB backup, against the progress readout (MB/s and time left should track the real rate). Emulator figures are NOT hardware figures.
+- [ ] **UNVERIFIED** Largest sizes: the agent accepts 16 MiB read blocks and 8 MiB write blocks and its reported packet lengths are at least 1 MiB; Chrome accepts 512 KiB bulk IN requests on the CDC data pipe (Windows WinUSB, Android bridge, Linux). Record any size at which a transfer fails.
+- [ ] **UNVERIFIED** Step-down: provoke a read fault (unplug and replug the cable end mid-read at high speed, or a marginal cable). A transfer error inside a data packet should step down (fast to medium to safe), retry the SAME range and still save the correct bytes (compare the SHA-256 with an undisturbed dump); record the real WebUSB error names and whether the agent resynchronises after a cut-off block (acknowledge and discard). A fault at a header, or a stall, must tell the user to power-cycle instead of retrying.
+- [ ] **UNVERIFIED** Writes are never retried: a write interrupted at any point says POSSIBLY MODIFIED and nothing is replayed.
+
 ### CMSIS-DAP / DAPLink (not shipped)
 
 - [ ] **UNVERIFIED** WebUSB transport feasibility through DAP.js/DAPLink is
@@ -373,6 +402,41 @@ Boot drive (emulator-tested only; changes what the unit may start from, so it ne
   write rather than returning an unverified success.
 - [ ] **UNVERIFIED** Cancellation during an actual transfer produces no retry;
   device state and recovery result are recorded.
+
+### USB serial adapters on Android Chrome (FTDI, CP210x, CH340)
+
+Record each with the evidence table above. The tablet is Chrome on Android 16;
+its kernel has `cdc_acm` and `ftdi_sio` only. Register values were written from
+vendor notes and have never run on silicon.
+
+- [ ] **UNVERIFIED** FTDI (FT232R) with Latch's Hardware bridge on: Serial picker
+  shows it, a terminal at 115200 8N1 echoes a loopback (TX to RX), DTR/RTS toggle a
+  scope or LED, and a 9600 and a 1 000 000 baud check against a known device.
+- [ ] **UNVERIFIED** FTDI with the bridge off: the claim error names `ftdi_sio`
+  and Latch's Hardware bridge; nothing is left half-open.
+- [ ] **UNVERIFIED** CP210x (CP2102) with the bridge on: loopback at 115200, DTR/RTS
+  and break work (no `cp210x` kernel driver exists, so no unbind is needed, only the permission grant).
+- [ ] **UNVERIFIED** CH340 and CH341: loopback at 115200 and 9600; check that the
+  actual baud (scope or logic analyser) is within 3 % of the setting, and the DTR/RTS polarity
+  matches what an ESP auto-reset circuit needs.
+- [ ] **UNVERIFIED** An ESP32 flash/detect through each adapter (auto-reset into the ROM loader).
+- [ ] **UNVERIFIED** A device with no USB serial number on Android shows the
+  Latch notice and trust is asked again after replug (expected without the bridge).
+- [ ] **UNVERIFIED** CDC-ACM (an RP2040 or ESP32-S3 CDC) and ADB/Fastboot still work
+  unchanged on the tablet, including a Fastboot getvar, set_active, boot, flash and reboot of a
+  recoverable device and ADB on a MediaTek phone in `0e8d:201c`.
+
+### Catch on power-on (MediaTek BootROM / Preloader)
+
+- [ ] **UNVERIFIED** With the Hardware bridge on: "Choose device first" is not needed after a
+  previous grant; arm, plug in the powered-off MediaTek device holding the boot key, and the
+  identify result appears as a job within a second. Record the real delay from connect to the first bulk transfer.
+- [ ] **UNVERIFIED** Without the bridge: arm, plug in; record whether Chrome shows its USB
+  permission prompt, whether the BootROM window is missed, and whether "Choose device first"
+  beforehand makes the catch work.
+- [ ] **UNVERIFIED** The countdown reaches zero and ends as "expired"; Cancel stops
+  listening and a later plug-in does nothing; reload while armed leaves nothing armed.
+- [ ] **UNVERIFIED** A catch performs no write, and nothing else runs on the device afterwards.
 
 ### ADB authenticated shell and file operations
 

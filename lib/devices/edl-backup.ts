@@ -10,6 +10,8 @@ import {
   partitionWriteProblem,
   progressReporter,
   readLiveDiskGuid,
+  type DiskAccess,
+  type WritableDisk,
   readsDisagree,
   saveSmall,
   storageNote,
@@ -17,9 +19,9 @@ import {
   summarizeRegion,
   unitTag,
 } from "./edl-disk";
-import { FirehoseRejection, grantWrites } from "./edl-firehose";
+import { grantWrites, type WriteGrant } from "./edl-firehose";
 import { partitionLabel, type GptPartition } from "./edl-gpt";
-import { EdlError } from "./edl-link";
+import { DeviceRejection, EdlError } from "./edl-link";
 import {
   bootRomMismatches,
   buildManifest,
@@ -31,6 +33,8 @@ import {
   planRestore,
   sha256Hex,
   storageMismatches,
+  type BackupSetManifest,
+  type PlannedSet,
   type RestorePlan,
   type RestoreRegion,
   type SetPartition,
@@ -61,17 +65,17 @@ const LISTED_NAMES = 12;
 /** A confirmation's details are refused above 8 KiB, and the write grant adds its own lines. */
 const MAX_DETAIL_CHARS = 6000;
 
-function refused(message: string): EdlError {
+export function refused(message: string): EdlError {
   return new EdlError(message, "refused");
 }
 
-function listed(labels: readonly string[], limit = LISTED_NAMES): string {
+export function listed(labels: readonly string[], limit = LISTED_NAMES): string {
   if (labels.length === 0) return "none";
   return `${labels.slice(0, limit).join(", ")}${labels.length > limit ? ` and ${labels.length - limit} more` : ""}`;
 }
 
 /** Joins lines but stops adding when the text would no longer fit the declared risk's details (the manager refuses more than 8 KiB). */
-function fitted(lines: readonly string[]): string {
+export function fitted(lines: readonly string[]): string {
   let text = "";
   for (const line of lines) {
     if (line === "") continue;
@@ -95,7 +99,7 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
  * The partitions the caller chose, by name, or undefined for every partition. Checked before the device is touched: a list
  * that is not a plain list of names is refused with nothing read, and a name that is listed twice is one name.
  */
-function chosenNames(run: EdlRun): readonly string[] | undefined {
+export function chosenNames(run: EdlRun): readonly string[] | undefined {
   const options = run.request.options ?? {};
   const extra = Object.keys(options).filter((key) => key !== "partitions");
   if (extra.length > 0) {
@@ -118,7 +122,7 @@ function chosenNames(run: EdlRun): readonly string[] | undefined {
  * The partitions a backup reads, in disk order: all of them, or the ones named. A name the disk does not have, or that two of
  * its partitions share (so it does not pick one), is refused before any partition is read.
  */
-function partitionsToSave(parts: readonly GptPartition[], wanted: readonly string[] | undefined): GptPartition[] {
+export function partitionsToSave(parts: readonly GptPartition[], wanted: readonly string[] | undefined): GptPartition[] {
   if (wanted === undefined) return [...parts];
   const counts = new Map<string, number>();
   for (const part of parts) {
@@ -312,14 +316,25 @@ function parseRestoreRequest(run: EdlRun): string {
   return digest.toLowerCase();
 }
 
-interface LoadedSet {
-  readonly plan: RestorePlan;
+export interface LoadedSet<M extends PlannedSet = BackupSetManifest> {
+  readonly plan: RestorePlan<M>;
   /** The bytes each region is written from, by region. */
   readonly blobs: ReadonlyMap<RestoreRegion, Blob>;
 }
 
+/** How a backup-set format is read: its manifest, and the plan its restore follows. */
+export interface SetFormat<M extends PlannedSet> {
+  parse(text: string): M;
+  plan(manifest: M, primaryBytes: Uint8Array, backupBytes: Uint8Array): RestorePlan<M>;
+}
+
+const EDL_FORMAT: SetFormat<BackupSetManifest> = {
+  parse: parseManifest,
+  plan: (manifest, primaryBytes, backupBytes) => planRestore(manifest, primaryBytes, backupBytes),
+};
+
 /** Finds the manifest and every file it names in the session, hashes each, and checks the set against itself. Touches no device. */
-async function loadSet(run: EdlRun, manifestSha256: string): Promise<LoadedSet> {
+export async function loadSet<M extends PlannedSet>(run: EdlRun, manifestSha256: string, format: SetFormat<M>): Promise<LoadedSet<M>> {
   const { context, say } = run;
   const find = context.findArtifact!;
   const manifestBlob = await find(manifestSha256);
@@ -328,7 +343,7 @@ async function loadSet(run: EdlRun, manifestSha256: string): Promise<LoadedSet> 
   }
   if (manifestBlob.size > 1024 * 1024) throw refused("The manifest file is far larger than a backup set's manifest. Nothing was written.");
   if ((await hashBlob(manifestBlob)) !== manifestSha256) throw refused("The manifest file no longer has the SHA-256 it was chosen by. Nothing was written.");
-  const manifest = parseManifest(await manifestBlob.text());
+  const manifest = format.parse(await manifestBlob.text());
   const { sectorSize } = manifest.geometry;
 
   const wanted: Array<{ name: string; sha256: string; sectors: number }> = [
@@ -365,7 +380,7 @@ async function loadSet(run: EdlRun, manifestSha256: string): Promise<LoadedSet> 
   }
   context.progress({ phase: "prepare", completed: totalBytes, total: totalBytes, message: "The saved files match the manifest" });
 
-  const plan = planRestore(
+  const plan = format.plan(
     manifest,
     new Uint8Array(await found.get(manifest.gpt.primary.sha256)!.arrayBuffer()),
     new Uint8Array(await found.get(manifest.gpt.backup.sha256)!.arrayBuffer()),
@@ -375,14 +390,14 @@ async function loadSet(run: EdlRun, manifestSha256: string): Promise<LoadedSet> 
 }
 
 /** What an interrupted restore knows about each region, for the account it gives. */
-interface RestoreProgress {
+export interface RestoreProgress {
   done: RestoreRegion[];
   current: RestoreRegion | undefined;
   stage: "being written" | "written, being read back" | "written, but read back different";
 }
 
 /** One region of the set and whether the device already holds its bytes. */
-interface Check {
+export interface Check {
   readonly region: RestoreRegion;
   /** The SHA-256 of what the device holds there now. */
   readonly current: string;
@@ -390,16 +405,131 @@ interface Check {
 }
 
 /** A region that differs, with the session file that holds what it contains now. */
-interface Saved extends Check {
+export interface Saved extends Check {
   readonly escrow: StreamArtifact;
 }
 
 class RestoreStopped extends EdlError {}
 
+export const RESTORE_UNDO = "To undo a partition, flash its saved copy back to it; the saved partition tables have no command that writes them back.";
+
+export function escrowList(list: readonly Saved[]): string {
+  return listed(list.map((check) => `${check.region.label} → ${check.escrow.fileId}`));
+}
+
+/** Reads what the device holds in each region the plan covers and compares it with the set's bytes. */
+export async function checkRegions(run: EdlRun, opened: DiskAccess, regions: readonly RestoreRegion[]): Promise<Check[]> {
+  const { context, say } = run;
+  const { sectorSize } = opened.storage;
+  const regionBytes = regions.reduce((sum, region) => sum + region.sectors * sectorSize, 0);
+  say(`Reading what the device holds now in the ${regions.length} region(s) the set covers (${formatBytes(regionBytes)}) to see which differ.`);
+  const checks: Check[] = [];
+  for (const [position, region] of regions.entries()) {
+    throwIfAborted(context.signal);
+    const now = await summarizeRegion(run, opened, region.firstLba, region.sectors, "check", `Checking ${region.label} (${position + 1} of ${regions.length})`);
+    checks.push({ region, current: now.sha256, identical: now.sha256 === region.sha256 });
+  }
+  return checks;
+}
+
+/** Saves what each differing region holds now, before anything is changed. A region that matches needs no copy: the set is its copy. */
+export async function saveDiffering(run: EdlRun, opened: DiskAccess, differing: readonly Check[], protocol: string, short: string): Promise<Saved[]> {
+  const { context, say } = run;
+  say(`${differing.length} region(s) differ from the set: ${listed(differing.map((check) => check.region.label))}. Saving what they hold now, before anything is changed.`);
+  const tag = unitTag(opened);
+  const toWrite: Saved[] = [];
+  for (const [position, check] of differing.entries()) {
+    throwIfAborted(context.signal);
+    const { region } = check;
+    const fileName = `${protocol}-${tag}-restore-${short}-${region.slug}.pre.bin`;
+    const { saved } = await escrowRange(run, opened, region.label, region.firstLba, region.sectors, fileName, { message: `Saving ${region.label} (${position + 1} of ${differing.length})`, earlierSha256: check.current });
+    toWrite.push({ ...check, escrow: saved });
+  }
+  return toWrite;
+}
+
+export interface RestoreTarget {
+  readonly opened: WritableDisk;
+  readonly diskGuid: string;
+  /** The set's short name, for progress lines. */
+  readonly short: string;
+  /** What the device's agent is called, and how it is brought back after a block was cut off. */
+  readonly agent: string;
+  readonly recovery: string;
+  readonly blobs: ReadonlyMap<RestoreRegion, Blob>;
+}
+
+/**
+ * Writes the regions in order, reading each back and comparing before the next. The first mismatch, refusal or interruption
+ * stops the restore with an account of what was written, what may be modified and where the saved copies are.
+ */
+export async function writeRegions(run: EdlRun, target: RestoreTarget, grant: WriteGrant, toWrite: readonly Saved[]): Promise<void> {
+  const { context, say } = run;
+  const { opened, agent } = target;
+  const { sectorSize } = opened.storage;
+  const writeSectors = toWrite.reduce((sum, check) => sum + check.region.sectors, 0);
+  const tally = newTally();
+  const report = progressReporter(context, "write", writeSectors * sectorSize, `Restoring set ${target.short}`);
+  const progress: RestoreProgress = { done: [], current: undefined, stage: "being written" };
+  const where = (): string => {
+    const finished = new Set<RestoreRegion>(progress.done);
+    const notStarted = toWrite.map((check) => check.region).filter((region) => !finished.has(region) && region !== progress.current);
+    const tablesStarted = [...progress.done, progress.current].some((region) => region !== undefined && region.kind !== "partition");
+    return [
+      `Written and read back identical: ${listed(progress.done.map((region) => region.label))}.`,
+      progress.current ? `POSSIBLY MODIFIED (${progress.stage}): ${progress.current.label}.` : "",
+      `Not started: ${listed(notStarted.map((region) => region.label))}.`,
+      tablesStarted ? "" : "Neither partition table was written.",
+      `The previous contents of every region this restore overwrites are saved: ${escrowList(toWrite)}.`,
+      `Nothing was retried. ${RESTORE_UNDO}`,
+    ].filter(Boolean).join(" ");
+  };
+
+  let base = 0;
+  try {
+    for (const check of toWrite) {
+      const { region } = check;
+      throwIfAborted(context.signal);
+      progress.current = region;
+      progress.stage = "being written";
+      await duringWrites(run, opened, (stop) => opened.writeSectors(
+        grant,
+        region.firstLba,
+        region.sectors,
+        paddedSource(target.blobs.get(region)!, 0),
+        tallyHooks(tally, stop, report, sectorSize, base),
+      ));
+      base += region.sectors;
+      progress.stage = "written, being read back";
+      const back = await summarizeRegion(run, opened, region.firstLba, region.sectors, "verify", `Reading ${region.label} back`).catch((error: unknown) => {
+        if (error instanceof DeviceRejection) {
+          throw new RestoreStopped(`UNVERIFIED: the ${agent} would not read ${region.label} back (${error.message}), so the restore stopped there. ${where()}`, "rejected");
+        }
+        throw error;
+      });
+      if (back.sha256 !== region.sha256) {
+        progress.stage = "written, but read back different";
+        throw new RestoreStopped(`READ-BACK MISMATCH on ${region.label}: the ${agent} acknowledged every block, but the region reads back as SHA-256 ${back.sha256}, not ${region.sha256}. The restore stopped there and wrote nothing further. ${where()}`);
+      }
+      progress.done.push(region);
+      progress.current = undefined;
+      say(`Wrote ${region.label} (${describeRange(region.firstLba, region.sectors, sectorSize)}) and read it back identical.`);
+    }
+  } catch (error) {
+    if (error instanceof RestoreStopped) {
+      say(error.message);
+      throw error;
+    }
+    throw interruption(run, error, { verb: "write", subject: `disk ${target.diskGuid}`, totalSectors: writeSectors, tally, where: where(), agent, recovery: target.recovery });
+  } finally {
+    grant.revoke();
+  }
+}
+
 export async function restoreSet(run: EdlRun): Promise<HardwareResult> {
   const { context, say } = run;
   const manifestSha256 = parseRestoreRequest(run);
-  const { plan, blobs } = await loadSet(run, manifestSha256);
+  const { plan, blobs } = await loadSet(run, manifestSha256, EDL_FORMAT);
   const { manifest } = plan;
   const short = manifestShort(manifestSha256);
   const gaps = identityGaps(manifest);
@@ -436,16 +566,8 @@ export async function restoreSet(run: EdlRun): Promise<HardwareResult> {
   say(`Unit check passed: chip serial 0x${manifest.unit.chipSerial}, public-key hash, eMMC serial ${manifest.unit.emmcSerial}, disk GUID ${manifest.unit.diskGuid} all match the set.`);
 
   // Which regions already hold the set's bytes; of the others, what they hold now is saved before anything is changed.
-  // A region that matches needs no copy: the set is its copy.
   const tag = unitTag(opened);
-  const regionBytes = plan.regions.reduce((sum, region) => sum + region.sectors * sectorSize, 0);
-  say(`Reading what the device holds now in the ${plan.regions.length} region(s) the set covers (${formatBytes(regionBytes)}) to see which differ.`);
-  const checks: Check[] = [];
-  for (const [position, region] of plan.regions.entries()) {
-    throwIfAborted(context.signal);
-    const now = await summarizeRegion(run, opened, region.firstLba, region.sectors, "check", `Checking ${region.label} (${position + 1} of ${plan.regions.length})`);
-    checks.push({ region, current: now.sha256, identical: now.sha256 === region.sha256 });
-  }
+  const checks = await checkRegions(run, opened, plan.regions);
   const identical = checks.filter((check) => check.identical);
   const differing = checks.filter((check) => !check.identical);
   if (differing.length === 0) {
@@ -453,25 +575,15 @@ export async function restoreSet(run: EdlRun): Promise<HardwareResult> {
     say(summary);
     return { summary, verified: true, details: { set: manifestSha256, diskGuid: manifest.unit.diskGuid, written: [], alreadyIdentical: identical.map((check) => check.region.label) } };
   }
-  say(`${differing.length} region(s) differ from the set: ${listed(differing.map((check) => check.region.label))}. Saving what they hold now, before anything is changed.`);
-  const toWrite: Saved[] = [];
-  for (const [position, check] of differing.entries()) {
-    throwIfAborted(context.signal);
-    const { region } = check;
-    const fileName = `edl-${tag}-restore-${short}-${region.slug}.pre.bin`;
-    const { saved } = await escrowRange(run, opened, region.label, region.firstLba, region.sectors, fileName, { message: `Saving ${region.label} (${position + 1} of ${differing.length})`, earlierSha256: check.current });
-    toWrite.push({ ...check, escrow: saved });
-  }
+  const toWrite = await saveDiffering(run, opened, differing, "edl", short);
   if (identical.length > 0) say(`Already identical, left alone: ${listed(identical.map((check) => check.region.label))}.`);
 
-  const escrowList = (list: readonly Saved[]): string => listed(list.map((check) => `${check.region.label} → ${check.escrow.fileId}`));
   const protectedNames = toWrite.filter((check) => check.region.protectedBecause).map((check) => check.region.label);
   const writeSectors = toWrite.reduce((sum, check) => sum + check.region.sectors, 0);
-  const undo = "To undo a partition, flash its saved copy back to it; the saved partition tables have no command that writes them back.";
   const grant = await grantWrites(context, {
     action: "edl restore",
     target: `disk ${manifest.unit.diskGuid}`,
-    backup: `Saved the current contents of the ${toWrite.length} region(s) it will overwrite (${formatBytes(writeSectors * sectorSize)}), each checked to hold exactly the bytes read, before any change: ${escrowList(toWrite)}. Files are named edl-${tag}-restore-${short}-*.pre.bin. ${undo}`,
+    backup: `Saved the current contents of the ${toWrite.length} region(s) it will overwrite (${formatBytes(writeSectors * sectorSize)}), each checked to hold exactly the bytes read, before any change: ${escrowList(toWrite)}. Files are named edl-${tag}-restore-${short}-*.pre.bin. ${RESTORE_UNDO}`,
     details: fitted([
       `Restore backup set ${short} (manifest SHA-256 ${manifestSha256}, taken ${manifest.createdAt}) onto disk ${manifest.unit.diskGuid}.`,
       `Unit check passed before anything was sent: chip serial 0x${manifest.unit.chipSerial}, public-key hash ${manifest.unit.pkHash}, eMMC serial ${manifest.unit.emmcSerial} (${manifest.unit.emmcProduct ?? "product not reported"}), disk GUID ${manifest.unit.diskGuid}, ${manifest.geometry.measuredSectors} sectors of ${sectorSize} bytes. ${describeStorage(opened)}.`,
@@ -482,63 +594,7 @@ export async function restoreSet(run: EdlRun): Promise<HardwareResult> {
     ]),
   }, { label: `restore set ${short}`, sectorSize, kinds: ["program"], ranges: toWrite.map((check) => ({ startSector: check.region.firstLba, sectors: check.region.sectors })) });
 
-  const tally = newTally();
-  const report = progressReporter(context, "write", writeSectors * sectorSize, `Restoring set ${short}`);
-  const progress: RestoreProgress = { done: [], current: undefined, stage: "being written" };
-  const where = (): string => {
-    const finished = new Set<RestoreRegion>(progress.done);
-    const notStarted = toWrite.map((check) => check.region).filter((region) => !finished.has(region) && region !== progress.current);
-    const tablesStarted = [...progress.done, progress.current].some((region) => region !== undefined && region.kind !== "partition");
-    return [
-      `Written and read back identical: ${listed(progress.done.map((region) => region.label))}.`,
-      progress.current ? `POSSIBLY MODIFIED (${progress.stage}): ${progress.current.label}.` : "",
-      `Not started: ${listed(notStarted.map((region) => region.label))}.`,
-      tablesStarted ? "" : "Neither partition table was written.",
-      `The previous contents of every region this restore overwrites are saved: ${escrowList(toWrite)}.`,
-      `Nothing was retried. ${undo}`,
-    ].filter(Boolean).join(" ");
-  };
-
-  let base = 0;
-  try {
-    for (const check of toWrite) {
-      const { region } = check;
-      throwIfAborted(context.signal);
-      progress.current = region;
-      progress.stage = "being written";
-      await duringWrites(run, opened, (stop) => opened.firehose.writeSectors(
-        grant,
-        region.firstLba,
-        region.sectors,
-        sectorSize,
-        paddedSource(blobs.get(region)!, 0),
-        tallyHooks(tally, stop, report, sectorSize, base),
-      ));
-      base += region.sectors;
-      progress.stage = "written, being read back";
-      const back = await summarizeRegion(run, opened, region.firstLba, region.sectors, "verify", `Reading ${region.label} back`).catch((error: unknown) => {
-        if (error instanceof FirehoseRejection) {
-          throw new RestoreStopped(`UNVERIFIED: the programmer would not read ${region.label} back (${error.message}), so the restore stopped there. ${where()}`, "rejected");
-        }
-        throw error;
-      });
-      if (back.sha256 !== region.sha256) {
-        progress.stage = "written, but read back different";
-        throw new RestoreStopped(`READ-BACK MISMATCH on ${region.label}: the programmer acknowledged every block, but the region reads back as SHA-256 ${back.sha256}, not ${region.sha256}. The restore stopped there and wrote nothing further. ${where()}`);
-      }
-      progress.done.push(region);
-      progress.current = undefined;
-      say(`Wrote ${region.label} (${describeRange(region.firstLba, region.sectors, sectorSize)}) and read it back identical.`);
-    }
-  } catch (error) {
-    if (error instanceof RestoreStopped) {
-      say(error.message);
-      throw error;
-    }
-    throw interruption(run, error, { verb: "write", subject: `disk ${manifest.unit.diskGuid}`, totalSectors: writeSectors, tally, where: where() });
-  } finally {
-    grant.revoke();
-  }
+  await writeRegions(run, { opened, diskGuid: manifest.unit.diskGuid, short, agent: "programmer", recovery: "put it into EDL mode again", blobs }, grant, toWrite);
 
   const summary = `Restored backup set ${short} to disk ${manifest.unit.diskGuid}: ${toWrite.length} region(s) written and read back identical (${listed(toWrite.map((check) => check.region.label))})${identical.length > 0 ? `, ${identical.length} already identical and left alone` : ""}. The partition tables were written last. The previous contents of what was written are saved (${escrowList(toWrite)}). Cody cannot see whether the unit now boots: use Reset to leave EDL.`;
   say(summary);

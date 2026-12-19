@@ -345,6 +345,7 @@ lib/
   helper-tier.ts  which helpers are expensive (heavy-task/deep-task or default/slow role), the reason the parent gave, cost per helper kind
 components/
   AppShell.tsx  layout, URL state, tabs
+  devices/CatchOption.tsx  "Catch on power-on" as one slim row (arm, countdown, cancel, first-time grant) inside ConnectCard and a MediaTek DeviceCard; no card of its own (lib/devices/catch.ts)
   devices/WirelessCard.tsx  Android wireless pairing, status, reconnect and forget
   devices/WirelessRootRequests.tsx  page-only approval of one exact Android command
   devices/WirelessShell.tsx  the chat owner's manual Android command and result
@@ -697,7 +698,8 @@ Details: docs/agents/automation.md
 ### Browser-hosted hardware (`lib/devices/`)
 - Trust: ONE chat-card permission per device (`answerTrust`; key = USB vendor id + serial); no tool/option/frame grants it, trust PUT refuses `Authorization`; raw tools skip it. Never reuse/widen a grant across sessions; a new USB mode = fresh grant.
 - Writes: never replay after disconnect/cancel/mode change. `context.confirm` declares risk; Fastboot partition flashing additionally needs the user's approval of the prepared target and image. ACK/CRC/progress is not readback proof; timeout means unknown completion.
-- Boundaries: never burn eFuses or write EDL boot0/boot1/rpmb or table-overlapping partitions; protected ESP/DFU/STM32/STK500 ranges need exact `allow-bootloader`/`allow-spi-boot`; MTK, CMSIS-DAP, UF2 not shipped.
+- USB serial adapters + catch + Android hints: FTDI/CP210x/CH34x are WebUSB drivers (`lib/devices/usb-serial.ts` shape and rules, `usb-serial-ftdi.ts`, `usb-serial-cp210x.ts`, `usb-serial-ch34x.ts`) wrapped at borrow time into the same `kind:"serial"` transport as CDC; `lib/devices/catch.ts` + `components/devices/CatchOption.tsx` (a slim row in ConnectCard and the MediaTek card's Commands tab, never its own card) arm a timed, read-only identify on `navigator.usb` `connect` (only `mtk` ships; arming never authorizes a write); `lib/devices/android-hints.ts` points to Latch's Hardware bridge. Register values are UNVERIFIED on silicon.
+- Boundaries: never burn eFuses or write EDL boot0/boot1/rpmb or table-overlapping partitions; protected ESP/DFU/STM32/STK500 ranges need exact `allow-bootloader`/`allow-spi-boot`; MediaTek (`mtk`) is MT6768 only: no exploit payloads, SLA/DAA bypass, seccfg unlock, RPMB/boot-area writes, or writes to identity partitions (`nvram`, `persist`, ...); CMSIS-DAP, UF2 not shipped.
 - ADB forward/reverse: "Host" = Cody server `127.0.0.1` only, never LAN; server verifies rules (`riskDeclared`, 16/session); one device listen address = one rule.
 - Wireless ADB: `device_list` discovers only this chat's selected tablet; `wireless_*` needs no browser. Structured actions run unprivileged; only a person in Devices can approve one exact shell/root command. No host ADB proxy or write replay.
 - Wireless pairing and approval require direct loopback or HTTPS at an explicitly pinned proxy peer and public origin; caller-supplied forwarding headers are not proof.

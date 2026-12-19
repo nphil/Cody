@@ -1,7 +1,7 @@
 import { sha256 as incrementalSha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { hashBlob } from "./blob-stream";
-import { FirehoseRejection, type WriteSource } from "./edl-firehose";
+import type { BlockHooks, WriteGrant, WriteSource } from "./edl-firehose";
 import {
   evaluateSpan,
   findPartitions,
@@ -14,8 +14,8 @@ import {
   type GptTable,
   type SpanReport,
 } from "./edl-gpt";
-import { EdlError } from "./edl-link";
-import type { EdlRun, OpenedEdl } from "./edl-session";
+import { DeviceRejection, EdlError, type EdlLink } from "./edl-link";
+import type { EdlRun } from "./edl-session";
 import type { HardwareContext, StreamArtifact } from "./flasher";
 
 /**
@@ -24,8 +24,37 @@ import type { HardwareContext, StreamArtifact } from "./flasher";
  * restore) share. Nothing in this file writes to the device.
  */
 
+/**
+ * What the disk layer needs of an open device: where the sectors are, and a way to read them. A Firehose session
+ * (`OpenedEdl`) and a MediaTek download agent (`mtk-session.ts`) both provide it, so the partition-table, span, backup and
+ * write-safety logic below is the same for both.
+ */
+export interface DiskAccess {
+  readonly storage: {
+    readonly sectorSize: number;
+    readonly totalSectors: number;
+    readonly productName: string | null;
+    readonly serialNumber: string | null;
+  };
+  /** What the device's own agent is called in a message: "programmer" or "download agent". */
+  readonly agent: string;
+  /** A serial number that tags this unit's file names, when the session knows one. */
+  readonly unitSerial: string | null;
+  /** The sectors as a stream of chunks, exactly `sectors` of them in all. A refusal by the agent is a `DeviceRejection`. */
+  readSectors(startSector: number, sectors: number): AsyncGenerator<Uint8Array>;
+}
+
+/** A disk that can also be changed: the write and erase of sectors under a `WriteGrant`. */
+export interface WritableDisk extends DiskAccess {
+  /** The USB pipe, for the cancel grace of a write. */
+  readonly link: EdlLink;
+  writeSectors(grant: WriteGrant, startSector: number, sectors: number, source: WriteSource, hooks: BlockHooks): Promise<void>;
+  eraseSectors(grant: WriteGrant, startSector: number, sectors: number, hooks: BlockHooks): Promise<void>;
+}
+
 /** The primary entry array is expected directly after the header; a table that starts it elsewhere is not read. */
 const MAX_PRIMARY_ENTRIES_LBA = 64;
+
 const PROGRESS_EVERY_MS = 400;
 /** Browsers cap what a Blob fallback may hold; real devices stream. */
 const MAX_BUFFERED_ARTIFACT_BYTES = 8 * 1024 * 1024;
@@ -67,10 +96,10 @@ export async function saveSmall(context: HardwareContext, name: string, bytes: U
   return { fileId: await context.save(name, blob), sha256: await hashBlob(blob) };
 }
 
-export async function readRegion(opened: OpenedEdl, start: number, sectors: number): Promise<Uint8Array> {
+export async function readRegion(opened: DiskAccess, start: number, sectors: number): Promise<Uint8Array> {
   const out = new Uint8Array(sectors * opened.storage.sectorSize);
   let filled = 0;
-  for await (const chunk of opened.firehose.readSectors(start, sectors, opened.storage.sectorSize)) {
+  for await (const chunk of opened.readSectors(start, sectors)) {
     out.set(chunk, filled);
     filled += chunk.byteLength;
   }
@@ -115,7 +144,7 @@ function primaryExtent(header: GptHeader, sectorSize: number): number {
   return header.entriesLba + gptEntrySectors(header, sectorSize);
 }
 
-export async function readPrimaryGpt(opened: OpenedEdl): Promise<PrimaryGpt> {
+export async function readPrimaryGpt(opened: DiskAccess): Promise<PrimaryGpt> {
   const sectorSize = opened.storage.sectorSize;
   const head = await readRegion(opened, 0, 2);
   const header = parseGptHeader(head.subarray(sectorSize, 2 * sectorSize), sectorSize);
@@ -140,13 +169,13 @@ function problem(message: string, atLba: number, lastSectorUnreadable = false): 
 }
 
 /** The partition table header in sector `at` and the entry array just before it: where a backup table has to sit. */
-async function readTailCopy(opened: OpenedEdl, at: number): Promise<TailCopy> {
+export async function readTailCopy(opened: DiskAccess, at: number): Promise<TailCopy> {
   const sectorSize = opened.storage.sectorSize;
   let headerSector: Uint8Array;
   try {
     headerSector = await readRegion(opened, at, 1);
   } catch (error) {
-    if (error instanceof FirehoseRejection) return problem(`The programmer would not read sector ${at}, the last one it reports, where the backup partition table should be: ${error.message}`, at, true);
+    if (error instanceof DeviceRejection) return problem(`The ${opened.agent} would not read sector ${at}, the last one it reports, where the backup partition table should be: ${error.message}`, at, true);
     throw error;
   }
   let header;
@@ -165,7 +194,7 @@ async function readTailCopy(opened: OpenedEdl, at: number): Promise<TailCopy> {
   try {
     region = await readRegion(opened, first, sectors);
   } catch (error) {
-    if (error instanceof FirehoseRejection) return problem(`The programmer would not read the backup entry array at sector ${first}: ${error.message}`, at);
+    if (error instanceof DeviceRejection) return problem(`The ${opened.agent} would not read the backup entry array at sector ${first}: ${error.message}`, at);
     throw error;
   }
   const table = parseGptEntries(header, region.subarray(0, count * sectorSize), sectorSize);
@@ -173,13 +202,13 @@ async function readTailCopy(opened: OpenedEdl, at: number): Promise<TailCopy> {
 }
 
 /** What a sector the primary header names as the backup's home holds, when that is not the end of the disk. */
-async function describeStrayPointer(opened: OpenedEdl, lba: number): Promise<string> {
+async function describeStrayPointer(opened: DiskAccess, lba: number): Promise<string> {
   if (lba >= opened.storage.totalSectors) return "That sector does not exist on this disk.";
   let sector: Uint8Array;
   try {
     sector = await readRegion(opened, lba, 1);
   } catch (error) {
-    if (error instanceof FirehoseRejection) return `The programmer would not read that sector (${error.message}).`;
+    if (error instanceof DeviceRejection) return `The ${opened.agent} would not read that sector (${error.message}).`;
     throw error;
   }
   try {
@@ -197,7 +226,7 @@ async function describeStrayPointer(opened: OpenedEdl, lba: number): Promise<str
  * left stale by a resize, or damaged, must neither hide the real recovery copy nor stand
  * in for it with an interior one. A pointer that disagrees is reported, not followed.
  */
-export async function readBackupGpt(opened: OpenedEdl, primary: PrimaryGpt): Promise<BackupRead> {
+export async function readBackupGpt(opened: DiskAccess, primary: PrimaryGpt): Promise<BackupRead> {
   const last = opened.storage.totalSectors - 1;
   const copy = await readTailCopy(opened, last);
   const lba = primary.table.header.alternateLba;
@@ -230,7 +259,7 @@ export interface LiveDiskGuid {
  * Whose disk this is, as the tables on the device say it: the GUID of each table whose checksums are valid. A damaged
  * or unreadable table says nothing. A device that goes away or a cancel is not a finding and propagates.
  */
-export async function readLiveDiskGuid(opened: OpenedEdl): Promise<LiveDiskGuid> {
+export async function readLiveDiskGuid(opened: DiskAccess): Promise<LiveDiskGuid> {
   const notes: string[] = [];
   let primary: string | null = null;
   let backup: string | null = null;
@@ -256,7 +285,7 @@ export interface DiskReport {
 }
 
 /** Everything the span check needs, read in this operation. */
-export async function examineDisk(opened: OpenedEdl, run: EdlRun): Promise<DiskReport> {
+export async function examineDisk(opened: DiskAccess, run: EdlRun): Promise<DiskReport> {
   run.context.progress({ phase: "gpt", message: "Reading the partition tables" });
   const primary = await readPrimaryGpt(opened);
   const backup = await readBackupGpt(opened, primary);
@@ -267,12 +296,11 @@ export async function examineDisk(opened: OpenedEdl, run: EdlRun): Promise<DiskR
 }
 
 /** The serial number a file name carries, so files of one unit sort together. */
-export function unitTag(opened: OpenedEdl): string {
-  const serial = opened.identity?.serial ?? opened.firehose.chipSerial?.replace(/^0x/, "");
-  return fileNamePart(serial ?? opened.storage.serialNumber ?? "unit");
+export function unitTag(opened: DiskAccess): string {
+  return fileNamePart(opened.unitSerial ?? opened.storage.serialNumber ?? "unit");
 }
 
-export function describeStorage(opened: OpenedEdl): string {
+export function describeStorage(opened: DiskAccess): string {
   const { storage } = opened;
   return `${storage.productName ?? "eMMC"}: ${storage.totalSectors} sectors of ${storage.sectorSize} bytes (${formatBytes(storage.totalSectors * storage.sectorSize)})`;
 }
@@ -290,7 +318,7 @@ export interface StreamedRead {
  * Reads sectors into a session file and checks, before calling it good, that the file
  * holds exactly the bytes that came off the wire. `phase` is what progress calls it.
  */
-export async function streamToArtifact(run: EdlRun, opened: OpenedEdl, startSector: number, sectors: number, name: string, phase = "read", message = `Reading ${name}`): Promise<StreamedRead> {
+export async function streamToArtifact(run: EdlRun, opened: DiskAccess, startSector: number, sectors: number, name: string, phase = "read", message = `Reading ${name}`): Promise<StreamedRead> {
   const { context } = run;
   const total = sectors * opened.storage.sectorSize;
   const hash = incrementalSha256.create();
@@ -298,7 +326,7 @@ export async function streamToArtifact(run: EdlRun, opened: OpenedEdl, startSect
   const report = progressReporter(context, phase, total, message);
   context.progress({ phase, completed: 0, total, message });
   async function* chunks(): AsyncGenerator<Uint8Array> {
-    for await (const chunk of opened.firehose.readSectors(startSector, sectors, opened.storage.sectorSize)) {
+    for await (const chunk of opened.readSectors(startSector, sectors)) {
       hash.update(chunk);
       received += chunk.byteLength;
       report(received);
@@ -330,7 +358,7 @@ export interface RegionSummary {
  * the bytes. This is the read-back of every write: what the programmer hands back, not
  * what it said.
  */
-export async function summarizeRegion(run: EdlRun, opened: OpenedEdl, startSector: number, sectors: number, phase: string, message: string): Promise<RegionSummary> {
+export async function summarizeRegion(run: EdlRun, opened: DiskAccess, startSector: number, sectors: number, phase: string, message: string): Promise<RegionSummary> {
   const total = sectors * opened.storage.sectorSize;
   const hash = incrementalSha256.create();
   const report = progressReporter(run.context, phase, total, message);
@@ -339,7 +367,7 @@ export async function summarizeRegion(run: EdlRun, opened: OpenedEdl, startSecto
   let allOnes = true;
   try {
     run.context.progress({ phase, completed: 0, total, message });
-    for await (const chunk of opened.firehose.readSectors(startSector, sectors, opened.storage.sectorSize)) {
+    for await (const chunk of opened.readSectors(startSector, sectors)) {
       hash.update(chunk);
       if (allZero || allOnes) {
         for (let index = 0; index < chunk.byteLength; index += 1) {
@@ -374,7 +402,7 @@ export interface LocatedPartition {
  * it cannot be used. `outcome` is what the refusal says was left undone ("read",
  * "written", "erased"). Nothing is read from or written to the partition itself.
  */
-export async function locatePartition(opened: OpenedEdl, name: string, outcome: "read" | "written" | "erased"): Promise<LocatedPartition> {
+export async function locatePartition(opened: DiskAccess, name: string, outcome: "read" | "written" | "erased"): Promise<LocatedPartition> {
   const primary = await readPrimaryGpt(opened);
   const { header } = primary.table;
   if (!header.headerCrcValid || !primary.table.entriesCrcValid) {
@@ -387,7 +415,7 @@ export async function locatePartition(opened: OpenedEdl, name: string, outcome: 
   if (matches.length > 1) throw new EdlError(`Two partitions are named "${name.slice(0, 48)}", so the name does not pick one. Nothing was ${outcome}.`, "refused");
   const part = matches[0]!;
   if (part.lastLba >= opened.storage.totalSectors) {
-    throw new EdlError(`Partition ${part.name} ends at sector ${part.lastLba}, beyond the ${opened.storage.totalSectors} sectors the programmer reports. Nothing was ${outcome}.`, "refused");
+    throw new EdlError(`Partition ${part.name} ends at sector ${part.lastLba}, beyond the ${opened.storage.totalSectors} sectors the ${opened.agent} reports. Nothing was ${outcome}.`, "refused");
   }
   return { primary, part };
 }
@@ -399,7 +427,7 @@ export async function locatePartition(opened: OpenedEdl, name: string, outcome: 
  * somewhere that makes no sense is refused rather than guessed at; with no header in the last sector, the place the
  * primary header implies stays protected.
  */
-export async function backupTableFloor(opened: OpenedEdl, primary: PrimaryGpt): Promise<{ readonly floor: number } | { readonly problem: string }> {
+export async function backupTableFloor(opened: DiskAccess, primary: PrimaryGpt): Promise<{ readonly floor: number } | { readonly problem: string }> {
   const { sectorSize, totalSectors } = opened.storage;
   const last = totalSectors - 1;
   const expected = Math.min(primary.table.header.alternateLba, last) - gptEntrySectors(primary.table.header, sectorSize);
@@ -407,7 +435,7 @@ export async function backupTableFloor(opened: OpenedEdl, primary: PrimaryGpt): 
   try {
     sector = await readRegion(opened, last, 1);
   } catch (error) {
-    if (error instanceof FirehoseRejection) return { problem: `The programmer would not read the last sector (${error.message}), where the backup partition table should be, so Cody cannot tell which sectors it protects.` };
+    if (error instanceof DeviceRejection) return { problem: `The ${opened.agent} would not read the last sector (${error.message}), where the backup partition table should be, so Cody cannot tell which sectors it protects.` };
     throw error;
   }
   let header: GptHeader;

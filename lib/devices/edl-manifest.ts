@@ -3,7 +3,7 @@ import { sha256 as noblesha256 } from "@noble/hashes/sha2.js";
 import { fileNamePart, parseBackupRegion, parsePrimaryRegion, partitionWriteProblem } from "./edl-disk";
 import { evaluateSpan, type GptPartition } from "./edl-gpt";
 import { EdlError } from "./edl-link";
-import { classifyEdlPartition } from "./edl-protect";
+import { classifyEdlPartition, type PartitionClass } from "./edl-protect";
 
 /**
  * The manifest of a backup set, and everything a restore decides from it before it touches the device.
@@ -21,13 +21,13 @@ import { classifyEdlPartition } from "./edl-protect";
 export const BACKUP_SET_FORMAT = "cody-edl-backup-set";
 export const BACKUP_SET_VERSION = 1;
 
-const MAX_MANIFEST_BYTES = 1024 * 1024;
-const MAX_SET_PARTITIONS = 1024;
+export const MAX_MANIFEST_BYTES = 1024 * 1024;
+export const MAX_SET_PARTITIONS = 1024;
 /** A saved partition table is a few dozen sectors; this bounds what a hand-edited manifest can make a restore load into memory. */
-const MAX_TABLE_SECTORS = 1024;
-const MAX_SECTOR = 2 ** 40;
-const SHA256_HEX = /^[0-9a-f]{64}$/;
-const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+export const MAX_TABLE_SECTORS = 1024;
+export const MAX_SECTOR = 2 ** 40;
+export const SHA256_HEX = /^[0-9a-f]{64}$/;
+export const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 
 /** One saved piece of the disk: where it came from and which file holds it (found by `sha256`, never by name). */
 export interface SetRegion {
@@ -94,7 +94,7 @@ function sameChipSerial(left: string | null | undefined, right: string | null | 
   return first !== null && second !== null && first.replace(/^0+/, "") === second.replace(/^0+/, "");
 }
 
-function refuse(message: string): never {
+export function refuse(message: string): never {
   throw new EdlError(message, "refused");
 }
 
@@ -140,42 +140,42 @@ export function encodeManifest(manifest: BackupSetManifest): Uint8Array {
 
 // ---- parsing ----------------------------------------------------------------------------------------------------------
 
-type Fields = Readonly<Record<string, unknown>>;
+export type Fields = Readonly<Record<string, unknown>>;
 
-function bad(path: string, wanted: string): never {
+export function bad(path: string, wanted: string): never {
   return refuse(`The backup set's manifest is not usable: ${path} must be ${wanted}. Nothing was written.`);
 }
 
-function fields(value: unknown, path: string): Fields {
+export function fields(value: unknown, path: string): Fields {
   if (typeof value !== "object" || value === null || Array.isArray(value)) bad(path, "an object");
   return Object.fromEntries(Object.entries(value));
 }
 
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+export const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
-function textField(source: Fields, key: string, path: string, max: number, minimum = 1): string {
+export function textField(source: Fields, key: string, path: string, max: number, minimum = 1): string {
   const value = source[key];
   if (typeof value !== "string" || value.length < minimum || value.length > max || CONTROL_CHARACTER.test(value)) bad(`${path}.${key}`, `text of ${minimum} to ${max} characters without control characters`);
   return value as string;
 }
 
-function maybeText(source: Fields, key: string, path: string, max: number): string | null {
+export function maybeText(source: Fields, key: string, path: string, max: number): string | null {
   return source[key] === null || source[key] === undefined ? null : textField(source, key, path, max);
 }
 
-function wholeField(source: Fields, key: string, path: string, minimum: number, maximum: number): number {
+export function wholeField(source: Fields, key: string, path: string, minimum: number, maximum: number): number {
   const value = source[key];
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum || value > maximum) bad(`${path}.${key}`, `a whole number from ${minimum} to ${maximum}`);
   return value as number;
 }
 
-function digestField(source: Fields, key: string, path: string): string {
+export function digestField(source: Fields, key: string, path: string): string {
   const value = source[key];
   if (typeof value !== "string" || !SHA256_HEX.test(value)) bad(`${path}.${key}`, "a SHA-256 in lower-case hex (64 digits)");
   return value as string;
 }
 
-function regionField(value: unknown, path: string, maxSectors: number): SetRegion {
+export function regionField(value: unknown, path: string, maxSectors: number): SetRegion {
   const source = fields(value, path);
   return {
     firstLba: wholeField(source, "firstLba", path, 0, MAX_SECTOR),
@@ -183,6 +183,29 @@ function regionField(value: unknown, path: string, maxSectors: number): SetRegio
     sha256: digestField(source, "sha256", path),
     fileName: textField(source, "fileName", path, 160),
   };
+}
+
+/** The `gpt` and `partitions` parts of a manifest, which every backup-set format shares. */
+export function parseTables(root: Fields, measuredSectors: number): { readonly gpt: { readonly primary: SetRegion; readonly backup: SetRegion }; readonly partitions: SetPartition[] } {
+  const gpt = fields(root.gpt, "gpt");
+  const primary = regionField(gpt.primary, "gpt.primary", MAX_TABLE_SECTORS);
+  const backup = regionField(gpt.backup, "gpt.backup", MAX_TABLE_SECTORS);
+  if (primary.firstLba !== 0) bad("gpt.primary.firstLba", "0 (the primary table starts the disk)");
+  if (backup.firstLba + backup.sectors !== measuredSectors) bad("gpt.backup", "the region that ends at the disk's last sector");
+
+  if (!Array.isArray(root.partitions) || root.partitions.length === 0 || root.partitions.length > MAX_SET_PARTITIONS) bad("partitions", `a list of 1 to ${MAX_SET_PARTITIONS} partitions`);
+  const seen = new Set<number>();
+  const partitions = (root.partitions as unknown[]).map((entry, position): SetPartition => {
+    const path = `partitions[${position}]`;
+    const record = fields(entry, path);
+    const index = wholeField(record, "index", path, 0, MAX_SET_PARTITIONS);
+    if (seen.has(index)) bad(`${path}.index`, "unique");
+    seen.add(index);
+    const region = regionField(record, path, MAX_SECTOR);
+    if (region.firstLba + region.sectors > measuredSectors) bad(path, "inside the disk");
+    return { index, name: textField(record, "name", path, 80, 0), ...region };
+  });
+  return { gpt: { primary, backup }, partitions };
 }
 
 /** Parses and checks a manifest's own fields. It says nothing yet about whether the saved files agree with it. */
@@ -218,24 +241,8 @@ export function parseManifest(text: string): BackupSetManifest {
   const loader = maybeText(programmer, "loaderSha256", "programmer", 64);
   if (loader !== null && !SHA256_HEX.test(loader)) bad("programmer.loaderSha256", "a SHA-256 in lower-case hex");
 
-  const gpt = fields(root.gpt, "gpt");
-  const primary = regionField(gpt.primary, "gpt.primary", MAX_TABLE_SECTORS);
-  const backup = regionField(gpt.backup, "gpt.backup", MAX_TABLE_SECTORS);
-  if (primary.firstLba !== 0) bad("gpt.primary.firstLba", "0 (the primary table starts the disk)");
-  if (backup.firstLba + backup.sectors !== measuredSectors) bad("gpt.backup", "the region that ends at the disk's last sector");
-
-  if (!Array.isArray(root.partitions) || root.partitions.length === 0 || root.partitions.length > MAX_SET_PARTITIONS) bad("partitions", `a list of 1 to ${MAX_SET_PARTITIONS} partitions`);
-  const seen = new Set<number>();
-  const partitions = (root.partitions as unknown[]).map((entry, position): SetPartition => {
-    const path = `partitions[${position}]`;
-    const record = fields(entry, path);
-    const index = wholeField(record, "index", path, 0, MAX_SET_PARTITIONS);
-    if (seen.has(index)) bad(`${path}.index`, "unique");
-    seen.add(index);
-    const region = regionField(record, path, MAX_SECTOR);
-    if (region.firstLba + region.sectors > measuredSectors) bad(path, "inside the disk");
-    return { index, name: textField(record, "name", path, 80, 0), ...region };
-  });
+  const { gpt: tables, partitions } = parseTables(root, measuredSectors);
+  const { primary, backup } = tables;
 
   const reasons = Array.isArray(root.notRestorableBecause) ? root.notRestorableBecause.filter((item): item is string => typeof item === "string").slice(0, 32) : [];
   return {
@@ -311,11 +318,34 @@ export interface RestoreRegion {
   readonly protectedBecause: string | null;
 }
 
-export interface RestorePlan {
-  readonly manifest: BackupSetManifest;
+/** What `planRestore` needs of a manifest: every backup-set format has these. */
+export interface PlannedSet {
+  readonly createdAt: string;
+  readonly geometry: { readonly sectorSize: number; readonly measuredSectors: number };
+  readonly unit: { readonly diskGuid: string };
+  readonly gpt: { readonly primary: SetRegion; readonly backup: SetRegion };
+  readonly partitions: readonly SetPartition[];
+}
+
+export interface RestorePlan<M extends PlannedSet = BackupSetManifest> {
+  readonly manifest: M;
   /** In the order they are written: partitions by position on the disk, then the backup table, then the primary table. */
   readonly regions: readonly RestoreRegion[];
+  /** Partitions the policy keeps out of the restore, with why. Empty unless the policy skips them. */
+  readonly leftAlone: readonly { readonly index: number; readonly name: string; readonly firstLba: number; readonly sectors: number; readonly reason: string }[];
 }
+
+/** How a format judges a partition by name. */
+export interface RestorePolicy {
+  readonly classify: (name: string) => PartitionClass;
+  /**
+   * What a refused partition does to the restore: `refuse` (the whole restore is refused, EDL's rule) or `skip` (that
+   * partition is never written and is listed as left alone; the rest is restored).
+   */
+  readonly refused: "refuse" | "skip";
+}
+
+const EDL_POLICY: RestorePolicy = { classify: classifyEdlPartition, refused: "refuse" };
 
 
 /**
@@ -323,7 +353,7 @@ export interface RestorePlan {
  * the device is touched) unless the tables are intact, describe this disk consistently, and agree with the manifest, and
  * unless every partition may be written by name. The partition files are checked separately, against their digests.
  */
-export function planRestore(manifest: BackupSetManifest, primaryBytes: Uint8Array, backupBytes: Uint8Array): RestorePlan {
+export function planRestore<M extends PlannedSet = BackupSetManifest>(manifest: M, primaryBytes: Uint8Array, backupBytes: Uint8Array, policy: RestorePolicy = EDL_POLICY): RestorePlan<M> {
   const { sectorSize, measuredSectors } = manifest.geometry;
   const guard = <T>(what: string, parse: () => T): T => {
     try {
@@ -356,18 +386,25 @@ export function planRestore(manifest: BackupSetManifest, primaryBytes: Uint8Arra
     refuse("The manifest's partition list is not the one in the saved partition table. Nothing was written.");
   }
 
+  const leftAlone: RestorePlan<M>["leftAlone"][number][] = [];
   for (const part of primary.table.partitions) {
     if (part.name.trim() === "") refuse(`Partition ${part.index} has no name, so Cody cannot tell whether it is safe to write. The set cannot be restored. Nothing was written.`);
-    const kind = classifyEdlPartition(part.name);
-    if (kind.level === "refused") refuse(`${kind.reason} The set cannot be restored, because it would write ${part.name}. Nothing was written.`);
+    const kind = policy.classify(part.name);
+    if (kind.level === "refused") {
+      if (policy.refused === "refuse") refuse(`${kind.reason} The set cannot be restored, because it would write ${part.name}. Nothing was written.`);
+      leftAlone.push({ index: part.index, name: part.name, firstLba: part.firstLba, sectors: part.sectors, reason: kind.reason });
+      continue;
+    }
     const problem = partitionWriteProblem(primary, part, measuredSectors, sectorSize);
     if (problem) refuse(`${problem} Cody never writes across a partition table or another partition. Nothing was written.`);
   }
+  const skipped = new Set(leftAlone.map((part) => part.index));
 
-  const regions: RestoreRegion[] = [...manifest.partitions]
+  const regions: RestoreRegion[] = manifest.partitions
+    .filter((part) => !skipped.has(part.index))
     .sort((left, right) => left.firstLba - right.firstLba)
     .map((part): RestoreRegion => {
-      const kind = classifyEdlPartition(part.name);
+      const kind = policy.classify(part.name);
       return {
         kind: "partition",
         label: part.name || `partition ${part.index}`,
@@ -382,5 +419,5 @@ export function planRestore(manifest: BackupSetManifest, primaryBytes: Uint8Arra
     });
   regions.push({ kind: "backup-table", label: "the backup partition table", slug: "gpt-backup", index: null, firstLba: manifest.gpt.backup.firstLba, sectors: manifest.gpt.backup.sectors, sha256: manifest.gpt.backup.sha256, fileName: manifest.gpt.backup.fileName, protectedBecause: null });
   regions.push({ kind: "primary-table", label: "the primary partition table", slug: "gpt-primary", index: null, firstLba: manifest.gpt.primary.firstLba, sectors: manifest.gpt.primary.sectors, sha256: manifest.gpt.primary.sha256, fileName: manifest.gpt.primary.fileName, protectedBecause: null });
-  return { manifest, regions };
+  return { manifest, regions, leftAlone };
 }

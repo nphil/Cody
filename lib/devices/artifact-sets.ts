@@ -102,7 +102,7 @@ function join(group: Group, other: Group): void {
   group.label ??= other.label;
 }
 
-const EDL_NAME = /^edl-([A-Za-z0-9_.]+)-(.+)$/;
+const EDL_NAME = /^(edl|mtk)-([A-Za-z0-9_.]+)-(.+)$/;
 /** The manifest an EDL backup saves LAST, after every partition and both tables: a set holding it holds a backup that finished. */
 const EDL_BACKUP_MANIFEST = /^set-[0-9a-f]+\.manifest\.json$/;
 /** The files an EDL backup saves besides its partitions: the primary table, the backup table and the manifest (edl-backup.ts). */
@@ -118,7 +118,7 @@ const TABLE_READING_COMMANDS: Readonly<Record<string, true>> = { connect: true, 
 export function holdsWholeBackup(names: readonly string[], scope: BackupScope): boolean {
   const finished = names.some((name) => {
     const match = EDL_NAME.exec(name);
-    return match !== null && EDL_BACKUP_MANIFEST.test(match[2]!);
+    return match !== null && EDL_BACKUP_MANIFEST.test(match[3]!);
   });
   return finished && names.length === scope.chosen.length + BACKUP_EXTRA_FILES;
 }
@@ -127,10 +127,10 @@ export function holdsWholeBackup(names: readonly string[], scope: BackupScope): 
 function legacyFamily(name: string): Kind & { key: string; gap: number; unit?: string } {
   const match = EDL_NAME.exec(name);
   if (!match) return { key: "device", gap: SET_BURST_GAP_MS };
-  const [, unit, rest] = match as unknown as [string, string, string];
-  if (rest.startsWith("set-")) return { key: `edl:${unit}:set`, gap: LEGACY_BACKUP_GAP_MS, unit, protocol: "edl", action: "exec", command: "backup" };
-  if (rest.startsWith("restore-")) return { key: `edl:${unit}:restore`, gap: LEGACY_BACKUP_GAP_MS, unit, protocol: "edl", action: "exec", command: "restore" };
-  return { key: `edl:${unit}`, gap: SET_BURST_GAP_MS, unit, protocol: "edl", action: "dump" };
+  const [, protocol, unit, rest] = match as unknown as [string, "edl" | "mtk", string, string];
+  if (rest.startsWith("set-")) return { key: `${protocol}:${unit}:set`, gap: LEGACY_BACKUP_GAP_MS, unit, protocol, action: "exec", command: "backup" };
+  if (rest.startsWith("restore-")) return { key: `${protocol}:${unit}:restore`, gap: LEGACY_BACKUP_GAP_MS, unit, protocol, action: "exec", command: "restore" };
+  return { key: `${protocol}:${unit}`, gap: SET_BURST_GAP_MS, unit, protocol, action: "dump" };
 }
 
 function kindOf(artifact: DeviceArtifact): Kind {
@@ -172,7 +172,7 @@ function partitionClaim(group: Group): ArtifactSet["scope"] | undefined {
     const scope = group.scopes.get(id);
     if (!scope) {
       const kind = kindOf(files[0]!);
-      if (kind.protocol !== "edl" || kind.action !== "exec" || !Object.hasOwn(TABLE_READING_COMMANDS, kind.command?.toLowerCase() ?? "")) return undefined;
+      if ((kind.protocol !== "edl" && kind.protocol !== "mtk") || kind.action !== "exec" || !Object.hasOwn(TABLE_READING_COMMANDS, kind.command?.toLowerCase() ?? "")) return undefined;
       continue;
     }
     for (const name of scope.chosen) chosen.add(name);
@@ -397,7 +397,7 @@ export function setSaveState(set: ArtifactSet, artifacts: readonly DeviceArtifac
 export function shortArtifactName(name: string): string {
   const match = EDL_NAME.exec(name);
   if (!match) return name;
-  const rest = match[2]!;
+  const rest = match[3]!;
   const partition = /^set-p\d+-(.+)\.bin$/.exec(rest);
   if (partition) return partition[1]!;
   const table = /^set-(gpt-(?:primary|backup))\.bin$/.exec(rest);

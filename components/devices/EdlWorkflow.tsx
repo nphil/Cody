@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import { Select } from "@/components/ui/Select";
 import { deviceArtifacts, type DeviceArtifact } from "@/lib/devices/artifacts";
 import { parseEdlCommand } from "@/lib/devices/edl";
+import { parseMtkCommand } from "@/lib/devices/mtk";
+import { classifyMtkPartition } from "@/lib/devices/mtk-protect";
 import { formatBytes } from "@/lib/devices/edl-disk";
 import { partitionLabel } from "@/lib/devices/edl-gpt";
 import { classifyEdlPartition } from "@/lib/devices/edl-protect";
@@ -15,7 +17,44 @@ import { chosenIn, selectNone, toggle, type Picked } from "./selection";
 import { selectionText } from "./set-text";
 import { Button, CheckRow, Chip, Notice, Segmented, sectionHeadingStyle, TextField } from "./ui";
 
+/** The two eMMC download protocols this workflow serves: Qualcomm EDL and MediaTek's XFLASH download agent. */
+type Protocol = "edl" | "mtk";
+
+/** The texts MediaTek words differently; every other text is shared under devices.edl. */
+const MTK_OWN_TEXT: Readonly<Record<string, true>> = {
+  commandsTitle: true,
+  backupTitle: true,
+  untested: true,
+  loaderTitle: true,
+  loaderNone: true,
+  loaderChosen: true,
+  preloaderTitle: true,
+  preloaderHint: true,
+  preloaderPick: true,
+  preloaderNone: true,
+  connectHint: true,
+  reset: true,
+  resetHint: true,
+  bootAreas: true,
+  flashTitle: true,
+  flashIntro: true,
+  classRefused: true,
+  classProtected: true,
+  eraseHint: true,
+  setHint: true,
+  restoreIntro: true,
+  restoreLoader: true,
+};
+
+/** `t` for this workflow's texts: MediaTek's own where it has them, the shared ones otherwise. */
+function useText(protocol: Protocol): (name: string, vars?: Record<string, string | number>) => string {
+  const { t } = useI18n();
+  return (name, vars) => t(`devices.${protocol === "mtk" && Object.hasOwn(MTK_OWN_TEXT, name) ? "mtk" : "edl"}.${name}`, vars);
+}
+
 interface EdlProps {
+  /** Which protocol the card drives; Qualcomm EDL when absent. */
+  protocol?: Protocol;
   manager: DeviceOperationManager;
   sessionId: string;
   deviceId: string;
@@ -32,20 +71,20 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The EDL command an operation ran, in its canonical spelling, or undefined when it is not an EDL command. */
-function commandOf(operation: DeviceOperationSnapshot): string | undefined {
-  if (operation.request.protocol !== "edl" || operation.request.action !== "exec") return undefined;
+/** The command an operation of this protocol ran, in its canonical spelling, or undefined when it is not one. */
+function commandOf(operation: DeviceOperationSnapshot, protocol: Protocol): string | undefined {
+  if (operation.request.protocol !== protocol || operation.request.action !== "exec") return undefined;
   try {
-    return parseEdlCommand(operation.request.command);
+    return protocol === "mtk" ? parseMtkCommand(operation.request.command) : parseEdlCommand(operation.request.command);
   } catch {
     return undefined;
   }
 }
 
-function lastResult(operations: readonly DeviceOperationSnapshot[], command: string): Record<string, unknown> | undefined {
+function lastResult(operations: readonly DeviceOperationSnapshot[], command: string, protocol: Protocol): Record<string, unknown> | undefined {
   for (let index = operations.length - 1; index >= 0; index--) {
     const operation = operations[index];
-    if (commandOf(operation) === command && operation.state === "succeeded" && operation.result?.details) return operation.result.details;
+    if (commandOf(operation, protocol) === command && operation.state === "succeeded" && operation.result?.details) return operation.result.details;
   }
   return undefined;
 }
@@ -80,8 +119,8 @@ interface CheckOutcome {
   reason: string;
 }
 
-function lastCheck(operations: readonly DeviceOperationSnapshot[]): CheckOutcome | undefined {
-  const check = lastResult(operations, "check")?.check;
+function lastCheck(operations: readonly DeviceOperationSnapshot[], protocol: Protocol): CheckOutcome | undefined {
+  const check = lastResult(operations, "check", protocol)?.check;
   if (typeof check !== "object" || check === null || !("ok" in check) || !("measuredSectors" in check) || !("sectorSize" in check) || !("reasons" in check)) return undefined;
   const { ok, measuredSectors, sectorSize, reasons } = check;
   if (typeof ok !== "boolean" || typeof measuredSectors !== "number" || typeof sectorSize !== "number") return undefined;
@@ -96,8 +135,8 @@ interface LastSet {
 }
 
 /** The backup set the last successful `backup` saved, as its result describes it. */
-function lastBackupSet(operations: readonly DeviceOperationSnapshot[]): LastSet | undefined {
-  const details = lastResult(operations, "backup");
+function lastBackupSet(operations: readonly DeviceOperationSnapshot[], protocol: Protocol): LastSet | undefined {
+  const details = lastResult(operations, "backup", protocol);
   const manifest = details?.manifest;
   if (typeof manifest !== "object" || manifest === null || !("sha256" in manifest) || typeof manifest.sha256 !== "string") return undefined;
   const listed = details?.partitions;
@@ -149,14 +188,18 @@ export function planBackup(table: readonly string[], picked: Picked | null): Bac
   return { kind: "some", chosen, total: table.length, request: { action: "exec", command: "backup", options: { partitions: chosen } } };
 }
 
-/** Starts EDL operations on one device, attaching the chosen file (the loader, or for a flash the image) when asked. */
-function useEdlStarter({ manager, deviceId, interfaceNumber, alternateSetting, input }: EdlProps) {
+/**
+ * Starts operations on one device, attaching the chosen file (the loader, or for a flash the image) when asked. `preloader` is the
+ * SHA-256 of the preloader image a MediaTek connect in boot-ROM mode needs for its memory settings.
+ */
+function useEdlStarter({ manager, deviceId, interfaceNumber, alternateSetting, input, protocol = "edl" }: EdlProps) {
   const [error, setError] = useState("");
-  const start = (request: EdlRequest, withFile: boolean) => {
+  const start = (plain: EdlRequest, withFile: boolean, preloader?: string | null) => {
+    const request: EdlRequest = preloader && plain.action === "exec" ? { ...plain, options: { ...plain.options, preloaderSha256: preloader } } : plain;
     try {
       manager.startUser({
         deviceId,
-        protocol: "edl",
+        protocol,
         ...request,
         ...(interfaceNumber !== undefined ? { interfaceNumber, alternateSetting } : {}),
         ...(withFile && input ? { fileId: input.id, sha256: input.sha256 } : {}),
@@ -187,10 +230,10 @@ interface PartitionChoice {
 }
 
 /** The partitions the last partition-table read listed, and the one the user picked or typed. */
-function usePartitionChoice(operations: readonly DeviceOperationSnapshot[]): PartitionChoice {
+function usePartitionChoice(operations: readonly DeviceOperationSnapshot[], protocol: Protocol): PartitionChoice {
   const [picked, setPicked] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
-  const partitions = useMemo(() => listedPartitions(lastResult(operations, "printgpt")), [operations]);
+  const partitions = useMemo(() => listedPartitions(lastResult(operations, "printgpt", protocol)), [operations, protocol]);
   return { partitions, picked, typed, setPicked, setTyped, name: typed.trim() || picked || "" };
 }
 
@@ -213,6 +256,36 @@ function PartitionPicker({ choice }: { choice: PartitionChoice }) {
       <TextField label={t("devices.edl.partitionName")} placeholder={t("devices.edl.partitionNamePlaceholder")} mono value={typed} onChange={(event) => setTyped(event.target.value)} />
     </>
   );
+}
+
+/**
+ * MediaTek in boot-ROM mode needs the user's preloader image, as a second file, for the memory settings. The picker lists the
+ * session's files other than the download-agent package; nothing is chosen until the person chooses it.
+ */
+function usePreloader(props: EdlProps): { readonly sha256: string | null; readonly picker: React.ReactNode } {
+  const { protocol = "edl", sessionId, input } = props;
+  const text = useText(protocol);
+  const artifacts = useSessionArtifacts(sessionId);
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  if (protocol !== "mtk") return { sha256: null, picker: null };
+  const candidates = artifacts.filter((artifact) => artifact.id !== input?.id && !artifact.name.endsWith(".manifest.json"));
+  const chosen = candidates.find((artifact) => artifact.id === chosenId);
+  return {
+    sha256: chosen?.sha256 ?? null,
+    picker: (
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <h4 style={sectionHeadingStyle}>{text("preloaderTitle")}</h4>
+        <Notice>{text("preloaderHint")}</Notice>
+        <Select
+          aria-label={text("preloaderPick")}
+          value={chosen?.id ?? null}
+          onChange={setChosenId}
+          placeholder={text("preloaderNone")}
+          options={candidates.map((artifact) => ({ value: artifact.id, label: `${artifact.name} — ${artifact.sha256.slice(0, 8)}` }))}
+        />
+      </div>
+    ),
+  };
 }
 
 /** The file chosen in Files & backups, with its digest, or the way to choose one. */
@@ -243,24 +316,26 @@ function CommandCard({ title, hint, onStart, disabled, tone }: { title: string; 
   );
 }
 
-/** Connect, read the partition tables, check the disk, leave EDL. */
+/** Connect, read the partition tables, check the disk, leave the download mode. */
 export function EdlCommands(props: EdlProps): React.ReactElement {
-  const { t } = useI18n();
+  const text = useText(props.protocol ?? "edl");
   const { start, error } = useEdlStarter(props);
+  const preloader = usePreloader(props);
   const { input, onChooseFile, operations } = props;
   const busy = operations.some((operation) => !isTerminalState(operation.state));
   return (
-    <section aria-label={t("devices.edl.commandsTitle")} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <Notice>{t("devices.edl.untested")}</Notice>
+    <section aria-label={text("commandsTitle")} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <Notice>{text("untested")}</Notice>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <h4 style={sectionHeadingStyle}>{t("devices.edl.loaderTitle")}</h4>
-        <ChosenFile input={input} chosen={t("devices.edl.loaderChosen", { name: input?.name ?? "" })} none={t("devices.edl.loaderNone")} onChooseFile={onChooseFile} />
+        <h4 style={sectionHeadingStyle}>{text("loaderTitle")}</h4>
+        <ChosenFile input={input} chosen={text("loaderChosen", { name: input?.name ?? "" })} none={text("loaderNone")} onChooseFile={onChooseFile} />
       </div>
+      {preloader.picker}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12 }}>
-        <CommandCard title={t("devices.edl.connect")} hint={t("devices.edl.connectHint")} disabled={busy} onStart={() => start({ action: "exec", command: "connect" }, true)} />
-        <CommandCard title={t("devices.edl.printgpt")} hint={t("devices.edl.printgptHint")} disabled={busy} onStart={() => start({ action: "exec", command: "printgpt" }, true)} />
-        <CommandCard title={t("devices.edl.check")} hint={t("devices.edl.checkHint")} disabled={busy} onStart={() => start({ action: "exec", command: "check" }, true)} />
-        <CommandCard title={t("devices.edl.reset")} hint={t("devices.edl.resetHint")} disabled={busy} tone="warning" onStart={() => start({ action: "exec", command: "reset" }, false)} />
+        <CommandCard title={text("connect")} hint={text("connectHint")} disabled={busy} onStart={() => start({ action: "exec", command: "connect" }, true, preloader.sha256)} />
+        <CommandCard title={text("printgpt")} hint={text("printgptHint")} disabled={busy} onStart={() => start({ action: "exec", command: "printgpt" }, true, preloader.sha256)} />
+        <CommandCard title={text("check")} hint={text("checkHint")} disabled={busy} onStart={() => start({ action: "exec", command: "check" }, true, preloader.sha256)} />
+        <CommandCard title={text("reset")} hint={text("resetHint")} disabled={busy} tone="warning" onStart={() => start({ action: "exec", command: "reset" }, false)} />
       </div>
       {error && <Notice tone="error" role="alert">{error}</Notice>}
     </section>
@@ -269,15 +344,17 @@ export function EdlCommands(props: EdlProps): React.ReactElement {
 
 /** Back up one partition chosen from the last partition-table read, or the whole user area after a passing check. */
 export function EdlBackup(props: EdlProps): React.ReactElement {
+  const { protocol = "edl" } = props;
   const { t } = useI18n();
+  const text = useText(protocol);
   const { start, error } = useEdlStarter(props);
   const { operations } = props;
-  const choice = usePartitionChoice(operations);
+  const choice = usePartitionChoice(operations, protocol);
   const busy = operations.some((operation) => !isTerminalState(operation.state));
-  const check = useMemo(() => lastCheck(operations), [operations]);
+  const check = useMemo(() => lastCheck(operations, protocol), [operations, protocol]);
   return (
-    <section aria-label={t("devices.edl.backupTitle")} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <Notice>{t("devices.edl.bootAreas")}</Notice>
+    <section aria-label={text("backupTitle")} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <Notice>{text("bootAreas")}</Notice>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <h4 style={sectionHeadingStyle}>{t("devices.edl.partitionTitle")}</h4>
         <PartitionPicker choice={choice} />
@@ -337,16 +414,19 @@ function PartitionChooser({ choices, picked, onPick }: { choices: readonly Backu
 
 /** A backup set of the disk (every partition, or the ones ticked), and the restore of one onto the same unit. */
 export function EdlBackupSets(props: EdlProps & { defaultPicked?: readonly string[] }): React.ReactElement {
+  const { protocol = "edl" } = props;
   const { t } = useI18n();
+  const text = useText(protocol);
   const { start, error } = useEdlStarter(props);
+  const preloader = usePreloader(props);
   const { operations, input, onChooseFile, sessionId, defaultPicked } = props;
   const busy = operations.some((operation) => !isTerminalState(operation.state));
   const artifacts = useSessionArtifacts(sessionId);
-  const sets = useMemo(() => artifacts.filter((artifact) => artifact.name.endsWith(".manifest.json")), [artifacts]);
+  const sets = useMemo(() => artifacts.filter((artifact) => artifact.name.startsWith(`${protocol}-`) && artifact.name.endsWith(".manifest.json")), [artifacts, protocol]);
   const [chosenId, setChosenId] = useState<string | null>(null);
   const chosen = sets.find((artifact) => artifact.id === chosenId) ?? sets[0];
-  const last = useMemo(() => lastBackupSet(operations), [operations]);
-  const table = useMemo(() => lastResult(operations, "printgpt"), [operations]);
+  const last = useMemo(() => lastBackupSet(operations, protocol), [operations, protocol]);
+  const table = useMemo(() => lastResult(operations, "printgpt", protocol), [operations, protocol]);
   const listed = useMemo(() => listedPartitions(table), [table]);
   // A table longer than a read lists cannot be chosen from: an unticked entry would leave the unlisted ones out unseen.
   const cut = partitionCount(table, listed.length) > listed.length;
@@ -358,8 +438,9 @@ export function EdlBackupSets(props: EdlProps & { defaultPicked?: readonly strin
     <section aria-label={t("devices.edl.setTitle")} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <h4 style={sectionHeadingStyle}>{t("devices.edl.setTitle")}</h4>
-        <Notice>{t("devices.edl.setHint")}</Notice>
-        <ChosenFile input={input} chosen={t("devices.edl.loaderChosen", { name: input?.name ?? "" })} none={t("devices.edl.loaderNone")} onChooseFile={onChooseFile} />
+        <Notice>{text("setHint")}</Notice>
+        <ChosenFile input={input} chosen={text("loaderChosen", { name: input?.name ?? "" })} none={text("loaderNone")} onChooseFile={onChooseFile} />
+        {preloader.picker}
         {last && (last.restorable
           ? <Chip tone="good">{t("devices.edl.setLast", { id: last.id, count: last.partitions })}</Chip>
           : <Notice tone="warning">{t("devices.edl.setNotRestorable", { reason: last.reason })}</Notice>)}
@@ -375,15 +456,15 @@ export function EdlBackupSets(props: EdlProps & { defaultPicked?: readonly strin
           <Notice>{t("devices.edl.setPartitionsNoTable")}</Notice>
         )}
         <div>
-          <Button tone="primary" disabled={busy || !plan.request} onClick={() => plan.request && start(plan.request, true)}>
+          <Button tone="primary" disabled={busy || !plan.request} onClick={() => plan.request && start(plan.request, true, preloader.sha256)}>
             {plan.kind === "all" ? t("devices.edl.setStart") : t("devices.edl.setStartSome", { selected: plan.chosen.length, total: plan.total })}
           </Button>
         </div>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <h4 style={sectionHeadingStyle}>{t("devices.edl.restoreTitle")}</h4>
-        <Notice tone="warning">{t("devices.edl.restoreIntro")}</Notice>
-        {!input && <Notice>{t("devices.edl.restoreLoader")}</Notice>}
+        <Notice tone="warning">{text("restoreIntro")}</Notice>
+        {!input && <Notice>{text("restoreLoader")}</Notice>}
         {sets.length > 0 ? (
           <Select
             aria-label={t("devices.edl.restorePick")}
@@ -402,7 +483,7 @@ export function EdlBackupSets(props: EdlProps & { defaultPicked?: readonly strin
         {chosen && <small style={{ overflowWrap: "anywhere", color: "var(--text-muted)" }}>{t("devices.edl.restoreId", { id: chosen.sha256.slice(0, 8) })} SHA-256 {chosen.sha256}</small>}
         {partialChosen && <Notice tone="warning">{t("devices.edl.restorePartialRefused")}</Notice>}
         <div>
-          <Button tone="danger" disabled={busy || !input || !chosen || partialChosen} onClick={() => chosen && start({ action: "exec", command: "restore", options: { manifestSha256: chosen.sha256 } }, true)}>{t("devices.edl.restoreStart")}</Button>
+          <Button tone="danger" disabled={busy || !input || !chosen || partialChosen} onClick={() => chosen && start({ action: "exec", command: "restore", options: { manifestSha256: chosen.sha256 } }, true, preloader.sha256)}>{t("devices.edl.restoreStart")}</Button>
         </div>
       </div>
       {error && <Notice tone="error" role="alert">{error}</Notice>}
@@ -419,8 +500,8 @@ export interface FlashAdvice {
   canFlash: boolean;
 }
 
-export function adviseFlash(name: string, partitions: readonly { name: string; bytes: number }[], imageBytes: number | undefined, pad: "none" | "zero" | "ff", busy: boolean): FlashAdvice {
-  const level = name ? classifyEdlPartition(name).level : "none";
+export function adviseFlash(name: string, partitions: readonly { name: string; bytes: number }[], imageBytes: number | undefined, pad: "none" | "zero" | "ff", busy: boolean, protocol: Protocol = "edl"): FlashAdvice {
+  const level = name ? (protocol === "mtk" ? classifyMtkPartition(name) : classifyEdlPartition(name)).level : "none";
   const part = partitions.find((entry) => entry.name === name);
   const fit = part && imageBytes !== undefined ? (imageBytes > part.bytes ? "tooBig" : imageBytes < part.bytes ? "needsPad" : "exact") : "unknown";
   const canFlash = !busy && name !== "" && imageBytes !== undefined && level !== "refused" && fit !== "tooBig" && !(fit === "needsPad" && pad === "none");
@@ -429,18 +510,20 @@ export function adviseFlash(name: string, partitions: readonly { name: string; b
 
 /** Write the chosen image into one named partition, or erase one. A protected name only shows a warning here; the flasher still refuses the ones it never writes. */
 export function EdlFlash(props: EdlProps): React.ReactElement {
+  const { protocol = "edl" } = props;
   const { t } = useI18n();
+  const text = useText(protocol);
   const { start, error } = useEdlStarter(props);
   const { operations, input, onChooseFile } = props;
-  const choice = usePartitionChoice(operations);
+  const choice = usePartitionChoice(operations, protocol);
   const [pad, setPad] = useState<"none" | "zero" | "ff">("none");
   const busy = operations.some((operation) => !isTerminalState(operation.state));
   const { name } = choice;
   const part = choice.partitions.find((entry) => entry.name === name);
-  const advice = adviseFlash(name, choice.partitions, input?.size, pad, busy);
+  const advice = adviseFlash(name, choice.partitions, input?.size, pad, busy, protocol);
   return (
-    <section aria-label={t("devices.edl.flashTitle")} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <Notice>{t("devices.edl.flashIntro")}</Notice>
+    <section aria-label={text("flashTitle")} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <Notice>{text("flashIntro")}</Notice>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <h4 style={sectionHeadingStyle}>{t("devices.edl.imageTitle")}</h4>
         <ChosenFile input={input} chosen={t("devices.edl.imageChosen", { name: input?.name ?? "", size: formatBytes(input?.size ?? 0) })} none={t("devices.edl.imageNone")} onChooseFile={onChooseFile} />
@@ -448,8 +531,8 @@ export function EdlFlash(props: EdlProps): React.ReactElement {
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <h4 style={sectionHeadingStyle}>{t("devices.edl.flashPartitionTitle")}</h4>
         <PartitionPicker choice={choice} />
-        {advice.level === "protected" && <Notice tone="warning">{t("devices.edl.classProtected", { name })}</Notice>}
-        {advice.level === "refused" && <Notice tone="error" role="alert">{t("devices.edl.classRefused", { name })}</Notice>}
+        {advice.level === "protected" && <Notice tone="warning">{text("classProtected", { name })}</Notice>}
+        {advice.level === "refused" && <Notice tone="error" role="alert">{text("classRefused", { name })}</Notice>}
         {part && input && (advice.fit === "tooBig"
           ? <Notice tone="error" role="alert">{t("devices.edl.fitTooBig", { image: formatBytes(input.size), name, partition: formatBytes(part.bytes) })}</Notice>
           : advice.fit === "needsPad"
@@ -470,7 +553,7 @@ export function EdlFlash(props: EdlProps): React.ReactElement {
         </div>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <span style={{ fontSize: 12, lineHeight: 1.4, color: "var(--text-dim)" }}>{t("devices.edl.eraseHint")}</span>
+        <span style={{ fontSize: 12, lineHeight: 1.4, color: "var(--text-dim)" }}>{text("eraseHint")}</span>
         <div>
           <Button tone="danger" disabled={busy || !name || advice.level === "refused"} onClick={() => start({ action: "exec", command: "erase", target: name }, false)}>{t("devices.edl.eraseStart")}</Button>
         </div>
