@@ -67,10 +67,11 @@ export async function POST(request: Request) {
     const browserTool = [...DEVICE_TOOLS, ...DEVICE_OPERATION_TOOLS].find((candidate) => candidate.name === toolName);
     if (!browserTool) return invalidResponse("Unknown device tool");
     const bridge = getDeviceBridge(capability.sid);
-    const text = await browserTool.handler(toolArgs, { bridge, cwd, sessionId: capability.sid });
+    // The signal ends a long wait (an armed power-on catch) when the engine hangs up.
+    const text = await browserTool.handler(toolArgs, { bridge, cwd, sessionId: capability.sid, signal: request.signal });
     // `hardware` is how an engine that lists tools lazily (the display bridge with CODY_DISPLAY_DEVICE_TOOLS) learns the
     // device tools now apply: the same test the omp chat uses to publish them (RpcSession.watchDeviceBridge).
-    return NextResponse.json({ text, hardware: bridge.attached && bridge.list().length > 0 }, { headers: NO_STORE });
+    return NextResponse.json({ text, hardware: bridge.hardwareReachable }, { headers: NO_STORE });
   } catch (error) {
     // The handler contract promises plain text, never a throw, but the
     // catch stays anyway — the same defensive fallback the sessions/todo

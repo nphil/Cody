@@ -152,7 +152,10 @@ async function main() {
     if (!devicesEndpoint || !sessionId) throw new Error("Cody device capability is unavailable");
     const requestedQuiet = Number.isSafeInteger(toolArgs?.timeoutMs) ? toolArgs.timeoutMs : 60_000;
     const quietBudget = Math.max(1, Math.min(60_000, requestedQuiet));
-    const deadline = AbortSignal.timeout(tool === "device_artifacts_import" || tool === "device_artifacts_export" ? 31 * 60_000
+    // An armed power-on catch waits for the person to plug the device in: its window, plus the detect that follows.
+    const catchSeconds = tool === "device_detect" && toolArgs?.protocol === "mtk" && !toolArgs?.device && toolArgs?.options?.catch === true
+      ? (Number.isSafeInteger(toolArgs.options.catchSeconds) ? toolArgs.options.catchSeconds : 180) : 0;
+    const deadline = AbortSignal.timeout(catchSeconds > 0 ? catchSeconds * 1000 + 70_000 : tool === "device_artifacts_import" || tool === "device_artifacts_export" ? 31 * 60_000
       : tool === "device_artifacts_save" || tool === "wireless_files" ? 125_000 : quietBudget + 5_000);
     const response = await fetch(devicesEndpoint, {
       method: "POST",
@@ -571,7 +574,7 @@ async function main() {
     set: z.string().max(80).optional().describe("Name of the backup this operation belongs to. When a backup takes several steps (one device_dump per partition, several device_pull calls, a backup command plus its partition table), give EVERY step the SAME name: the files saved under one name on one device become one set, however long the steps are apart and whatever command made them. A set is one card in Files & backups and one .zip when it is downloaded or saved. Use one name per backup and make it specific, for example with the device and the date. Without a name, runs of the same kind within two minutes of each other are grouped. 1 to 80 characters, no control characters."),
   };
   const startOperationTools = [
-    ["device_detect", "Read-only protocol detection. For Fastboot give target to check that partition's size, slot and readback capability before a backup or flash. EDL reads Qualcomm 9008 boot-ROM identity without a loader. MTK reads a MediaTek BROM/preloader's hardware code, security flags and ME_ID (read-only)."],
+    ["device_detect", "Read-only protocol detection. For Fastboot give target to check that partition's size, slot and readback capability before a backup or flash. EDL reads Qualcomm 9008 boot-ROM identity without a loader. MTK reads a MediaTek BROM/preloader's hardware code, security flags and ME_ID (read-only; options.catch for the first-moments handshake). To catch a MediaTek device at power-on, call it with protocol mtk, options.catch true and NO device (optional options.catchSeconds, default 180), then ask the person to plug in power: it waits and returns the identity when the device appears. This only reads; it asks nothing and writes nothing."],
     ["device_flash", "Flash the exact target using the session image's fileId and sha256. On Fastboot use the explicit slotted name when applicable; without fetch the write is UNVERIFIED until checked in recovery. ESP, DFU, STM32 and STK500 require the named protectedOverride for protected targets. EDL needs a running programmer (device_exec connect), exact GPT name and exact partition-sized image or options.pad zero/ff; backs up first, refuses boot0/boot1/rpmb, verifies by readback or reports UNVERIFIED. MTK (MT6768 only) works the same through its connected download agent; boot areas, rpmb and identity/security partitions are refused."],
     ["device_dump", "Start a dump or backup; resulting bytes remain a session-owned browser artifact. Protocol edl: target is the exact GPT partition name, or user-area with options.sectors set to the count device_exec check verified; fileId + sha256 name the loader while the device is still in the boot ROM. Dumping partition after partition? Give every device_dump the same set name (one name for the whole backup, with the device and the date) so they become one backup - one card in Files & backups, one .zip - instead of many. Protocol mtk: target is the exact GPT partition name, boot1 or boot2 (read-only), or user-area with options.sectors."],
     ["device_exec", "Start a protocol command. ADB runs arbitrary shell commands. Protocol edl (Qualcomm 9008) takes connect, printgpt, check, reset, erase (target = the exact GPT partition name; saved first, reports what the partition reads as afterwards; boot0/boot1/rpmb are refused), backup (every partition and both partition tables saved with a manifest; options.partitions is an optional list of exact GPT partition names, as printgpt shows them (an unnamed entry is \"partition N\", N being its index), and backs up only those - omit it for every partition; a backup of chosen partitions is still one set and one archive, is labelled partial everywhere, and cannot be restored as a set; a whole set is restorable only when taken from a device freshly put into EDL mode with the loader as fileId + sha256), restore (fileId + sha256 = the loader, options.manifestSha256 = the manifest's SHA-256; same unit only, partition tables written last, every region read back) and setbootablestoragedrive (target = the drive number 0-7, always UNVERIFIED). Protocol mtk (MediaTek MT6768 only) takes connect (fileId + sha256 = the user's own download-agent package), printgpt, check, erase, backup, restore (options.manifestSha256) and reset; never exploit payloads, SLA/DAA bypass, unlock or eFuse."],
@@ -587,9 +590,11 @@ async function main() {
   const DEVICE_TRUST_TOOLS = { device_flash: true, device_dump: true, device_exec: true, device_push: true, device_pull: true, device_sideload: true, device_install: true, device_verify: true, device_monitor: true, device_forward: true, device_reverse: true };
   const withTrustNote = (name, description) => (DEVICE_TRUST_TOOLS[name] ? `${description} ${DEVICE_TRUST_NOTE}` : description);
   for (const [name, description] of startOperationTools) {
-    server.registerTool(name, { description: withTrustNote(name, description), inputSchema: operationInput }, async (input) => {
+    // device_detect alone may omit the device: protocol mtk with options.catch arms the power-on catch (lib/devices/catch.ts).
+    const inputSchema = name === "device_detect" ? { ...operationInput, device: operationInput.device.optional() } : operationInput;
+    server.registerTool(name, { description: withTrustNote(name, description), inputSchema }, async (input, extra) => {
       try {
-        const text = await callDeviceTool(name, input);
+        const text = await callDeviceTool(name, input, extra?.signal);
         return { content: [{ type: "text", text }] };
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Unable to start device operation" }] };

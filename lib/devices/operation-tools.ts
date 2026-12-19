@@ -5,6 +5,7 @@ import { matchDevice, type DeviceBridge } from "./bus";
 import type { HardwareAction, HardwareProtocol } from "./flasher";
 import { MAX_SEND_DELAY_SECONDS } from "./protocol";
 import { parseDeviceSpec, parseHostSpec } from "./tunnel";
+import { CATCH_DEFAULT_MS, CATCH_MAX_MS } from "./catch";
 import { SET_NAME_RULE, usableSetName } from "./set-name";
 import type { DeviceOperationRequest, DeviceOperationSnapshot } from "./operations";
 import { describeEvidence } from "./operation-evidence";
@@ -205,6 +206,42 @@ function startingHandler(action: HardwareAction): DeviceOperationToolHandler {
   };
 }
 
+
+/** The agent-armed power-on catch: `device_detect` for MediaTek with `options.catch` and no device (see catch.ts). */
+function armsCatch(args: DeviceOperationToolArgs): boolean {
+  return stringArg(args, "protocol") === "mtk" && !stringArg(args, "device")?.trim() && isRecord(args.options) && args.options.catch === true;
+}
+
+const CATCH_LABEL = "MediaTek";
+
+async function armedCatch(args: DeviceOperationToolArgs, context: DeviceOperationToolContext): Promise<string> {
+  const { catchSeconds, ...rest } = args.options as Record<string, unknown>;
+  const seconds = catchSeconds === undefined ? CATCH_DEFAULT_MS / 1000 : catchSeconds;
+  if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 1 || seconds > CATCH_MAX_MS / 1000) {
+    return `options.catchSeconds must be a whole number of seconds from 1 to ${CATCH_MAX_MS / 1000}.`;
+  }
+  if (!context.bridge.attached) return "No browser is attached to this session. Open Cody's Devices panel (in Chrome on the machine the device will be plugged into) and try again.";
+  let armed: { operationId: string; outcome: Promise<DeviceOperationSnapshot> };
+  try {
+    armed = await context.bridge.armCatchOperation("mtk", CATCH_LABEL, seconds, { protocol: "mtk", action: "detect", options: { ...rest, catch: true } });
+  } catch (error) {
+    return `Could not arm the catch: ${operationError(error)}`;
+  }
+  const hangUp = () => { void context.bridge.cancelCatchOperation(armed.operationId).catch(() => {}); };
+  context.signal?.addEventListener("abort", hangUp, { once: true });
+  if (context.signal?.aborted) hangUp();
+  try {
+    const snapshot = await armed.outcome;
+    return `Caught a device at power-on; the read-only detect ran as operation ${snapshot.id}.\n${describeSnapshot(snapshot)}`;
+  } catch (error) {
+    return operationError(error);
+  } finally {
+    context.signal?.removeEventListener("abort", hangUp);
+  }
+}
+
+const detectHandler: DeviceOperationToolHandler = async (args, context) => armsCatch(args) ? armedCatch(args, context) : startingHandler("detect")(args, context);
+
 const OPERATION_PROPERTIES = {
   device: { type: "string", description: "Exact browser device id from device_list." },
   protocol: { type: "string", enum: ["esp", "adb", "fastboot", "gecko", "stm32", "stk500", "dfu", "edl", "mtk", "serial"], description: "Protocol implementation to run. Use serial for an interactive CDC/UART console." },
@@ -227,6 +264,9 @@ const OPERATION_PROPERTIES = {
  */
 export const DEVICE_TRUST_NOTE = "Needs the user's one-time trust of the device: the first control operation asks in the chat and the others queue behind it. Fastboot flash and package update also require the user to approve the exact plan. If trust is declined, stop using the device until it is reconnected. An unanswered trust question has no time limit.";
 const DEVICE_TRUST_TOOLS: Record<string, true> = { device_flash: true, device_dump: true, device_exec: true, device_push: true, device_pull: true, device_sideload: true, device_install: true, device_verify: true, device_monitor: true, device_forward: true, device_reverse: true };
+
+/** Mirrored in bin/cody-display-mcp.js; its test fails on drift. */
+export const DETECT_DESCRIPTION = "Read-only protocol detection. For Fastboot give target to check that partition's size, slot and readback capability before a backup or flash. EDL reads Qualcomm 9008 boot-ROM identity without a loader. MTK reads a MediaTek BROM/preloader's hardware code, security flags and ME_ID (read-only; options.catch for the first-moments handshake). To catch a MediaTek device at power-on, call it with protocol mtk, options.catch true and NO device (optional options.catchSeconds, default 180), then ask the person to plug in power: it waits and returns the identity when the device appears. This only reads; it asks nothing and writes nothing.";
 
 function startDefinition(name: string, action: HardwareAction, description: string, required: readonly string[] = ["device", "protocol"]): DeviceOperationToolDefinition {
   return {
@@ -355,7 +395,10 @@ const tunnelsHandler: DeviceOperationToolHandler = async (args, context) => {
 };
 
 export const DEVICE_OPERATION_TOOLS: DeviceOperationToolDefinition[] = [
-  startDefinition("device_detect", "detect", "Read-only protocol detection. For Fastboot give target to check that partition's size, slot and readback capability before a backup or flash. EDL reads Qualcomm 9008 boot-ROM identity without a loader. MTK reads a MediaTek BROM/preloader's hardware code, security flags and ME_ID (read-only; options.catch for the first-moments handshake)."),
+  {
+    ...startDefinition("device_detect", "detect", DETECT_DESCRIPTION, ["protocol"]),
+    handler: detectHandler,
+  },
   startDefinition("device_flash", "flash", "Flash the exact target using the session image's fileId and sha256. On Fastboot use the explicit slotted name when applicable; without fetch the write is UNVERIFIED until checked in recovery. ESP, DFU, STM32 and STK500 require the named protectedOverride for protected targets. EDL needs a running programmer (device_exec connect), exact GPT name and exact partition-sized image or options.pad zero/ff; backs up first, refuses boot0/boot1/rpmb, verifies by readback or reports UNVERIFIED. MTK (MT6768 only) works the same through its connected download agent: exact GPT name, automatic pre-write backup read twice, readback SHA-256 or UNVERIFIED; boot areas, rpmb and identity/security partitions are refused."),
   startDefinition("device_dump", "dump", "Start a device dump or backup operation; resulting bytes remain a session-owned browser artifact. Protocol edl: target is the exact GPT partition name (optional offset/length in bytes, sector-aligned), or user-area with options.sectors set to the sector count that device_exec check verified; while the device is still in the boot ROM, fileId + sha256 name the loader file to send. Dumping partition after partition? Give every device_dump the same set name (one name for the whole backup, with the device and the date) so they become one backup - one card in Files & backups, one .zip - instead of many. Protocol mtk: target is the exact GPT partition name, boot1 or boot2 (read-only), or user-area with options.sectors; fileId + sha256 name the download-agent package while the device is still in its boot stage."),
   startDefinition("device_exec", "exec", "Run a protocol command with streamed output. ADB runs arbitrary shell commands. ADB also takes options.kind: reverse-list (adb reverse --list), reverse-remove with target tcp:PORT, or reverse-remove-all; these need no command. ADB options.kind root, unroot, tcpip (with options.port), and usb restart adbd; the device usually leaves the USB bus and the operation keeps running through that one disconnect, takes the SAME device (same USB identity) again, and checks what the device itself reports (tcpip and usb check adbd's effective listeners, which fixed service.adb.listen_addrs can override, and say so when they do; usb also reads Wireless debugging, a separate TLS listener it cannot switch off, and reports the device as not USB-only, with verified false, while that is on); options.timeoutSeconds 1-300 bounds how long it waits for the device to come back. That disconnect ends trust the user gave only for this connection, so the next operation may ask again (a remembered device is not asked again). options.kind wait-for-device waits for the device to be online (options.timeoutSeconds 1-600 covers connecting, approval of the RSA prompt on the device and every reconnect; options.state device, recovery, or sideload); it can be started while the device is absent (rebooting) by the exact id it had before, and it only ever waits for that same device. ESP takes esptool-style commands: chip_id, read_mac, flash_id, get_security_info, efuse_summary, efuse_dump (read-only), and erase_flash / erase_region ADDRESS SIZE (backs the range up first). Fastboot also takes stage and get_staged, and update / flashall with a package ZIP as the artifact. DFU takes abort, clear_status, reset, and leave ADDRESS (DfuSe). EDL (Qualcomm 9008) takes connect (sends the loader given as fileId + sha256 when the device is still in the boot ROM, then configures the programmer and reports its eMMC storage), printgpt (the primary and the real backup partition table, saved as artifacts), check (whether the partition table, the measured capacity and the last sector agree), reset (leaves EDL), erase (target = the exact GPT partition name: the partition is saved first, then the programmer's own erase, then a read-back that reports what the partition reads as - boot0/boot1/rpmb are refused), backup (no target; saves every partition and both partition tables as artifacts plus a manifest, whose SHA-256 is in the result; options.partitions is an optional list of exact GPT partition names, as printgpt shows them (an unnamed entry is \"partition N\", N being its index), and backs up only those - omit it for every partition; a backup of chosen partitions is still one set and one archive, is labelled partial everywhere, and cannot be restored as a set; the loader goes as fileId + sha256 while the device is still in the boot ROM, and only a whole set taken that way carries the boot ROM's identity and can be restored - one taken from a running programmer says NOT RESTORABLE) restore (fileId + sha256 = the loader, options.manifestSha256 = the manifest's SHA-256; the device must have been freshly put into EDL mode; chip serial and public-key hash are compared before the loader is sent, eMMC serial and disk GUID before anything is saved; what it will overwrite is saved first; partitions are written first, the backup partition table next and the primary table last, and each region is read back before the next) and setbootablestoragedrive (target = the drive number 0-7; always UNVERIFIED because nothing can read the setting back). Flash, erase and setbootablestoragedrive never send a loader: run connect first. Protocol mtk (MediaTek MT6768 only, hardware code 0x0707, through the boot ROM or preloader and an XFLASH download agent) takes connect (fileId + sha256 = the user's own all-in-one download-agent package, declared before it is sent; in boot-ROM mode also options.preloaderSha256 = the user's preloader image for the memory settings), printgpt, check, erase (target = the exact GPT partition name; zero-filled and read back), backup (as for edl; a set is restorable only when taken from BROM or preloader mode), restore (fileId + sha256 = the agent package, options.manifestSha256; ME_ID, eMMC CID and disk GUID must match) and reset. Flash and erase never send an agent: run connect first. Never written: boot1/boot2/preloader, rpmb, nvram, nvdata, nvcfg, protect1/2, persist, proinfo, otp, seccfg. No exploit payloads, no SLA/DAA bypass, no bootloader unlock, no eFuse. Emulator-tested only; UNVERIFIED on hardware.", ["device", "protocol"]),

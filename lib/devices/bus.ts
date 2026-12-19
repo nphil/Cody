@@ -49,6 +49,20 @@ import { isRecord } from "../type-guards";
 
 import { TunnelHost } from "./tunnel-host";
 
+interface CatchWaiter {
+  label: string;
+  seconds: number;
+  /** The device arrived and its detect has started: from here a lost browser means "completion unknown", not "nothing sent". */
+  caught: boolean;
+  resolve: (snapshot: DeviceOperationSnapshot) => void;
+  reject: (error: Error) => void;
+}
+
+/** "3 min", "90 s": the window length as a person says it. */
+function windowText(seconds: number): string {
+  return seconds >= 60 && seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} s`;
+}
+
 /** How long, and how many, devices that left the page stay addressable for a wait-for-device. */
 const DEPARTED_RETENTION_MS = 15 * 60_000;
 const DEPARTED_MAX = 16;
@@ -235,6 +249,8 @@ export class DeviceBridge {
   /** Bounded replayable summaries from the page operation manager. */
   private operations = new Map<string, DeviceOperationSnapshot>();
   private operationListeners = new Set<OperationListener>();
+  /** Agent-armed power-on catch windows (`armCatchOperation`), by the operation id the caught device's detect will carry. */
+  private catchWaiters = new Map<string, CatchWaiter>();
 
   /** adb forward/reverse rules served by this session's relay. */
   readonly tunnels = new TunnelHost({
@@ -262,6 +278,14 @@ export class DeviceBridge {
 
   get attached(): boolean {
     return this.send !== null;
+  }
+
+  /**
+   * Is a page here that holds hardware or can reach USB? The working device tools are offered on this: a device that is
+   * not plugged in yet (a power-on catch is armed before it appears) still needs `device_detect` to exist.
+   */
+  get hardwareReachable(): boolean {
+    return this.send !== null && (this.devices.size > 0 || this.capabilities.usb);
   }
 
   /** A page took over as device host. Only one at a time: two tabs each
@@ -533,6 +557,10 @@ export class DeviceBridge {
   }
 
   private failAllPending(message: string): void {
+    for (const [id, waiter] of this.catchWaiters) {
+      waiter.reject(new Error(`${message} ${waiter.caught ? "The read-only detect on the caught device may not have finished; read it again once the browser is back." : `The ${waiter.label} catch ended; nothing was sent to any device.`}`));
+      this.catchWaiters.delete(id);
+    }
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
       pending.reject(new Error(message));
@@ -659,6 +687,42 @@ export class DeviceBridge {
     return operationId;
   }
 
+  /**
+   * Arms the page's power-on catch for an agent (see `operation.catch`). Resolves once the page has opened the window
+   * (rejects with its plain refusal, for example when a window is already armed) with the operation id and a promise
+   * for the outcome: the finished snapshot of the detect that ran on the device that arrived, or a plain rejection when
+   * the window ended first, was cancelled, or the browser went away. Nothing is sent to any device until it appears.
+   */
+  async armCatchOperation(targetId: string, label: string, seconds: number, request: Omit<DeviceOperationRequest, "deviceId">): Promise<{ operationId: string; outcome: Promise<DeviceOperationSnapshot> }> {
+    const operationId = globalThis.crypto.randomUUID();
+    const { promise, resolve, reject } = Promise.withResolvers<DeviceOperationSnapshot>();
+    // The caller awaits the arming first; an outcome nobody has picked up yet must not count as unhandled.
+    promise.catch(() => {});
+    this.catchWaiters.set(operationId, { label, seconds, caught: false, resolve, reject });
+    try {
+      await this.dispatchOperation({ type: "operation.catch", id: String(this.nextOpId++), operationId, targetId, seconds, request }, "catch");
+    } catch (error) {
+      this.catchWaiters.delete(operationId);
+      throw error;
+    }
+    return { operationId, outcome: promise };
+  }
+
+  /** Closes an agent-armed window that has not caught anything yet. The waiter hears about it through `catch.ended`. */
+  async cancelCatchOperation(operationId: string): Promise<void> {
+    if (!this.catchWaiters.has(operationId)) return;
+    await this.dispatchOperation({ type: "operation.cancel", id: String(this.nextOpId++), operationId }, "catch");
+  }
+
+  receiveCatchEnded(frame: Extract<DeviceClientFrame, { type: "catch.ended" }>): void {
+    const waiter = this.catchWaiters.get(frame.operationId);
+    if (!waiter) return;
+    this.catchWaiters.delete(frame.operationId);
+    if (frame.reason === "expired") waiter.reject(new Error(`No ${waiter.label} device appeared in ${windowText(waiter.seconds)}; it was not caught. Nothing was sent.`));
+    else if (frame.reason === "cancelled") waiter.reject(new Error(`The catch for a ${waiter.label} device was cancelled before one appeared. Nothing was sent.`));
+    else waiter.reject(new Error(`A ${waiter.label} device appeared but its detect could not start${frame.error ? `: ${frame.error}` : "."} Nothing was written.`));
+  }
+
   async cancelOperation(operationId: string): Promise<void> {
     const deviceId = this.operations.get(operationId)?.request.deviceId;
     if (!deviceId) throw new Error("Unknown device operation.");
@@ -748,7 +812,13 @@ export class DeviceBridge {
     if (event && event.sequence <= previousSequence) return;
     if (!event && previous && snapshot.updatedAt <= previous.updatedAt && snapshot.state === previous.state) return;
     this.operations.set(snapshot.id, snapshot);
+    const catching = this.catchWaiters.get(snapshot.id);
+    if (catching) catching.caught = true;
     if (snapshot.state === "succeeded" || snapshot.state === "failed" || snapshot.state === "cancelled") {
+      if (catching) {
+        this.catchWaiters.delete(snapshot.id);
+        catching.resolve(snapshot);
+      }
       this.tunnels.closeOperation(snapshot.id, "The operation behind this port rule ended.");
     }
     this.pruneOperations();

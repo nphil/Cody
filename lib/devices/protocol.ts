@@ -355,6 +355,8 @@ export type DeviceClientFrame =
   | PageOperationProgressFrame
   | PageOperationSnapshotFrame
   | PageOperationResultFrame
+  /** An agent-armed power-on catch window closed without a device (see `operation.catch`). `failed`: the device came but the detect could not start. */
+  | { type: "catch.ended"; operationId: string; reason: "expired" | "cancelled" | "failed"; error?: string }
   /** The page lost the device (unplugged, GATT disconnect, permission revoked). */
   | { type: "gone"; deviceId: string; reason?: string }
   /** A port-forward relay message (see ./tunnel.ts). */
@@ -438,6 +440,11 @@ export function isDeviceClientFrame(value: unknown): value is DeviceClientFrame 
   if (!record || typeof record.type !== "string") return false;
   if (record.type === "operation.progress" || record.type === "operation.snapshot" || record.type === "operation.result") {
     return isOperationUpdate(record);
+  }
+  if (record.type === "catch.ended") {
+    return typeof record.operationId === "string" && record.operationId.length > 0 && record.operationId.length <= 256
+      && (record.reason === "expired" || record.reason === "cancelled" || record.reason === "failed")
+      && (record.error === undefined || (typeof record.error === "string" && record.error.length <= 4096));
   }
   if (record.type === "artifacts") return isArtifactList(record.artifacts);
   if (record.type === "tunnel") return parseTunnelMessage(record.message) !== null;

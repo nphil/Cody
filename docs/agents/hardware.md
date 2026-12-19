@@ -286,6 +286,24 @@ filters so Chrome has granted the device before power-on; a device picked while 
 counts as an arrival. To add a target, add a `CatchTarget` row with its protocol and
 detect options; only `mtk` ships.
 
+The agent can arm the same window, so the person never taps "Catch on power-on": `device_detect` with `protocol: "mtk"`,
+`options.catch: true` and NO `device` (optional `options.catchSeconds`, whole seconds 1 to 600, default 180). Flow: the tool
+(`armedCatch` in `operation-tools.ts`) calls `DeviceBridge.armCatchOperation`, which sends the page an `operation.catch` command
+(`PageOperationCommand`); `DeviceBridgeConnection.armAgentCatch` opens the one `CatchController` window (so `CatchOption` shows the
+countdown and Cancel exactly as for a click) and acknowledges. The tool call then waits. On the first arrival `startCatch` runs the
+detect as THAT agent's operation (`origin: "agent"`, the id the server chose, `delegate.start`), closes the window (single-shot)
+and the finished snapshot returns to the tool call as its result (identity, mode; also readable with `device_operation_status`).
+Expiry, the panel's Cancel, the agent's hang-up (the MCP route passes `request.signal`; `cancelCatchOperation`), a closed page socket
+or a detect that cannot start end the wait with a plain error through the `catch.ended` client frame
+(`DeviceBridge.receiveCatchEnded`), for example "No MediaTek device appeared in 3 min; it was not caught. Nothing was sent."
+One window per page: a second arm (agent or panel, either order) is refused with a plain error and never restarts the open window.
+Same safety as a click: only the read-only detect, no trust grant, no write, no widened grant; Chrome must already hold the grant
+(Latch's bridge, or the first-time "Choose device first" hint, which stays where it was). Tool visibility: the working device tools are
+now published when a page that can reach USB is attached (`DeviceBridge.hardwareReachable`), not only once a device is granted, and the
+MCP bridge's lazy mode keys off the same flag, because the catch is armed before the device exists. The MCP bridge
+(`bin/cody-display-mcp.js`) keeps `device` optional only on `device_detect`, mirrors `DETECT_DESCRIPTION` and lengthens its HTTP
+deadline to the window plus 70 s. Tests: `mtk-browser.test.mjs` (arm, plug, agent op with handshake byte first; expiry; refused second arm).
+
 Android hints (`lib/devices/android-hints.ts`): `isAndroidBrowser`, `selectUsbHint`
 and `androidClaimHint` tell the person to switch on Latch's Hardware bridge when a
 claim is refused (`UsbInterfaceClaimError` in `usb-acquisition.ts`, message names

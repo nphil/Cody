@@ -162,6 +162,9 @@ export function attachDeviceSocket(sessionId: string, socket: DeviceSocket): voi
       case "operation.result":
         if (parsed.snapshot.sessionId === sessionId) bridge.receiveOperationResult(parsed);
         break;
+      case "catch.ended":
+        bridge.receiveCatchEnded(parsed);
+        break;
       case "tunnel": {
         const message = parseTunnelMessage(parsed.message);
         if (message) bridge.tunnels.receive(message);
