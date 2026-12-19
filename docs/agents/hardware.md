@@ -907,6 +907,14 @@ GUIDs. Each step has its own bound: AOSP waits up to 10 s inside
   saved in a set but left as they are, and must already be in the device's table where the set has them); a set is bound to the chip's
   ME_ID, the eMMC CID and the disk GUID, the ME_ID is checked before the agent is even declared, and a set taken while an agent
   was already running has no ME_ID and is not restorable. A cut-off transfer marks the agent out of step: power-cycle and Connect again.
+  **The handshake is once per power-on (real MT6768, Skylight Calendar 2, 2026-12-18).** After `0xA0 0x0A 0x50 0x05` the boot stage
+  sits in its command loop and never answers a second `0xA0` with `0x5F`; the agent probe's packet header would be read there as
+  boot-stage commands (`0xFE` is the version query). So `mtk-session.ts` remembers, per `HardwareTransport.connection` (Chrome's
+  `USBDevice`, new on every stay on the bus, so a power cycle forgets it), that the handshake was taken (`rememberBootStage`, set right
+  after the handshake in `openAgent` and `inspectDevice`). The next detect/Connect/backup/flash on that connection sends neither probe
+  nor handshake: it drains leftovers and reads the identity again (`identityAgain`; no answer = forgotten, "power-cycle"). The memory is
+  dropped before the agent upload starts, after which the probe finds the running agent. The fake preloader (`mtk.test-helper.mjs`)
+  refuses a second handshake by default (`rehandshake: false`); tests: `mtk-browser.test.mjs` catch then Connect then Backup.
   Permanently refused, before the wire, with no override: eFuse, RPMB writes, boot1/boot2/preloader writes, the identity/security
   partitions, overlapping or out-of-range writes, exploit payloads, SLA/DAA bypass (a device that asks for vendor authorisation is
   refused with the limit named) and seccfg unlock. Not implemented: UFS, legacy DA, v6/XML DA.

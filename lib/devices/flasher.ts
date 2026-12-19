@@ -47,6 +47,12 @@ export interface HardwareTransport {
   reset?(signal: AbortSignal): Promise<void>;
   /** Browser bridge observation after a reset failure. False proves a disconnect. */
   connected?(): boolean;
+  /**
+   * The same object for as long as the device stays on the bus (for USB, Chrome's USBDevice); a device that left the bus and
+   * came back (a power cycle, a re-enumeration) has a new one. Protocols use it as an opaque key for state the DEVICE keeps
+   * between operations (a MediaTek preloader that already took its once-per-power-on handshake); never read it.
+   */
+  connection?: object;
   /** esptool-js owns the reader while borrowed; the console pump is suspended. */
   serialPort?: SerialPort;
   interfaceNumber?: number;

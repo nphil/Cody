@@ -114,6 +114,44 @@ async function readFile(blob: Blob, what: string): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+/**
+ * Connections whose boot ROM or preloader already took the handshake and now waits in its command loop, keyed by the
+ * transport's `connection` (one per stay on the bus, so a power cycle forgets it by itself). A MediaTek boot stage accepts
+ * the handshake ONCE per power-on (seen on a real MT6768 preloader: a second 0xA0 is not answered with 0x5F), and the
+ * agent probe's packet header would be read there as boot-stage commands (0xFE is the version query). So the next
+ * operation on such a connection sends neither: it drains leftovers and goes straight to the boot-stage queries.
+ * Forgotten as soon as an agent is started (the device is then in the agent, found by the probe) or the state is unknown.
+ */
+const bootCommandLoop = new WeakSet<object>();
+
+function rememberBootStage(transport: HardwareTransport): void {
+  if (transport.connection) bootCommandLoop.add(transport.connection);
+}
+
+function forgetBootStage(transport: HardwareTransport): void {
+  if (transport.connection) bootCommandLoop.delete(transport.connection);
+}
+
+function inBootStage(transport: HardwareTransport): boolean {
+  return transport.connection !== undefined && bootCommandLoop.has(transport.connection);
+}
+
+/**
+ * Reads the identity of a boot stage this connection already handshook with. Stale bytes from the previous operation are
+ * cleared first. A device that no longer answers there (it rebooted, or the previous operation was cut off mid-command) is
+ * forgotten and reported plainly: only a power cycle brings back a boot stage that takes a handshake.
+ */
+async function identityAgain(link: EdlLink, transport: HardwareTransport): Promise<BromIdentity> {
+  await link.drain(50, 4096).catch(() => 0);
+  try {
+    return await readIdentity(link);
+  } catch (error) {
+    forgetBootStage(transport);
+    if (!(error instanceof EdlError)) throw error;
+    throw new MtkError(`The device took the MediaTek handshake earlier but no longer answers the boot stage's queries (${error.message.replace(/[.\s]+$/, "")}). A boot ROM or preloader takes the handshake only once per power-on: power the device off and on into BROM or preloader mode again and repeat this. Nothing was sent to its storage.`, "protocol");
+  }
+}
+
 /** Waits for the answer to the handshake. A silent device is told apart from one that is not MediaTek at all. */
 async function startHandshake(link: EdlLink, run: EdlRun): Promise<void> {
   const outcome = await handshake(link);
@@ -376,24 +414,34 @@ export async function raiseUsbSpeed(run: EdlRun, opened: OpenedMtk): Promise<voi
  */
 export async function openAgent(run: EdlRun, spec: MtkOpenSpec, inputs: MtkInputs): Promise<OpenedMtk> {
   const { context, say } = run;
-  const link = new EdlLink(context.transport, context.signal);
+  const { transport } = context;
+  const link = new EdlLink(transport, context.signal);
   const xflash = new Xflash(link);
 
-  if (!spec.catch) {
-    context.progress({ phase: "identify", message: "Looking for a running download agent" });
-    const running = await xflash.probe();
-    if (running) {
-      say(`A download agent is already running on the device (chip 0x${running.hwCode.toString(16)}).`);
-      if (spec.identity === "require") {
-        throw new MtkError("A download agent is already running, so the boot stage's identity (ME_ID) can no longer be read. Power the device off and on into BROM or preloader mode again and repeat this.", "refused");
+  let identity: BromIdentity;
+  if (inBootStage(transport)) {
+    // Handshook by an earlier operation on this same connection (a catch's detect): no probe, no second handshake.
+    context.progress({ phase: "identify", message: "Reading the boot ROM or preloader that already took the handshake" });
+    identity = await identityAgain(link, transport);
+  } else {
+    if (!spec.catch) {
+      context.progress({ phase: "identify", message: "Looking for a running download agent" });
+      const running = await xflash.probe();
+      if (running) {
+        say(`A download agent is already running on the device (chip 0x${running.hwCode.toString(16)}).`);
+        if (spec.identity === "require") {
+          throw new MtkError("A download agent is already running, so the boot stage's identity (ME_ID) can no longer be read. Power the device off and on into BROM or preloader mode again and repeat this.", "refused");
+        }
+        if (inputs.da) say("A download agent is already running, so the chosen package was not sent.");
+        return describeAgent(run, link, xflash, undefined, undefined);
       }
-      if (inputs.da) say("A download agent is already running, so the chosen package was not sent.");
-      return describeAgent(run, link, xflash, undefined, undefined);
     }
+    context.progress({ phase: "identify", message: "Handshaking with the boot ROM or preloader" });
+    await startHandshake(link, run);
+    // From here the device is in the boot stage's command loop, whatever the identity read below gives.
+    rememberBootStage(transport);
+    identity = await readIdentity(link);
   }
-  context.progress({ phase: "identify", message: "Handshaking with the boot ROM or preloader" });
-  await startHandshake(link, run);
-  const identity = await readIdentity(link);
   for (const line of describeIdentity(identity)) say(line);
   for (const warning of identity.warnings) say(`Note: ${warning}`);
   requireSupportedChip(identity);
@@ -411,6 +459,8 @@ export async function openAgent(run: EdlRun, spec: MtkOpenSpec, inputs: MtkInput
   if (!containsMt6768(agent.file)) throw new MtkError(`This package does not contain an entry for ${MT6768.name}; it covers ${listChips(agent.file)}. Nothing was sent.`, "refused");
   await context.confirm(agentRisk(run, agent, identity, preloader));
   throwIfAborted(context.signal);
+  // From the first byte of the agent upload the device leaves the boot stage's command loop (or its state is unknown).
+  forgetBootStage(transport);
   await startAgent(run, link, xflash, agent, preloader?.settings);
   const loaded: LoadedAgent = {
     daSha256: agent.sha256,
@@ -445,7 +495,9 @@ export type Inspected =
  * handshake is the first transfer after the interface was claimed, with nothing sent before it.
  */
 export async function inspectDevice(context: HardwareContext, catching: boolean): Promise<Inspected> {
-  const link = new EdlLink(context.transport, context.signal);
+  const { transport } = context;
+  const link = new EdlLink(transport, context.signal);
+  if (inBootStage(transport)) return { kind: "boot", identity: await identityAgain(link, transport) };
   if (!catching) {
     const running = await new Xflash(link).probe();
     if (running) return { kind: "agent", chip: running };
@@ -454,5 +506,6 @@ export async function inspectDevice(context: HardwareContext, catching: boolean)
   if (outcome === "silent") {
     throw new MtkError("The device does not answer as a MediaTek boot ROM, preloader or download agent. Unplug it, power it off completely, and connect USB again while holding the key combination that starts BROM or preloader mode for this phone, then try again straight away: a preloader listens for only a moment.", "timeout");
   }
+  rememberBootStage(transport);
   return { kind: "boot", identity: await readIdentity(link) };
 }
