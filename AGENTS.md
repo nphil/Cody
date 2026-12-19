@@ -706,6 +706,7 @@ Details: docs/agents/automation.md
 - Operations: changing an operation tool means editing `DEVICE_OPERATION_TOOLS` AND `bin/cody-display-mcp.js`; pop-ups only via `noticeForOperation` (news, not progress); no hand-rolled packet loops in `eval`; BLE UUIDs via `canonicalBleUuid` ("0x18f0" breaks `requestDevice`).
 - Cancelling acquisition ends the operation's wait, not the browser's native USB call. Keep the old handle reserved until cleanup. `operation-evidence.ts` formats the stop source/time, waiting stage, connection generation and confirmed vs unknown transfers; regressions are in `operation-cancellation.test.mjs`.
 - Artifact import/list/export use the chat's workspace and browser, never a caller-chosen root; a factory image is not a device backup. Fastboot `DATA` may have one terminal NUL, never a different transfer length.
+- MediaTek takes its handshake ONCE per power-on (real MT6768): `mtk-session.ts` remembers a handshaked boot stage per `HardwareTransport.connection` and the next operation sends no probe and no second `0xA0` (hardware.md).
 - Evidence: emulator-tested only, unverified on real hardware; trust is no go-ahead for a test; `docs/hardware-host-helper.md` is design only.
 Details: docs/agents/hardware.md
 

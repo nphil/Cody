@@ -2257,6 +2257,7 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         kind: "usb",
         interfaceNumber,
         alternateSetting: selectedAlternate?.alternateSetting,
+        connection: device,
         ...(dfu ? { dfu } : {}),
         read: async (length, timeoutMs, signal) => {
           if (!Number.isInteger(length) || length <= 0) throw new Error("USB read length must be a positive integer.");
