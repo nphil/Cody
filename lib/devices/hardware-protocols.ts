@@ -59,6 +59,8 @@ export function protocolSentence(protocols: readonly string[] = HARDWARE_PROTOCO
 export interface DownloadModeSpec {
   /** The vendor's mode as people say it ("Qualcomm EDL"). */
   readonly label: string;
+  /** What a device in this mode is called when its USB descriptor carries no product name (the boot ROMs have none). */
+  readonly deviceName: string;
   /** The boot-ROM state, and the state with the user's loader running. */
   readonly modeNames: { readonly bootRom: string; readonly loader: string };
   /** What the user's file is called. */
@@ -82,6 +84,7 @@ export interface DownloadModeSpec {
 export const DOWNLOAD_MODES: Readonly<Record<DownloadModeProtocol, DownloadModeSpec>> = {
   edl: {
     label: "Qualcomm EDL",
+    deviceName: "Qualcomm EDL",
     modeNames: { bootRom: "EDL (9008)", loader: "EDL, programmer running" },
     loaderKind: "programmer",
     loaderExtensions: [".mbn", ".elf", ".bin", ".melf"],
@@ -94,6 +97,7 @@ export const DOWNLOAD_MODES: Readonly<Record<DownloadModeProtocol, DownloadModeS
   },
   mtk: {
     label: "MediaTek download",
+    deviceName: "MediaTek MT6768",
     modeNames: { bootRom: "MediaTek boot ROM / preloader", loader: "MediaTek, download agent running" },
     loaderKind: "download agent package",
     loaderExtensions: [".bin", ".da"],
@@ -106,6 +110,7 @@ export const DOWNLOAD_MODES: Readonly<Record<DownloadModeProtocol, DownloadModeS
   },
   rockchip: {
     label: "Rockchip download",
+    deviceName: "Rockchip RK3576",
     modeNames: { bootRom: "Rockchip MaskROM", loader: "Rockchip, loader running" },
     loaderKind: "loader",
     loaderExtensions: [".bin", ".ldr"],

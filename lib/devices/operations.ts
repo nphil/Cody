@@ -136,6 +136,12 @@ export interface HardwareTransportProvider {
    * disconnects.
    */
   describeDevice?(deviceId: string): DeviceTrustSubject | undefined;
+  /**
+   * An operation announced that it is restarting the granted device `deviceId` (`expectDeviceRestart`). The provider
+   * notes it, so that when the unit comes back under ANOTHER USB identity the dead entry is retired instead of
+   * left beside the live one. Returns the closer for the announcement. It never moves trust or a grant to the new entry.
+   */
+  noteDeviceRestart?(deviceId: string): () => void;
   /** Browser-to-server relay for ADB port forwarding, when this page has one. */
   readonly tunnels?: TunnelChannel;
  }
@@ -1522,8 +1528,10 @@ export class DeviceOperationManager {
   private expectDeviceRestart(record: OperationRecord, windowMs: number): () => void {
     const window: RestartWindow = { expiresAt: Date.now() + windowMs, disconnected: false };
     record.restart = window;
+    const unnote = this.transportProvider.noteDeviceRestart?.(record.request.deviceId);
     return () => {
       if (record.restart === window) record.restart = undefined;
+      unnote?.();
     };
   }
 

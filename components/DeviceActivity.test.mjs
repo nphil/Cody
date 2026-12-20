@@ -15,7 +15,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const { NeedsYou, LiveJobs, History } = await jiti.import("./devices/ActivityFeed.tsx");
 const { DetailSheet } = await jiti.import("./devices/DetailSheet.tsx");
-const { DeviceCard, TrustDetails } = await jiti.import("./devices/DeviceCard.tsx");
+const { DeviceCard, TrustDetails, deviceStateWord, deviceIsGone } = await jiti.import("./devices/DeviceCard.tsx");
 const { groupActivity, activityView } = await jiti.import("../lib/devices/activity-groups.ts");
 const { setLocale } = await jiti.import("../lib/i18n/index.tsx");
 
@@ -403,6 +403,32 @@ test("the device card no longer carries the activity: the title chips follow the
   assert.match(deviceCard("none", {}, [operation({ state: "running", result: undefined })]), />Running<\/span><\/span>/);
   const busy = deviceCard("none", {}, [dumped("a"), dumped("b"), failedDump("c")]);
   assert.doesNotMatch(busy, /aria-label="Activity"|Earlier activity|dv-job|dv-row/);
+});
+
+test("a USB device that left the bus never reads Ready and offers no actions; only Forget and Disconnect remain", () => {
+  const rockchip = { protocolCandidates: [{ protocol: "rockchip", interfaceNumber: 0, alternateSetting: 0 }], label: "Rockchip RK3576", vendorId: 0x2207, productId: 0x350e, serialNumber: undefined };
+  const word = (gone, operations = []) => deviceStateWord(device({ ...rockchip, gone }), operations).key;
+  assert.equal(word(undefined), "devices.stateReady");
+  assert.equal(word("unplugged"), "devices.stateUnplugged");
+  assert.equal(word("restarted"), "devices.stateRestarted");
+  // Something still running on it stays the most pressing thing, and keeps the card whole.
+  assert.equal(word("restarted", [operation({ state: "running", result: undefined })]), "devices.operationStateRunning");
+  assert.equal(deviceIsGone(device({ gone: "restarted" }), [operation({ state: "running", result: undefined })]), false);
+  assert.equal(deviceIsGone(device({ gone: "restarted" }), [operation()]), true);
+  assert.equal(deviceIsGone(device({}), []), false);
+
+  const live = deviceCard("remembered", { device: rockchip });
+  assert.match(live, />Ready<\/span>/);
+  assert.match(live, /Connect/);
+  for (const [gone, state, notice] of [["restarted", "Restarted in another mode", "devices.goneRestarted"], ["unplugged", "Unplugged", "devices.goneUnplugged"]]) {
+    const dead = deviceCard("remembered", { device: { ...rockchip, gone } });
+    assert.ok(dead.includes(`>${state}</span>`), gone);
+    assert.doesNotMatch(dead, />Ready<\/span>|>In use<\/span>/);
+    assert.ok(dead.includes(escape(locales.en[notice])));
+    assert.doesNotMatch(dead, /<button[^>]*>[^<]*(Connect|Choose file|Start terminal|Run)/i, "no action button on a dead card");
+    assert.doesNotMatch(dead, /role="tabpanel"|dv-dl/, "no tabs and no download card");
+    assert.ok(menuItems(dead).includes("Forget") && menuItems(dead).some((label) => label.startsWith("Disconnect")));
+  }
 });
 
 test("the Terminal tab holds the terminal only: no shell grant button stands above it", () => {

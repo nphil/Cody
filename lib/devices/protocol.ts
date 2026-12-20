@@ -87,6 +87,12 @@ export interface DeviceInfo {
   productId?: number;
   serialNumber?: string;
   open: boolean;
+  /**
+   * USB only: the granted device left the bus (`unplugged`), or left it while Cody itself was restarting it
+   * (`restarted`, the unit now shows up under another USB identity). Nothing can be done to such an entry; the card
+   * only offers Forget/Disconnect. Absent while the device is attached.
+   */
+  gone?: "unplugged" | "restarted";
   /** Serial only. */
   transport?: SerialTransport;
   baudRate?: number;

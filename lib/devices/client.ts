@@ -39,6 +39,7 @@ import { NO_CAPABILITIES, type BleServiceInfo, type BleTraceEvent, type DeviceAc
 import { cdcControlInterface, cdcSerialTransport } from "./cdc";
 import { ROCKUSB_INTERFACE, ROCKCHIP_VENDOR_ID } from "./rockchip-usb";
 import { MTK_AGENT_PRODUCT_ID, MTK_BROM_PRODUCT_ID, MTK_PRELOADER_PRODUCT_ID, MTK_VENDOR_ID } from "./mtk-brom";
+import { DOWNLOAD_MODES, isDownloadMode } from "./hardware-protocols";
 import { createUsbSerialDriver, USB_VENDOR_CLASS, usbSerialFamilyFor, usbSerialPickerFilters, usbSerialTransport, type UsbSerialDriver } from "./usb-serial";
 import { TunnelClient } from "./tunnel-client";
 import { parseTunnelMessage } from "./tunnel";
@@ -144,6 +145,10 @@ interface UsbEntry extends RegistryEntryBase {
   stableIdentity: string | null;
   invalidatedReason: string | null;
   needsNewGrant: boolean;
+  /** When this handle was registered or last re-attached; a restart's successor must be newer than the restart. */
+  attachedAt: number;
+  /** When an operation of Cody's own announced it was restarting this unit (`noteDeviceRestart`), until the unit is seen again. */
+  restartedAt?: number;
   rawOpenedBy?: DeviceBridgeConnection;
 }
 
@@ -210,6 +215,15 @@ function usbLikeLabel(kind: "Serial" | "USB", vendorId?: number, productId?: num
   return `${kind} device`;
 }
 
+/** A USB device's name: its product string, else (a boot ROM has none) the chip of the download mode its interfaces name, else its ids. */
+function usbDeviceLabel(device: USBDevice): string {
+  if (!device.productName) {
+    const download = usbProtocolCandidates(device)?.find((candidate) => isDownloadMode(candidate.protocol));
+    if (download && isDownloadMode(download.protocol)) return DOWNLOAD_MODES[download.protocol].deviceName;
+  }
+  return usbLikeLabel("USB", device.vendorId, device.productId, device.productName);
+}
+
 /** Qualcomm's emergency download mode ("QDLoader 9008"). Its interface is the generic vendor class 0xff/0xff/0xff that a great many
  * unrelated devices also use, so for this one protocol the vendor/product pair is what names it. */
 const QUALCOMM_VENDOR_ID = 0x05c6;
@@ -264,7 +278,8 @@ function deriveDeviceInfo(id: string, entry: RegistryEntry): DeviceInfo {
   }
   if (entry.kind === "usb") {
     const protocolCandidates = usbProtocolCandidates(entry.device);
-    return { ...base, kind: "usb", open: entry.device.opened, ...(protocolCandidates ? { protocolCandidates } : {}) };
+    const gone = entry.needsNewGrant ? { gone: restartedRecently(entry) ? "restarted" as const : "unplugged" as const } : {};
+    return { ...base, kind: "usb", open: entry.device.opened, ...gone, ...(protocolCandidates ? { protocolCandidates } : {}) };
   }
   return { ...base, kind: "ble", open: entry.server?.connected ?? false, services: [...entry.services.keys()], requestedServices: entry.requestedServices, ...(entry.gatt.length > 0 ? { gatt: entry.gatt } : {}) };
 }
@@ -273,6 +288,40 @@ function listDeviceInfos(sessionId?: string): DeviceInfo[] {
   return [...registry.entries()]
     .filter(([id]) => sessionId === undefined || deviceLeases.owns(sessionId, id))
     .map(([id, entry]) => deriveDeviceInfo(id, entry));
+}
+
+/**
+ * How long after Cody restarted a unit (an operation's `expectDeviceRestart`) its dead entry still counts as "restarted"
+ * and may be retired for the entry the unit comes back as. A person re-granting the new mode by hand needs more than the
+ * operation's own window.
+ */
+const RESTART_HANDOFF_MS = 5 * 60_000;
+
+function restartedRecently(entry: UsbEntry, now = Date.now()): boolean {
+  return entry.restartedAt !== undefined && now - entry.restartedAt <= RESTART_HANDOFF_MS;
+}
+
+/**
+ * A unit Cody restarted comes back as a NEW USB device (another product id: MaskROM -> loader, bootloader -> app), which the
+ * browser grants under a new id. The old entry is dead and its handle will never answer again, so once the new one is listed
+ * the old one goes: one card per tablet. The dead entry is retired only when it was Cody's own restart (never a plain unplug:
+ * that card stays so the person can see it), the successor is live, was attached after the restart, has the same vendor and
+ * a compatible serial number (either side without one, or equal), and no operation still holds the dead entry. No trust or
+ * grant moves: the successor was granted, and is trusted, on its own. Returns the retired ids.
+ */
+function retireRestartedUsbEntries(isBusy: (id: string) => boolean): string[] {
+  const now = Date.now();
+  const retired: string[] = [];
+  for (const [id, entry] of registry) {
+    if (entry.kind !== "usb" || !entry.needsNewGrant || entry.restartedAt === undefined || !restartedRecently(entry, now) || isBusy(id)) continue;
+    const successor = [...registry.values()].some((other) => other.kind === "usb" && other !== entry && !other.needsNewGrant
+      && other.attachedAt >= entry.restartedAt! && other.vendorId === entry.vendorId
+      && (!entry.serialNumber || !other.serialNumber || entry.serialNumber === other.serialNumber));
+    if (!successor) continue;
+    registry.delete(id);
+    retired.push(id);
+  }
+  return retired;
 }
 
 function getSerialEntry(id: string): SerialEntry {
@@ -379,10 +428,14 @@ function registerUsbDevice(device: USBDevice, observedGeneration = nextUsbGenera
         existing.device = device;
         existing.generation = ++nextUsbGeneration;
         existing.rawOpenedBy = undefined;
+        existing.attachedAt = Date.now();
       }
       if (existing.attachment.signal.aborted) existing.attachment = new AbortController();
+      if (existing.needsNewGrant) existing.attachedAt = Date.now();
       existing.invalidatedReason = null;
       existing.needsNewGrant = false;
+      // The unit is back under this identity: the restart is over, so a later unplug is only an unplug.
+      existing.restartedAt = undefined;
       return deriveDeviceInfo(replacementId, existing);
     }
   }
@@ -395,7 +448,8 @@ function registerUsbDevice(device: USBDevice, observedGeneration = nextUsbGenera
       stableIdentity: identity,
       invalidatedReason: null,
       needsNewGrant: false,
-      label: usbLikeLabel("USB", device.vendorId, device.productId, device.productName),
+      attachedAt: Date.now(),
+      label: usbDeviceLabel(device),
       vendorId: device.vendorId,
       productId: device.productId,
       serialNumber: device.serialNumber ?? undefined,
@@ -1576,7 +1630,11 @@ export class DeviceBridgeConnection implements PageOperationBridge {
     this.operationUnsubscribe?.();
     this.trustRegistration?.();
     this.operationDelegate = delegate;
-    this.operationUnsubscribe = delegate.manager.subscribe(() => evictIdleDeviceConnection(this.sessionId));
+    this.operationUnsubscribe = delegate.manager.subscribe(() => {
+      evictIdleDeviceConnection(this.sessionId);
+      // An operation that ended may have been the last thing holding a dead entry Cody restarted.
+      if (this.retireRestarted()) this.refresh();
+    });
     // The chat that owns this session finds the device's trust questions through the hub, never through this connection.
     this.trustRegistration = deviceTrustHub.register(this.sessionId, delegate.manager);
     if (this.snapshot.attached) delegate.snapshot(this);
@@ -1620,8 +1678,29 @@ export class DeviceBridgeConnection implements PageOperationBridge {
   }
 
   private refresh(): void {
+    this.retireRestarted();
     this.setSnapshot({ devices: listDeviceInfos(this.sessionId) });
     this.sendDevices();
+  }
+
+  /** Drops the dead entries of units Cody restarted whose new USB device is now listed (see `retireRestartedUsbEntries`); true when the list changed. */
+  private retireRestarted(): boolean {
+    const retired = retireRestartedUsbEntries((id) => deviceLeases.isBorrowed(id));
+    for (const id of retired) {
+      this.lifecycleUnsubs.get(id)?.();
+      this.lifecycleUnsubs.delete(id);
+      deviceLeases.releaseGoneDevice(id);
+    }
+    return retired.length > 0;
+  }
+
+  /** `HardwareTransportProvider.noteDeviceRestart`: the entry is marked so that its dead handle is retired once the unit is back as another device. */
+  noteDeviceRestart(deviceId: string): () => void {
+    const entry = registry.get(deviceId);
+    if (entry?.kind !== "usb") return () => {};
+    entry.restartedAt = Date.now();
+    // The restart did not take the device off the bus (an adbd restart): it is not a restart any more.
+    return () => { if (!entry.needsNewGrant) entry.restartedAt = undefined; };
   }
 
   start(): void {
@@ -1787,7 +1866,7 @@ export class DeviceBridgeConnection implements PageOperationBridge {
     socket.onopen = () => {
       this.reconnectAttempt = 0;
       this.setSnapshot({ attached: true, error: null });
-      this.send({ type: "hello", capabilities: this.capabilities, devices: listDeviceInfos(this.sessionId) });
+      this.send({ type: "hello", capabilities: this.capabilities, devices: this.liveDeviceInfos() });
       this.operationDelegate?.snapshot(this);
     };
     socket.onmessage = (event) => { if (this.socket === socket) void this.handleMessage(event); };
@@ -1830,8 +1909,13 @@ export class DeviceBridgeConnection implements PageOperationBridge {
     if (this.socket && this.socket.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(frame));
   }
 
+  /** What the server (and so the agent) is told is on this page: a dead entry is not a device it could use. */
+  private liveDeviceInfos(): DeviceInfo[] {
+    return listDeviceInfos(this.sessionId).filter((device) => device.gone === undefined);
+  }
+
   private sendDevices(): void {
-    this.send({ type: "devices", devices: listDeviceInfos(this.sessionId) });
+    this.send({ type: "devices", devices: this.liveDeviceInfos() });
   }
 
   private sendData(key: string, bytes: Uint8Array): void {
@@ -1975,6 +2059,7 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         this.lifecycleUnsubs.delete(id);
         if (!deviceLeases.isBorrowed(id)) deviceLeases.releaseGoneDevice(id);
         this.send({ type: "gone", deviceId: id, reason });
+        this.retireRestarted();
         this.setSnapshot({ devices: listDeviceInfos(this.sessionId) });
       },
       onChanged: () => this.refresh(),

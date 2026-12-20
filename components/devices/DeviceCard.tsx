@@ -214,7 +214,17 @@ export function deviceStateWord(device: DeviceInfo, operations: readonly DeviceO
   if (operations.some((operation) => operation.state === "awaiting-trust")) return { key: "deviceTrust.stateAwaiting", tone: "warn" };
   if (operations.some((operation) => operation.state === "countdown")) return { key: "deviceTrust.stateCountdown" };
   if (operations.some((operation) => !isTerminalState(operation.state))) return { key: "devices.operationStateRunning" };
+  if (device.gone) return { key: device.gone === "restarted" ? "devices.stateRestarted" : "devices.stateUnplugged" };
   return { key: device.open ? "devices.stateInUse" : "devices.stateReady" };
+}
+
+/**
+ * A USB device that left the bus and has nothing running on it: it can no longer be used, so its card offers no actions (only
+ * Forget and Disconnect). While an operation still runs on it the card stays whole: a restart is in progress and the
+ * operation's own forms and results must not vanish under it.
+ */
+export function deviceIsGone(device: DeviceInfo, operations: readonly DeviceOperationSnapshot[]): boolean {
+  return device.gone !== undefined && operations.every((operation) => isTerminalState(operation.state));
 }
 
 /** One granted device: who it is and what it is doing in one header, then only the actions its mode supports. */
@@ -236,6 +246,7 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
   const tab = selected && groups.includes(selected) ? selected : groups[0];
   const label = modeLabel(mode, operations, t);
   const state = deviceStateWord(device, operations);
+  const gone = deviceIsGone(device, operations);
 
   const adbCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "adb") ?? [];
   const fastbootCandidates = device.protocolCandidates?.filter((candidate) => candidate.protocol === "fastboot") ?? [];
@@ -335,6 +346,7 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
       : []),
     { id: "disconnect", label: t("devices.disconnectLabel", { label: device.label }), icon: <Unplug size={16} />, tone: "danger", onSelect: onDisconnect },
   ];
+  const goneNotice = device.gone === "restarted" ? t("devices.goneRestarted") : t("devices.goneUnplugged");
   const bodyId = `${baseId}-body`;
   const tabId = (group: ActionGroup) => `${baseId}-tab-${group}`;
   const panelId = (group: ActionGroup) => `${baseId}-panel-${group}`;
@@ -355,14 +367,15 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
 
       {/* Closed only hides: a terminal or form keeps its state and its running operation. */}
       <div id={bodyId} hidden={!open} style={{ display: open ? "flex" : "none", flexDirection: "column", gap: 12, minWidth: 0 }}>
-        {hint && <Notice tone="warning">{t("devices.hintNoSerial")}</Notice>}
+        {gone && <Notice>{goneNotice}</Notice>}
+        {!gone && hint && <Notice tone="warning">{t("devices.hintNoSerial")}</Notice>}
         {device.kind === "ble" && <Notice>{t("devices.bleAgentOnly")}</Notice>}
-        {mode.id === "unknown-usb" && <Notice tone="warning">{t("devices.modeUnknownHint")}</Notice>}
-        {activity?.lastError && <ActivityLine activity={activity} />}
+        {!gone && mode.id === "unknown-usb" && <Notice tone="warning">{t("devices.modeUnknownHint")}</Notice>}
+        {!gone && activity?.lastError && <ActivityLine activity={activity} />}
         {forgetError && <Notice tone="error" role="alert">{forgetError}</Notice>}
-        {!manager && <Notice>{t("devices.operationsUnavailable")}</Notice>}
+        {!gone && !manager && <Notice>{t("devices.operationsUnavailable")}</Notice>}
 
-        {manager && downloadModes.map((download) => (
+        {!gone && manager && downloadModes.map((download) => (
           <DownloadModeCard
             key={download.protocol}
             protocol={download.protocol}
@@ -377,8 +390,8 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
           />
         ))}
 
-        {groups.length > 1 && tab && <TabStrip label={t("devices.actionsFor", { device: device.label })} groups={groups} tab={tab} onSelect={setSelected} idFor={tabId} panelFor={panelId} />}
-        {groups.map((group) => (
+        {!gone && groups.length > 1 && tab && <TabStrip label={t("devices.actionsFor", { device: device.label })} groups={groups} tab={tab} onSelect={setSelected} idFor={tabId} panelFor={panelId} />}
+        {!gone && groups.map((group) => (
           <div
             key={group}
             id={panelId(group)}
@@ -397,13 +410,13 @@ export function DeviceCard({ sessionId, manager, device, activity, operations, s
           <Facts device={device} mode={mode} t={t} />
           {activity && <ActivityLine activity={activity} />}
           {device.kind !== "ble" && <TrustDetails level={level} onForget={() => void forget()} busy={forgetBusy} error={forgetError} device={device} t={t} />}
-          {device.kind !== "ble" && manager && protocols.some((protocol) => formActions("overview", protocol).length > 0) && (
+          {!gone && device.kind !== "ble" && manager && protocols.some((protocol) => formActions("overview", protocol).length > 0) && (
             <section aria-label={t("devices.action.detect")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <h4 style={sectionHeadingStyle}>{t("devices.identifyTitle")}</h4>
               {form("overview", protocols)}
             </section>
           )}
-          {device.kind !== "ble" && mode.id !== "unknown-usb" && (
+          {!gone && device.kind !== "ble" && mode.id !== "unknown-usb" && (
             <Disclosure summary={t("devices.advanced")}>
               <div style={{ fontSize: 12, lineHeight: 1.45, color: "var(--text-muted)" }}>{t("devices.showAllProtocolsHint")}</div>
               <div><Button pressed={showAll} onClick={() => setShowAll((current) => !current)}>{showAll ? t("devices.showAllProtocolsOn") : t("devices.showAllProtocolsOff")}</Button></div>

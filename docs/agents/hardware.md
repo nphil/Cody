@@ -53,6 +53,22 @@ Fastboot `DATA` lengths are eight ASCII hex digits, optionally followed by one N
   USB handles, not the new host's handles. Raw USB setup is bounded (15
   seconds); raw USB IN/control-IN calls are bounded (five seconds by default)
   and an expired connection is invalidated.
+- **One tablet, one card.** A USB entry whose device left the bus is kept (the
+  registry marks it `needsNewGrant`) and `DeviceInfo.gone` says why:
+  `restarted` when an operation of Cody's own announced the restart
+  (`expectDeviceRestart` -> `HardwareTransportProvider.noteDeviceRestart`),
+  else `unplugged`. `DeviceCard` shows "Unplugged" / "Restarted in another
+  mode", never "Ready", and no actions (Forget and Disconnect only), unless an
+  operation still runs on it. When the unit comes back as another USB device,
+  `retireRestartedUsbEntries` (`client.ts`) drops the dead restarted entry once
+  no operation holds it and a live entry of the same vendor, with a compatible
+  serial (either side without one, or equal), was attached after the restart
+  (5 min window). A plain unplug is never retired. Trust and grants never move
+  between the two: the new entry is granted, and asked, on its own. The page
+  tells the server only the live entries. A USB device with no product string
+  in a download mode is named for its chip (`DOWNLOAD_MODES[..].deviceName`,
+  chosen in `client.ts` `usbDeviceLabel`), not by its USB ids. Tests:
+  `usb-restart-handoff.test.mjs`, `components/DeviceActivity.test.mjs`.
 - **Use the raw tools only for discovery or a protocol Cody does not implement.**
   `device_open`, `device_read`, `device_write`, `device_close`,
   `usb_transfer`, and `ble_gatt` are available after a grant. Opening USB
