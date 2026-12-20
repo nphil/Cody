@@ -12,6 +12,8 @@ import { elicitationCard, elicitationContent, type ElicitationCard } from "./acp
 import { AcpHistoryBuilder } from "./acp-replay";
 import { writeEngineTranscript } from "./engine-transcript-cache";
 import { EngineCommandError } from "./errors";
+import { approvalEnv } from "../approvals/access";
+import { replayApprovals } from "../approvals/broker";
 import { engineChildEnv } from "./provider-keys";
 import { BrowserHostCalls, type BrowserToolResult } from "../browser-host-calls";
 import { recordEngineChatUsage } from "../statistics/engine-usage";
@@ -750,6 +752,8 @@ export class AcpEngineSession implements EngineSession {
     this.listeners.push(listener);
     // A page that attaches while a question is open (a reload, a second tab) is shown the card again, as omp does for its dialogs.
     for (const pending of this.pendingElicitations.values()) listener(pending.event);
+    // A one-tap approval still waiting (lib/approvals) is shown again too.
+    replayApprovals(this.scratchDir, listener);
     return () => {
       const index = this.listeners.indexOf(listener);
       if (index !== -1) this.listeners.splice(index, 1);
@@ -1048,7 +1052,7 @@ export class AcpEngineSession implements EngineSession {
       // Provider keys saved in Settings ride along with the spec's own
       // variables (lib/harness/provider-keys.ts): the one credential path all
       // five engines share is their environment.
-      env: engineChildEnv(this.spec.env, { timeZone: this.timeZone, scratchDir: this.scratchDir }),
+      env: engineChildEnv({ ...(this.scratchDir ? approvalEnv(this.scratchDir) : {}), ...this.spec.env }, { timeZone: this.timeZone, scratchDir: this.scratchDir, workspace: this.scratchDir ? this.cwd : null, sessionId: this._sessionId }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;

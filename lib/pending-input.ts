@@ -1,6 +1,7 @@
 import type { AskAnswer } from "@/lib/ask-dialog";
 import type { HtmlFormData } from "@/lib/ask-form";
 import type { AskWalkView } from "@/lib/ask-walk";
+import type { ApprovalCard } from "@/lib/approvals/card";
 import type { DeviceTrustRequest } from "@/lib/devices/trust";
 import type { AgentPermissionRequest } from "@/lib/permission-request";
 import type { OutboxImage } from "@/lib/outbox";
@@ -43,13 +44,15 @@ export type PendingInput =
   | { kind: "extension"; request: ExtensionDialogRequest; fromAsk?: boolean }
   | { kind: "permission"; request: AgentPermissionRequest }
   | { kind: "refusal"; decision: RefusalDecision }
-  | { kind: "device-trust"; request: DeviceTrustRequest };
+  | { kind: "device-trust"; request: DeviceTrustRequest }
+  | { kind: "approval"; request: ApprovalCard };
 
 export type PendingInputResponse =
   | { kind: "extension"; response: ExtensionDialogResponse }
   | { kind: "permission"; optionId: string }
   | { kind: "refusal"; choice: "rewind" | "continue" | "keep"; remember?: boolean }
-  | { kind: "device-trust"; allow: boolean; remember?: boolean };
+  | { kind: "device-trust"; allow: boolean; remember?: boolean }
+  | { kind: "approval"; approved: boolean };
 
 /** A message handed back to the composer: a rewound (declined) message, or
  *  queued messages taken back for editing or returned by Stop. */

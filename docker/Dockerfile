@@ -275,6 +275,40 @@ COPY docker/worker/cody-worker /usr/local/bin/cody-worker
 COPY docker/worker/listen.py /usr/local/lib/cody-worker/listen.py
 RUN chmod 0755 /usr/local/bin/cody-worker /usr/local/lib/cody-worker/listen.py
 
+# Delete guard (docs/agents/safety.md): rm, find, rsync and git are replaced by small wrappers that apply
+# Cody's protected-path and trash rules (docker/guard/cody_guard.py) and then run the REAL binary, kept
+# beside them as /usr/lib/cody-guard/<name>.real through dpkg-divert (so apt upgrades keep the diversion).
+# A system sitecustomize hook covers Python (shutil.rmtree, os.remove, shell strings with empty variables):
+# /usr/lib/python3.11/sitecustomize.py is a link to /etc/python3.11/sitecustomize.py, so it runs in every
+# Python that uses the system's, venvs and omp's kernel included. The build fails if any copy of the four
+# tools in the usual folders is not the wrapper (busybox, a second copy, a changed layout).
+COPY docker/guard /tmp/cody-guard-src
+RUN set -eu; \
+  G=/usr/lib/cody-guard; mkdir -p "$G"; \
+  install -m 0644 /tmp/cody-guard-src/cody_guard.py /tmp/cody-guard-src/sitecustomize_cody.py "$G/"; \
+  install -m 0755 /tmp/cody-guard-src/cody-trash /tmp/cody-guard-src/smoke-test.sh "$G/"; \
+  ln -sf "$G/cody-trash" /usr/local/bin/cody-trash; \
+  for pair in rm:coreutils find:findutils rsync:rsync git:git; do \
+    b=${pair%%:*}; pkg=${pair#*:}; \
+    p=$(dpkg -L "$pkg" | grep -E "^/(usr/)?bin/$b\$" | head -n1); \
+    [ -n "$p" ] || { echo "cody-guard: cannot find $b in package $pkg" >&2; exit 1; }; \
+    dpkg-divert --local --rename --divert "$G/$b.real" --add "$p"; \
+    install -m 0755 "/tmp/cody-guard-src/$b" "$p"; \
+  done; \
+  for b in rm find rsync git; do \
+    for d in /bin /usr/bin /usr/local/bin /sbin /usr/sbin; do \
+      [ -e "$d/$b" ] || continue; \
+      head -c 300 "$d/$b" | grep -q 'Cody' || { echo "cody-guard: $d/$b is not the guard wrapper" >&2; exit 1; }; \
+    done; \
+    [ -x "$G/$b.real" ] || { echo "cody-guard: $G/$b.real is missing" >&2; exit 1; }; \
+  done; \
+  printf '%s\n' '' '# Cody delete guard (docker/guard): must never stop Python from starting.' 'try:' '    import sys as _cg_sys' \
+    '    _cg_sys.path.append("/usr/lib/cody-guard")' '    try:' '        import sitecustomize_cody' '    finally:' \
+    '        _cg_sys.path.remove("/usr/lib/cody-guard")' 'except Exception:' '    pass' >> /etc/python3.11/sitecustomize.py; \
+  python3 -m compileall -q "$G"; \
+  python3 -c 'import sys; sys.exit(0)'; \
+  rm -rf /tmp/cody-guard-src
+
 # 30177 = WebUI (PORT env), 2222 = SSH (CODY_SSH_PORT env; the daemon only
 # starts when CODY_SSH_PASSWORD is set or authorized keys exist — see
 # entrypoint).

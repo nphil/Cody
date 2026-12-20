@@ -6,6 +6,7 @@
 
 ```
 docs/ARCHITECTURE.md              start-here architecture overview: topology, engine seam, life of a message, storage, tools, invariants, where to read next
+docs/backups.md                   backup handover for Natekup: what to keep (state, projects, small extras), the exclude manifest and its glob rules, GET /api/backup/status, why no quiet moment is needed, the RW/Slave snapshot mount, USB stopgap, dataset-layout proposal with a safe migration
 lib/docs-drift.test.mjs           guard test: cited paths in ARCHITECTURE.md exist, every app/api route is in docs/api.md, every bin/ file and top-level lib/ entry is named in this file
 app/api/
   sessions/route.ts               GET  list all sessions
@@ -23,6 +24,7 @@ app/api/
   agent/[id]/route.ts             GET state | POST any RPC command
   agent/[id]/events/route.ts      GET SSE stream
   agent/[id]/recover-model/route.ts POST {provider, modelId} reopen a chat whose saved model is gone
+  agent/[id]/approval/route.ts    POST {approvalId, approved} the person's tap on a one-tap approval card
   agent/[id]/switch-helper/route.ts POST {subagentId, agent, model, alsoFuture, transcriptPath?} move a running helper to another model (omp only; cancel_subagent + steer note + chat line)
   agent/running/events/route.ts   GET SSE stream of currently-running session ids
   agent/[id]/display/route.ts     POST publish a display request | GET latest (auth-gated)
@@ -169,6 +171,8 @@ app/api/
   machines/worker-check/route.ts  POST {id} (admin) one real check of a saved ssh worker:
                                   reads /etc/cody-worker.json, the work root and the load over ssh;
                                   200 either way, `ok:false` carries a reason code; 429 while 2 run
+  internal/approvals/route.ts     POST the guard's one-tap question (force-push): long-poll up to 10 min, `{approved}`;
+                                  approval-token auth (scratch-folder capability), the chat comes from the token
   internal/workers/route.ts       POST the run_on_worker tool for ACP engines and omp agents, helpers included
                                   (capability-token auth); answers application/x-ndjson: progress, heartbeat, one result
   statistics/route.ts             GET  usage totals, ring tree, timeline, insights
@@ -176,8 +180,15 @@ app/api/
                                    deep dive (?session=)
   ../statistics/page.tsx          the Statistics page
   disk/route.ts                   GET disk meters, largest chat scratch folders, the
+  trash/route.ts                  GET the delete guard's trash; POST restore one entry (admin)
                                    janitor's last run | POST {action:"clean"} (admin)
                                    runs the janitor now | PUT (admin) its settings
+  backup/status/route.ts          GET backup status for Natekup (admin or open instance, no-store):
+                                   last writes, the exclude manifest, snapshot health incl.
+                                   `readable`, trash summary (docs/backups.md)
+  snapshots/route.ts              GET snapshot health (+ `admin`) | GET ?path= the
+                                   earlier versions of a file or folder | POST
+                                   {path, snapshot, mode} restore (docs/agents/safety.md)
   claude-credits/route.ts         GET (omp only) each Claude plan account and its backup
                                   API key, last four only | PUT {accountId, key} /
                                   DELETE {keyId} (admin): "Claude API credits as the
@@ -271,7 +282,22 @@ lib/
     tool.ts            the `forge` host tool definition + handler; omp registers
                        it (lib/rpc-manager.ts) and ACP engines get it through
                        lib/server-host-tools.ts and /api/internal/server-tools
+  backup/              backups for Natekup (docs/backups.md): `cachedir.ts` (writes
+                       the standard CACHEDIR.TAG into folders Cody owns that are
+                       rebuildable), `manifest.ts` (what to keep / exclude, written
+                       to `<agent>/backup-manifest.json` at boot and hourly via
+                       `refreshBackupMetadata`), `status.ts` (`getBackupStatus`,
+                       behind GET /api/backup/status). Nothing here may use `@/`.
+  snapshots/           ZFS "Earlier versions" (docs/agents/safety.md): `roots.ts`
+                       (finds each mount's `.zfs/snapshot`; `CODY_SNAPSHOT_ROOTS`
+                       overrides), `index.ts` (`listVersions`, `restore`,
+                       `getSnapshotHealth`), `access.ts` (admin anywhere on a
+                       snapshotted disk, others inside the allowed file roots),
+                       `tool.ts` (the `restore_from_snapshot` host tool; omp via
+                       lib/rpc-manager.ts, ACP engines via lib/server-host-tools.ts)
   disk/                disk hygiene (see "Disk hygiene" below): `scratch.ts`
+  guard/               the delete guard's Node half (docs/agents/safety.md): `trash.ts` list/restore/prune/`moveToTrash`, `audit.ts` log pruning;
+                       the wrappers, rules and Python hook live in `docker/guard/` (cody_guard.py, rm/find/rsync/git, sitecustomize_cody.py, cody-trash, smoke-test.sh)
                        (per-chat TMPDIR), `janitor.ts` + `sweep.ts` / `walk.ts` /
                        `transcripts.ts` / `mentions.ts` (the hourly cleanup),
                        `gate.ts` (refuse new work at < 5 % free), `status.ts`,
@@ -288,12 +314,20 @@ lib/
                        framing), `ssh.ts` (the ONE fixed sampling loop, the ssh
                        argv, a failure to a reason code), `store.ts`
                        (`cody-machines.json`, 0600, atomic), `sampler.ts`
-                       (collectors and the viewer-driven lifecycle).
+                       (collectors and the viewer-driven lifecycle), `psi.ts` (kernel
+                       pressure from Cody's own cgroup, else /proc/pressure: memory and
+                       disk waits, memory fullness; `currentPressureReason()` is the one
+                       reader run recovery, the worker scheduler and the nudge share;
+                       `psi.test.mjs`).
                        bin/cody-server.js loads sampler.ts to stop it at
                        shutdown, so nothing in here may use `@/`
                        Worker additions: `jobs.ts` (job counts and the newest worker check per
                        machine, on globalThis; imports only a type); `types.ts` also holds WorkerFacts and
                        `checkWorkerFacts`; `store.ts` keeps `worker` and `workerFacts` per ssh machine
+  approvals/           one-tap approvals ("Approvals (force-push)" in docs/agents/safety.md). Nothing here may use `@/`.
+    access.ts          `approvalEnv(scratchDir)` -> `CODY_APPROVAL_ENDPOINT` + `CODY_APPROVAL_TOKEN` (own `approval:<scratch key>` capability)
+    broker.ts          server: waiting requests per chat, answered once (tap, 10 min timeout, caller hung up), replay to a late page
+    card.ts            page-safe: card type, frame reader, add/remove/expire helpers
   workers/             `run_on_worker`: heavy commands on another machine ("Workers: heavy jobs on other
                        machines"). Nothing here may use `@/`.
     definition.ts      the tool words the agent reads (pure; the omp extension and bin/cody-display-mcp.js repeat them)
@@ -681,6 +715,7 @@ components/
                       past `markableCount`) and masked (`secret`) inputs.
                       `lib/ask-walk.ts` is the pure logic behind both (tested);
                       `lib/extension-title.ts` splits the header from the body text.
+  OneTapApprovalCard.tsx the guard's one-tap card (Allow once / Don't allow) shown in InputDock
   PermissionRequestCard.tsx one approval an ACP engine is blocked on, shown
                       inside InputDock with the transcript still in view
   ProviderIcon.tsx    vendored brand marks (models.dev logo set + simple-icons for
@@ -706,6 +741,10 @@ components/
                       (opened from SkillsConfig and the System hub's card)
   FileExplorer.tsx    file tree inside sidebar
   FileViewer.tsx      file content in a tab
+  EarlierVersions.tsx "Earlier versions" dialog (list of snapshot copies, "Restore
+                      next to it" / "Replace current") + the viewer's History button
+  SnapshotBanner.tsx  the admin-only quiet strip under the top bar when snapshots
+                      are missing, unreadable or stale (useSnapshotHealth)
   TabBar.tsx          tab bar (Chat + open file tabs)
   SettingsTabs.tsx    now just shared TYPES/constants (SettingsTab,
                       EngineCapabilities, ALL_CAPABILITIES, PlatformInfo,
@@ -778,6 +817,9 @@ components/
                         SchemaSettingsList (the engine's complete schema,
                         chip-grouped, secrets masked), HelperMemoryCard
                         (helper agents' memory limit; logic in helper-memory.ts)
+    BackupsSection.tsx  the System hub's "Backups & undo" card: snapshot health
+                        (`/api/snapshots`) and "Recently deleted" with Restore
+                        (`/api/trash`). Highlight id `backups`
     DiskSection.tsx     the System hub's "Disk space" card (`/api/disk`):
                         meters, largest scratch folders, "Clean idle scratch
                         now", idle-days setting. Highlight id `disk`
@@ -839,6 +881,8 @@ hooks/
                            with the last and while the page is hidden (that is
                            what lets the server stop sampling); reconnects, and a
                            30 s silence watchdog
+  useSnapshotHealth.ts     `GET /api/snapshots` on mount, every 10 min and on page
+                           wake; feeds SnapshotBanner
   useDailyLimit.ts         the daily time limit's one client store (`useDailyLimit`),
                            its actions, and `useDailyLimitTracker` (mounted once in
                            AppShell): counts ACTIVE time only, a timer only inside a

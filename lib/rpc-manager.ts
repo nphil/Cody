@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import path from "path";
 import { getSessionOwner, renameSessionOwner, setSessionOwner } from "./auth/session-owners";
+import { replayApprovals } from "./approvals/broker";
 import { ensureSessionScratch, listSessionScratch, noteScratchAlias, removeScratchDir, removeSessionScratch, touchSessionScratch } from "./disk/scratch";
 import { aliasDisplaySession, publishDisplayRequest } from "./display/bus";
 import { isLoopbackHost } from "./display/ladder";
@@ -23,6 +24,7 @@ import { readNativeSettings } from "./omp/settings-config";
 import { getSidebarChatsDir, getSessionDirNameForCwd } from "./omp/paths";
 import { linkIsolatedAgentDir } from "./omp/isolated-agent-dir";
 import { PREVIEW_SCREENSHOT_TOOL, READ_APP_LOGS_TOOL, findServerTool } from "./server-host-tools";
+import { RESTORE_FROM_SNAPSHOT_TOOL } from "./snapshots/tool";
 import { cacheSessionPath, hasPersistedMessage, invalidateSessionListCache, readPersistedMessage, readSessionHeader } from "./session-reader";
 import { assistantReplyText, replyAsksUser } from "./reply-question";
 import { readRefusalPolicyConfig, writeRefusalPolicyConfig } from "./refusal/config";
@@ -413,7 +415,7 @@ READ_APP_LOGS_TOOL,
 // engine commands the composer's own picker sends. Main chats only, for the
 // same schema-budget reason.
 ...MODEL_SWITCH_TOOLS.map(({ handler: _handler, ...tool }) => tool),
-FORGE_HOST_TOOL];
+FORGE_HOST_TOOL, RESTORE_FROM_SNAPSHOT_TOOL];
 // run_on_worker (lib/workers/) and shared_browser (lib/display/) are deliberately
 // NOT host tools: omp offers host tools to the main chat only, while an
 // extension reaches helper agents too (lib/omp/extensions/cody-run-on-worker.ts
@@ -777,7 +779,7 @@ export function buildEngineRpcLaunch(
   }
   if (opts.profile?.systemPromptPath) args.push("--system-prompt", opts.profile.systemPromptPath);
   // Main omp sessions load Cody's extensions: the refusal guard, local-time
-  // context, the HomeLabber gate procedure, the scratch/disk-budget rule, the
+  // context, the HomeLabber gate procedure, the scratch/disk-budget rule, the safety rule, the
   // helper-agent context budget line and the one-time helper model switch (all also inherited by subagents).
   // Resolve them from the package directory, never the launch cwd. The same
   // sessions get Cody's launch defaults (lib/omp/cody-launch-defaults.yml) as
@@ -793,6 +795,7 @@ export function buildEngineRpcLaunch(
       args.push("--extension", path.join(extensions, "cody-local-time.ts"));
       args.push("--extension", path.join(extensions, "cody-homelabber-gate.ts"));
       args.push("--extension", path.join(extensions, "cody-disk-budget.ts"));
+      args.push("--extension", path.join(extensions, "cody-safety-rule.ts"));
       args.push("--extension", path.join(extensions, "cody-context-budget.ts"));
       args.push("--extension", path.join(extensions, "cody-on-demand-mcp.ts"));
       args.push("--extension", path.join(extensions, "cody-agent-switch.ts"));
@@ -2906,7 +2909,7 @@ export class AgentSessionWrapper {
       this.sendHostToolResult({ type: "host_tool_result", id, result: { content: [{ type: "text", text }] } });
       return;
     }
-    // preview_screenshot, read_app_logs and forge: one definition and one handler (lib/server-host-tools.ts), shared with the ACP bridge.
+    // preview_screenshot, read_app_logs, forge and restore_from_snapshot: one definition and one handler (lib/server-host-tools.ts), shared with the ACP bridge.
     const serverTool = findServerTool(toolName);
     if (serverTool) {
       const outcome = await serverTool.run(event.arguments, { sessionId: this._sessionId, cwd: this.cwd, timeZone: this.messageTimeZone });
@@ -3119,6 +3122,8 @@ export class AgentSessionWrapper {
       }
       listener(event);
     }
+    // A one-tap approval still waiting (lib/approvals) is shown again to a page that attaches late.
+    replayApprovals(this._scratchDir, listener);
     return () => {
       const i = this.listeners.indexOf(listener);
       if (i !== -1) this.listeners.splice(i, 1);
@@ -3417,6 +3422,7 @@ export class AgentSessionWrapper {
         launch: this.engine.relaunch(resumable ? sessionFile : "", profile),
         timeZone,
         scratchDir: this._scratchDir,
+        sessionId: this.engine.scratchKey,
         onExit: (exit) => {
           if (this.proc === proc) this.handleProcessExit(exit);
         },
@@ -5025,6 +5031,7 @@ export async function startRpcSession(
       launch,
       timeZone,
       scratchDir,
+      sessionId: scratchKey,
       onExit: (exit) => holder.wrapper?.handleProcessExit(exit),
     });
     const created = new AgentSessionWrapper(proc, cwd, {

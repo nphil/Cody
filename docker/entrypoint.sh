@@ -49,14 +49,62 @@ if [ "${CODY_ALLOW_NO_AUTH:-}" != "1" ]; then
   export CODY_REQUIRE_ACCOUNTS
 fi
 
-mkdir -p "${HOME}" "${PI_CODING_AGENT_DIR}" /workspace
+# ---------------------------------------------------------------------------
+# /data may be half empty at ANY boot: a first start, an appdata restored from
+# a snapshot that predates a folder, a restore of only part of it, a folder
+# deleted by hand. Recovery must never depend on it being whole, so every
+# folder Cody expects is (re)made here, every time, and nothing in this script
+# may stop the boot over something optional. Specifically:
+#   - HOME / agent dir come from the image's ENV, but `set -u` would kill the
+#     boot on an empty one, so they get the same defaults here.
+#   - A folder that cannot be made (volume read-only or full) is a warning, not
+#     an exit: the server still starts and shows the problem in the UI.
+#   - Missing SSH keys, a missing or empty /data/home/.ssh, a damaged SSH host
+#     key, missing engines/toolchains and missing Tailscale state are all fine.
+#     (Tailscale itself is Unraid's hook, which runs BEFORE this script; with
+#     its state lost the hook waits for an interactive login unless the template
+#     passes `--timeout=120s` — docs/unraid.md. Nothing here reads Tailscale.)
+#   - Nothing optional is waited for: no loop, no network call, no timeout.
+HOME="${HOME:-/data/home}"
+PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-/data/agent}"
+export HOME PI_CODING_AGENT_DIR
+
+# _ensure_dir <mode or ""> <dir>...: create each folder (and parents) and, when a
+# mode is given, set it. A path that is a file, or a volume that refuses, is a
+# warning. Always returns 0, so it is safe under `set -e`.
+_ensure_dir() {
+  _mode="$1"
+  shift
+  for _d in "$@"; do
+    if [ -d "${_d}" ] || mkdir -p "${_d}" 2>/dev/null; then
+      if [ -n "${_mode}" ]; then chmod "${_mode}" "${_d}" 2>/dev/null || true; fi
+    else
+      echo "[Cody] WARNING: could not create ${_d} (volume read-only or full, or a file is in the way) — continuing without it"
+    fi
+  done
+  return 0
+}
 
 # Engines installed from the picker (omp, claude, codex, …) land in a
 # persistent npm prefix under /data so they survive image updates; put its
 # bin dir on PATH ahead of the image's own so an updated engine always wins.
 CODY_TOOLS_DIR="${CODY_TOOLS_DIR:-${PI_CODING_AGENT_DIR}/tools}"
 export CODY_TOOLS_DIR
-mkdir -p "${CODY_TOOLS_DIR}/bin"
+
+_ensure_dir "" "${HOME}" "${PI_CODING_AGENT_DIR}" /workspace \
+  "${CODY_TOOLS_DIR}" "${CODY_TOOLS_DIR}/bin" \
+  "${PI_CODING_AGENT_DIR}/sessions" "${PI_CODING_AGENT_DIR}/cody-guard"
+# Private folders: accounts hold password hashes and access tokens, the scratch
+# roots hold per-chat working files, ~/.ssh must be 0700 or sshd refuses it, and
+# the trash holds whatever an agent "deleted".
+_ensure_dir 700 "${CODY_ACCOUNTS_DIR:-${PI_CODING_AGENT_DIR}/cody-accounts}" \
+  "${CODY_DATA_SCRATCH_ROOT:-${PI_CODING_AGENT_DIR}/cody-data-scratch}" \
+  "${CODY_TRASH_DIR:-/data/.cody-trash}" \
+  "${HOME}/.ssh"
+if [ -f "${HOME}/.ssh/authorized_keys" ]; then
+  chmod 600 "${HOME}/.ssh/authorized_keys" 2>/dev/null || true
+fi
+
 PATH="${CODY_TOOLS_DIR}/bin:${PATH}"
 export PATH
 
@@ -108,28 +156,45 @@ EOF
 # (root password login) and/or authorized keys at /data/home/.ssh. Host keys
 # persist under /data/ssh so clients like Termius do not see a changed
 # identity after every image update.
-SSH_AUTH_KEYS="${HOME}/.ssh/authorized_keys"
-if [ -n "${CODY_SSH_PASSWORD:-}" ] || [ -s "${SSH_AUTH_KEYS}" ]; then
-  mkdir -p /data/ssh "${HOME}/.ssh"
-  chmod 700 "${HOME}/.ssh"
-  if [ ! -f /data/ssh/ssh_host_ed25519_key ]; then
-    ssh-keygen -q -t ed25519 -N "" -f /data/ssh/ssh_host_ed25519_key
+#
+# SSH is optional, so nothing in bringing it up may end the boot. The body is a
+# function called from an `if`, where `set -e` does not apply, so every step that
+# matters says `|| return 1` explicitly; a failure prints one warning and the
+# server starts without SSH. A host key left empty or half-written by an
+# interrupted restore is moved aside and regenerated (sshd refuses to start on a
+# broken key, and a loose key mode).
+_start_sshd() {
+  mkdir -p /data/ssh "${HOME}/.ssh" || return 1
+  chmod 700 "${HOME}/.ssh" || return 1
+  if [ ! -s /data/ssh/ssh_host_ed25519_key ]; then
+    if [ -e /data/ssh/ssh_host_ed25519_key ]; then
+      mv -f /data/ssh/ssh_host_ed25519_key "/data/ssh/ssh_host_ed25519_key.broken-$$" || return 1
+    fi
+    ssh-keygen -q -t ed25519 -N "" -f /data/ssh/ssh_host_ed25519_key || return 1
   fi
+  chmod 600 /data/ssh/ssh_host_ed25519_key || return 1
   if [ -n "${CODY_SSH_PASSWORD:-}" ]; then
-    echo "root:${CODY_SSH_PASSWORD}" | chpasswd
+    echo "root:${CODY_SSH_PASSWORD}" | chpasswd || return 1
     SSH_PASSWORD_AUTH=yes
   else
     SSH_PASSWORD_AUTH=no
   fi
-  mkdir -p /etc/ssh/sshd_config.d
-  cat > /etc/ssh/sshd_config.d/cody.conf <<EOF
+  mkdir -p /etc/ssh/sshd_config.d || return 1
+  cat > /etc/ssh/sshd_config.d/cody.conf <<EOF || return 1
 Port ${CODY_SSH_PORT:-2222}
 HostKey /data/ssh/ssh_host_ed25519_key
 PermitRootLogin yes
 PasswordAuthentication ${SSH_PASSWORD_AUTH}
 EOF
-  /usr/sbin/sshd
+  /usr/sbin/sshd || return 1
   echo "[Cody] SSH ready on port ${CODY_SSH_PORT:-2222} (password auth: ${SSH_PASSWORD_AUTH})"
+}
+
+SSH_AUTH_KEYS="${HOME}/.ssh/authorized_keys"
+if [ -n "${CODY_SSH_PASSWORD:-}" ] || [ -s "${SSH_AUTH_KEYS}" ]; then
+  if ! _start_sshd; then
+    echo "[Cody] WARNING: SSH could not be started — continuing without it. Check /data/ssh and the SSH password / authorized_keys settings."
+  fi
 else
   echo "[Cody] SSH disabled — set CODY_SSH_PASSWORD or add keys to /data/home/.ssh/authorized_keys"
 fi

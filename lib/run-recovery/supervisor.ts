@@ -3,6 +3,7 @@ import { publishEngineCrash } from "../engine-crash-events";
 import type { EngineCrashNotice, EngineCrashRecovery } from "../engine-crash";
 import { readEnv } from "../env";
 import { checkDiskForNewTurn, type DiskGateRefusal } from "../disk/gate";
+import { currentPressureReason } from "../machines/psi";
 import type { EngineEvent, EngineSession } from "../harness/types";
 import { interactiveOnlyRefusal } from "../interactive-only";
 import { sendNotification, type NotificationDraft } from "../notifications/dispatch";
@@ -88,6 +89,8 @@ export interface RunRecoveryDeps {
   sleep: (ms: number) => Promise<void>;
   /** Why a new turn may not start right now (a disk is almost full), or null. */
   diskRefusal: () => DiskGateRefusal | null;
+  /** Why the server is struggling right now (memory, disk waits), or null. The boot resume waits for null before each chat. */
+  pressureReason: () => string | null;
   limits: RunRecoveryLimits;
 }
 
@@ -173,6 +176,7 @@ function liveDeps(): RunRecoveryDeps {
     enabled: () => readEnv("RUN_RECOVERY")?.trim() !== "0",
     schedule: liveSchedule,
     diskRefusal: checkDiskForNewTurn,
+    pressureReason: currentPressureReason,
     sleep: liveSleep,
     limits: { ...RUN_RECOVERY_LIMITS },
   };
@@ -785,31 +789,71 @@ function announceServerRestart(sessionId: string, recovery: EngineCrashRecovery,
 }
 
 /**
+ * The gentle part of the boot resume: before a chat's engine is started, wait
+ * until (a) the chat resumed just before has finished its run, or
+ * `resumeSettleMs` passed, and (b) the server is not struggling: no memory or
+ * disk-wait pressure (lib/machines/psi.ts) and no full disk. The look repeats
+ * every `resumePollMs`. All the chats together wait at most
+ * `resumeHealthMaxWaitMs` for (b): a server that stays loaded for an hour is
+ * the new normal, and a cut-off run must not wait for ever, so after that only
+ * (a) holds a chat back. A full disk is not waited out here: the recovery
+ * itself postpones to the watchdog. Waits are counted in sleeps, not clock
+ * reads, so a fake clock cannot hang it. Returns false when the supervisor was
+ * stopped or the server is shutting down.
+ */
+async function waitForRoomToResume(state: RunRecoveryState, generation: number, previousId: string | null, budget: { healthWaitedMs: number }): Promise<boolean> {
+  const { deps } = state;
+  const { resumeSettleMs, resumePollMs, resumeHealthMaxWaitMs } = deps.limits;
+  const stopped = () => state.generation !== generation || deps.isShuttingDown();
+  let settledMs = 0;
+  if (previousId && isWorkingNow(state, previousId)) {
+    console.warn(`[run-recovery] waiting for chat ${previousId} to finish its resumed run before starting the next chat`);
+    while (isWorkingNow(state, previousId) && settledMs < resumeSettleMs) {
+      await deps.sleep(resumePollMs);
+      settledMs += resumePollMs;
+      if (stopped()) return false;
+    }
+  }
+  let warned = false;
+  for (;;) {
+    const reason = deps.pressureReason() ?? deps.diskRefusal()?.message ?? null;
+    if (!reason || budget.healthWaitedMs >= resumeHealthMaxWaitMs) {
+      if (reason) console.warn(`[run-recovery] the server is still struggling (${reason}) after waiting ${Math.round(budget.healthWaitedMs / 60_000)} minutes, so the resume goes on`);
+      return !stopped();
+    }
+    if (!warned) {
+      warned = true;
+      console.warn(`[run-recovery] holding back the resume of the next chat until the server is calm: ${reason}`);
+    }
+    await deps.sleep(resumePollMs);
+    budget.healthWaitedMs += resumePollMs;
+    if (stopped()) return false;
+  }
+}
+
+/**
  * At boot: every run the journal still holds was cut off by the restart.
- * Resume the recent ones, one chat at a time, and say so about the rest. A
- * chat that is already working again (somebody opened it in the first seconds)
- * is left alone. Returns how many were resumed.
+ * Resume the recent ones, ONE chat at a time and only when the server has room
+ * (`waitForRoomToResume`), and say so about the rest. A chat that is already
+ * working again (somebody opened it in the first seconds) is left alone.
+ * Returns how many were resumed.
  */
 async function resumeInterrupted(state: RunRecoveryState): Promise<number> {
   const { deps } = state;
   if (!deps.enabled()) return 0;
   const generation = state.generation;
   const runs = safely(state, "journal", () => journal.listRuns()) ?? [];
-  let resumed = 0;
-  let acted = false;
+  const toResume: string[] = [];
+  const causes = new Map<string, RunCause>();
+  // Every chat's own record of why its engine is gone is written now, so none of them sits silent through the waits. Nothing is started here.
   for (const entry of runs) {
-    if (state.generation !== generation) break;
+    if (state.generation !== generation) return 0;
     if (isWorkingNow(state, entry.sessionId)) continue;
-    // One chat at a time, a little apart: each one starts an engine.
-    if (acted) await deps.sleep(deps.limits.bootSpacingMs);
-    if (state.generation !== generation) break;
-    acted = true;
     try {
       const now = deps.now();
       const history = journal.recentRecoveries(entry, now, deps.limits.recoveryWindowMs);
       const tooOld = now - entry.updatedAt > deps.limits.bootMaxAgeMs;
       const capped = history.length >= deps.limits.maxRecoveries;
-      // The chat's own record of why its engine is gone: written before the resume, so the line sits above whatever the resume says.
       announceServerRestart(entry.sessionId, tooOld ? "manual" : capped ? "gave_up" : "automatic", now);
       if (tooOld) {
         safely(state, "journal", () => journal.endRun(entry.sessionId, now));
@@ -817,12 +861,25 @@ async function resumeInterrupted(state: RunRecoveryState): Promise<number> {
       } else if (capped) {
         await giveUp(state, entry.sessionId, history.length, undefined);
       } else {
-        const result = await recoverRun(state, {
-          sessionId: entry.sessionId,
-          cause: { kind: "restart", restartedAt: state.bootAt, lastActivityAt: entry.updatedAt },
-        });
-        if (result === "recovered") resumed += 1;
+        toResume.push(entry.sessionId);
+        causes.set(entry.sessionId, { kind: "restart", restartedAt: state.bootAt, lastActivityAt: entry.updatedAt });
       }
+    } catch (error) {
+      warnThrottled(state, "resuming a chat", error);
+    }
+  }
+  let resumed = 0;
+  let previousId: string | null = null;
+  const budget = { healthWaitedMs: 0 };
+  for (const sessionId of toResume) {
+    if (state.generation !== generation) break;
+    try {
+      if (!(await waitForRoomToResume(state, generation, previousId, budget))) break;
+      // Somebody may have opened it while this waited.
+      if (isWorkingNow(state, sessionId)) continue;
+      previousId = sessionId;
+      const result = await recoverRun(state, { sessionId, cause: causes.get(sessionId) as RunCause });
+      if (result === "recovered") resumed += 1;
     } catch (error) {
       warnThrottled(state, "resuming a chat", error);
     }

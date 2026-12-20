@@ -1,0 +1,8 @@
+#!/bin/sh
+# Cody guard: only `git push` needs a look (force-push asks the owner); everything else runs the real git at once.
+for a; do
+  case $a in
+    push) exec ${CODY_GUARD_PYTHON:-/usr/bin/python3} -sSE -c 'import sys;sys.path.insert(0,sys.argv[1]);import cody_guard;sys.exit(cody_guard.main(sys.argv[1:]))' "${CODY_GUARD_DIR:-/usr/lib/cody-guard}" git "$@" ;;
+  esac
+done
+exec "${CODY_GUARD_GIT_REAL:-/usr/lib/cody-guard/git.real}" "$@"

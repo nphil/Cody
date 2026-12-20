@@ -47,8 +47,13 @@ model is doing the work.
   happen, not that the server broke.
 - The smoke test is a **contract**, not a formality: it pins the locked
   first boot, first-run admin signup, in-app omp install, Basic-Auth
-  compatibility, and SSH bring-up. When behavior changes deliberately,
-  update the contract in the same commit.
+  compatibility, SSH bring-up, boot on a half-empty `/data` (missing
+  folders, empty `~/.ssh`, a broken SSH host key — the login page must still
+  be served), and the safety guard's own `/usr/lib/cody-guard/smoke-test.sh`
+  run inside the image. Unraid's Tailscale hook cannot run in CI and is not
+  faked there. When behavior changes deliberately, update the contract in the
+  same commit, in BOTH `.github/workflows/docker.yml` and
+  `.gitea/workflows/docker.yml`.
 - **Versioned releases are container-only** — follow `docs/release.md`
   (version commit + v-tag, or a `docker.yml` dispatch with notes). **npm is
   not a release channel**: Cody is never published there and no workflow may

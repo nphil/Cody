@@ -5,6 +5,7 @@
 Sections in this file:
 - Approval prompts: inline, and the agent owns the buttons
 - HomeLabber approvals in the chat (`lib/homelabber-approval.ts`, `components/HomelabberApproval.tsx`, `/api/homelabber`)
+- The guard's one-tap card (force-push) is a third kind, asked by a script and not by an engine: see "Approvals (force-push)" in [safety.md](safety.md) (`lib/approvals/`, `components/OneTapApprovalCard.tsx`)
 
 ### Approval prompts: inline, and the agent owns the buttons
 - An ACP engine (`lib/harness/acp-session.ts`) can stop mid-turn and ask

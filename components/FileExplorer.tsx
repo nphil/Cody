@@ -11,6 +11,7 @@ import {
   Download,
   Folder,
   FolderOpen,
+  History,
   Loader2,
   MoreHorizontal,
   Pencil,
@@ -22,6 +23,7 @@ import {
 import { getFileIcon } from "./FileIcons";
 import { Tooltip } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
+import { EarlierVersionsDialog } from "./EarlierVersions";
 import { toast } from "./ui/toast";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
@@ -370,6 +372,7 @@ function TreeNode({
   const [renameBusy, setRenameBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [versionsOpen, setVersionsOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const renameCancelRef = useRef(false);
@@ -683,6 +686,10 @@ function TreeNode({
                 <Pencil size={12} strokeWidth={2} aria-hidden="true" />
                 {t("fileExplorer.rename")}
               </FileRowMenuItem>
+              <FileRowMenuItem onClick={(event) => { event.stopPropagation(); setMenuOpen(false); setVersionsOpen(true); }}>
+                <History size={12} strokeWidth={2} aria-hidden="true" />
+                {t("snapshots.earlier")}
+              </FileRowMenuItem>
               <FileRowMenuItem danger onClick={(event) => { event.stopPropagation(); void handleDeleteClick(); }}>
                 <Trash2 size={12} strokeWidth={2} aria-hidden="true" />
                 {t("fileExplorer.delete")}
@@ -691,6 +698,7 @@ function TreeNode({
           </div>
         )}
       </div>
+      {versionsOpen && <EarlierVersionsDialog path={node.fullPath} open={versionsOpen} onOpenChange={setVersionsOpen} onRestored={onMutated} />}
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}

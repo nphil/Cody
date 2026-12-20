@@ -125,6 +125,8 @@ jobs:
           SMOKE_HOST: host.docker.internal
         run: |
           set -euo pipefail
+          # Named volumes made by the half-empty-/data checks below; removed with the container on every exit.
+          SMOKE_VOLS=""
           fail() {
             echo "::error::$1" >&2
             docker logs "$SMOKE_NAME" >&2 || true
@@ -136,6 +138,8 @@ jobs:
             # because the same daemon runs the owner's real containers.
             # 32 of them (112GB) accumulated before this was found.
             docker rm -f -v "$SMOKE_NAME" >/dev/null || true
+            # shellcheck disable=SC2086
+            [ -z "$SMOKE_VOLS" ] || docker volume rm -f $SMOKE_VOLS >/dev/null 2>&1 || true
             exit 1
           }
 
@@ -285,6 +289,12 @@ jobs:
           grep -q '"mimeType":"image/png"' /tmp/shot-body \
             || fail "screenshot support: an ordinary page must capture as PNG ($(head -c 300 /tmp/shot-body))"
 
+          # The safety guard shipped in the image (docker/guard): the guarded rm,
+          # find and rsync wrappers, the git wrapper and the Python hook must
+          # all behave inside the real image, not just in their own unit tests.
+          docker exec "$SMOKE_NAME" /usr/lib/cody-guard/smoke-test.sh \
+            || fail "safety guard: /usr/lib/cody-guard/smoke-test.sh failed inside the image"
+
           # Informational: the settings panel degrades to Cody's own controls
           # when OMP's schema cannot be read, so a miss here is worth seeing in
           # the log but must not block a release.
@@ -324,6 +334,65 @@ jobs:
             || fail "root home was not moved to the persistent /data/home"
           docker rm -f -v "$SMOKE_NAME" >/dev/null || echo "::warning::could not remove $SMOKE_NAME; the post step will"
           echo "password-mode Basic Auth + SSH verified"
+
+          # ------------------------------------------------------------------
+          # Half-empty /data. Recovery after a restore, or a first boot on a
+          # volume that only part of the data was copied into, must still serve
+          # the login page: the entrypoint recreates every folder Cody expects
+          # and never lets anything optional (SSH keys, a broken SSH host key,
+          # engines, toolchains) stop the boot. Volumes are seeded through
+          # `--entrypoint sh`, so the image's own entrypoint has not touched
+          # them when the real boot starts. Named per run, like the container,
+          # because two runs share this host's daemon.
+          #
+          # NOT covered here, and not coverable in CI: Tailscale. Unraid's
+          # per-container Tailscale is a hook on the Unraid host that wraps the
+          # entrypoint at create time; it does not exist in this image, so a
+          # lost-state login wait cannot be reproduced. The template passes
+          # `--timeout=120s` for that (docs/unraid.md).
+          # ------------------------------------------------------------------
+          vol_half="${SMOKE_NAME}-half"
+          vol_ssh="${SMOKE_NAME}-ssh"
+          SMOKE_VOLS="$vol_half $vol_ssh"
+          docker volume create "$vol_half" >/dev/null
+          docker volume create "$vol_ssh" >/dev/null
+
+          # (a) Only a sessions folder and an EMPTY ~/.ssh exist: no tools, no
+          # accounts, no host keys, no scratch, no trash.
+          docker run --rm -v "$vol_half":/data --entrypoint sh cody:smoke -c 'mkdir -p /data/agent/sessions /data/home/.ssh'
+          smoke_start -v "$vol_half":/data
+          wait_ready
+          state=$(curl -s ${SMOKE_BASE}/api/accounts/state || echo '')
+          echo "$state" | grep -q '"firstRun":true' || fail "half-empty /data: /api/accounts/state did not report firstRun (got: $state)"
+          docker exec "$SMOKE_NAME" sh -c 'test -d /data/agent/tools/bin && test -d /data/agent/cody-accounts && test -d /data/agent/cody-guard && test -d /data/home/.ssh && [ "$(stat -c %a /data/home/.ssh)" = 700 ]' \
+            || fail "half-empty /data: the entrypoint did not recreate the folders Cody expects (with ~/.ssh at 0700)"
+          if docker logs "$SMOKE_NAME" 2>&1 | grep -q 'could not create'; then fail "half-empty /data: the entrypoint could not create a folder"; fi
+          signup=$(curl -s -o /tmp/signup-body -w '%{http_code}' \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"smokeadmin","password":"smoke-test-password"}' \
+            ${SMOKE_BASE}/api/accounts/signup || echo 000)
+          [ "$signup" = "201" ] || fail "half-empty /data: first-run signup expected 201, got $signup ($(cat /tmp/signup-body))"
+          docker rm -f -v "$SMOKE_NAME" >/dev/null || fail "half-empty /data: could not remove the smoke container"
+
+          # (b) Nothing but /data/ssh with an EMPTY host key (an interrupted
+          # restore): no agent folder, no home. With an SSH password set, sshd
+          # must come up on a regenerated key and the server must still serve.
+          docker run --rm -v "$vol_ssh":/data --entrypoint sh cody:smoke -c 'mkdir -p /data/ssh && : > /data/ssh/ssh_host_ed25519_key'
+          smoke_start -e CODY_SSH_PASSWORD=smoke-ssh-password -v "$vol_ssh":/data
+          wait_ready
+          banner=$(timeout 5 bash -c 'read -r line < /dev/tcp/${SMOKE_SSH_HOST}/${SMOKE_SSH_PORT}; echo "$line"' || echo '')
+          case "$banner" in
+            SSH-2.0*) ;;
+            *) fail "empty SSH host key: sshd did not answer on ${SMOKE_SSH_HOST}:${SMOKE_SSH_PORT} (banner: '$banner')" ;;
+          esac
+          docker exec "$SMOKE_NAME" test -s /data/ssh/ssh_host_ed25519_key \
+            || fail "empty SSH host key: the key was not regenerated"
+          docker exec "$SMOKE_NAME" test -d /data/agent/tools/bin \
+            || fail "empty SSH host key: a volume with no agent folder did not get one"
+          docker rm -f -v "$SMOKE_NAME" >/dev/null || echo "::warning::could not remove $SMOKE_NAME; the post step will"
+          docker volume rm -f "$vol_half" "$vol_ssh" >/dev/null || echo "::warning::could not remove $vol_half / $vol_ssh"
+          SMOKE_VOLS=""
+          echo "half-empty /data verified (folders recreated, empty ~/.ssh and a broken SSH host key tolerated)"
 
       # A release tag on main's tip moves :latest too, so the update people
       # pull is the release even when the main-branch build of the same

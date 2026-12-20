@@ -40,6 +40,7 @@ import type { ActivityDisplayMode, SessionInfo, SessionTreeNode } from "@/lib/ty
 import type { ChatInputHandle } from "./ChatInput";
 import { ProviderIcon } from "./ProviderIcon";
 import { MachineMeters } from "./machines/MachineMeters";
+import { SnapshotBanner } from "./SnapshotBanner";
 import { MachinesPanel } from "./machines/MachinesPanel";
 import { providerBrand } from "@/lib/provider-brand";
 import type { SessionStatsInfo } from "@/lib/pi-types";
@@ -1976,6 +1977,9 @@ export function AppShell() {
           )}
 
         </div>
+
+        {/* One quiet strip for administrators when the server's snapshots are missing, unreadable or old. */}
+        <SnapshotBanner onOpenDetails={() => openSettings("system", { highlight: "backups" })} />
 
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>

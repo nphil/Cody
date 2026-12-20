@@ -243,6 +243,15 @@ export function createSessionObserver(session: ObservedSession, overrides: Parti
     sendPending(key, make("question", `${from ? `${from} declined this request.` : "The model declined this request."} Open the chat to choose how to continue.`));
   }
 
+  /** A one-tap approval (lib/approvals): no answer button, because a button could be tapped without seeing what it allows. The chat's card answers it. */
+  function onApprovalRequest(event: EngineEvent): void {
+    const card = isRecord(event.approval) ? event.approval : null;
+    const id = card ? asString(card.id) : undefined;
+    const title = card ? asString(card.title) : undefined;
+    if (!id || !title) return;
+    sendPending(`approval:${id}`, make("approval", `${singleLine(title)}\nOpen the chat to allow or refuse.`));
+  }
+
   function onAgentStart(now: number): void {
     // A non-terminal agent_end (a "steer now" hand-off) leaves the run open, so
     // the start that follows continues it rather than beginning another.
@@ -397,6 +406,12 @@ export function createSessionObserver(session: ObservedSession, overrides: Parti
           break;
         case "cody_refusal_decision":
           onRefusalDecision(event);
+          break;
+        case "cody_approval_request":
+          onApprovalRequest(event);
+          break;
+        case "cody_approval_resolved":
+          retract(`approval:${asString(event.id) ?? ""}`);
           break;
         case "cody_run_stopped":
           if (runActive) stoppedByUser = true;

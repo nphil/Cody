@@ -3,6 +3,7 @@ import { createInterface } from "readline";
 import { OMP_BIN_MISSING, resolveOmpBin } from "./omp-cli";
 import { encodeOutboundRpcFrame, RpcFrameDecoder, RpcFrameTooLargeError, type RpcFrameRecord, type RpcProtocolVersion } from "./rpc-frame";
 import { engineChildEnv } from "../harness/provider-keys";
+import { approvalEnv } from "../approvals/access";
 import { sharedBrowserEnv } from "../display/shared-browser-access";
 import { workersEnv } from "../workers/access";
 
@@ -128,6 +129,8 @@ export interface RpcProcessOptions {
    * what its tools throw away lands there. Absent for helpers that run in the
    * server's own temp dir. */
   scratchDir?: string | null;
+  /** The chat's id (or the key its scratch was made under): the child's `CODY_SESSION_ID`, for the delete guard's audit log. */
+  sessionId?: string;
   /** Called for every non-response frame (events, extension UI, subagent frames). */
   onFrame?: (frame: RpcFrame) => void;
   /** Called once when the child exits, after pending commands are rejected. */
@@ -184,7 +187,7 @@ export class RpcProcess {
       cwd: options.cwd,
       // Cody provider credentials, then launch-specific profile/routing data,
       // then an explicit process override supplied by the caller.
-      env: engineChildEnv({ ...(options.scratchDir ? { ...workersEnv(options.scratchDir), ...sharedBrowserEnv(options.scratchDir) } : {}), ...(options.launch?.env ?? {}), ...(options.env ?? {}) }, { timeZone: options.timeZone, scratchDir: options.scratchDir }),
+      env: engineChildEnv({ ...(options.scratchDir ? { ...workersEnv(options.scratchDir), ...sharedBrowserEnv(options.scratchDir), ...approvalEnv(options.scratchDir) } : {}), ...(options.launch?.env ?? {}), ...(options.env ?? {}) }, { timeZone: options.timeZone, scratchDir: options.scratchDir, workspace: options.scratchDir ? options.cwd : null, sessionId: options.sessionId }),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       // On POSIX, omp launches grandchildren (LSP servers, extension subprocesses). Run the

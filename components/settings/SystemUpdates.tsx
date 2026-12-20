@@ -11,6 +11,7 @@ import { PerChatEngines } from "./PerChatEngines";
 import { actionButtonStyle, cardStyle, cardTitleStyle, CommandCard, dimLineStyle, ENGINE_UPDATES_ROUTE, ENGINES_ROUTE, EngineRoster, LoadingLine, mutedLineStyle, Spinner, VersionDelta, type EnginesPayload } from "./EngineRoster";
 import { SettingsHighlightContext } from "./primitives";
 import { DiskSection } from "./DiskSection";
+import { BackupsSection } from "./BackupsSection";
 import { EngineDbSection } from "./EngineDbSection";
 import { ServicesSection } from "./ServicesSection";
 import { MachinesSection } from "./MachinesSection";
@@ -226,6 +227,9 @@ export function SystemUpdates({ capabilities, onOmpUpdateAvailabilityChange }: {
 
       {/* ── Disk space and the clean-up janitor ──────────────────────── */}
       <DiskSection />
+
+      {/* ── Snapshot health, Recently deleted ─────────────────────────── */}
+      <BackupsSection />
 
       {/* ── Background services the agent started ─────────────────────── */}
       <ServicesSection />

@@ -566,10 +566,10 @@ test("with lazy hardware and nothing attached the device tools stay hidden, and 
   }, { lazyDevices: true, hardware: false });
 });
 
-test("preview_screenshot, read_app_logs, forge, recall and retain are on the MCP bridge exactly as the server defines them for omp", async () => {
+test("preview_screenshot, read_app_logs, forge, restore_from_snapshot, recall and retain are on the MCP bridge exactly as the server defines them for omp", async () => {
   await withBridge(async ({ client }) => {
     const bridge = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
-    assert.deepEqual(SERVER_TOOLS.map((tool) => tool.definition.name), ["preview_screenshot", "read_app_logs", "forge", "recall", "retain"]);
+    assert.deepEqual(SERVER_TOOLS.map((tool) => tool.definition.name), ["preview_screenshot", "read_app_logs", "forge", "restore_from_snapshot", "recall", "retain"]);
     for (const { definition } of SERVER_TOOLS) {
       const exposed = bridge.get(definition.name);
       assert.ok(exposed, `${definition.name} is defined for the host but missing from the MCP bridge`);

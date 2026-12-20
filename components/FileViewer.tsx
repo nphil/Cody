@@ -26,6 +26,7 @@ import { resolveLocalFileHref } from "@/lib/file-links";
 import { normalizeDisplayMath, useMarkdownPlugins } from "@/lib/markdown";
 import { markdownCodeRenderer } from "./MarkdownCode";
 import { Tooltip } from "./ui/primitives";
+import { EarlierVersionsButton } from "./EarlierVersions";
 import { DiffView, FILE_CODE_STYLE, FILE_LINE_NUMBER_STYLE } from "./DiffView";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 
@@ -178,10 +179,12 @@ function getFileApiUrl(
   return `/api/files/${encoded}?${searchParams.toString()}`;
 }
 
+/** The viewer's file actions: download, and Earlier versions (from the disk snapshots). */
 function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceSessionId?: string | null }) {
   const { t } = useI18n();
   const label = t("fileViewer.downloadFile");
   return (
+    <>
     <Tooltip content={label}>
       <a
         href={getFileApiUrl(filePath, "download", sourceSessionId)}
@@ -196,6 +199,8 @@ function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceS
         <Download size={14} strokeWidth={2.2} aria-hidden="true" />
       </a>
     </Tooltip>
+    <EarlierVersionsButton path={filePath} />
+    </>
   );
 }
 

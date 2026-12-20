@@ -787,6 +787,7 @@ where the worker shows a project at the same path as on the server).
 | `/api/agent/<id>/events` | GET | **SSE stream** |
 | `/api/agent/<id>/recover-model` | POST | continue a chat whose saved model is gone on another model |
 | `/api/agent/<id>/switch-helper` | POST | move a running helper agent to another model (omp only) |
+| `/api/agent/<id>/approval` | POST | the person's tap on a one-tap approval card (`{approvalId, approved}`) |
 | `/api/agent/<id>/display/events` | GET | SSE of preview/display requests for this chat (same ownership gate as the display socket) |
 | `/api/agent/<id>/bash-output` | GET | tail a long-running command's output |
 | `/api/agent/<id>/display` | GET, POST | the preview/display request for a session |
@@ -898,6 +899,10 @@ gone answers `400` `{"error":"…","code":"model_unrestorable","provider":"…",
 "modelId":"…"}` (omp 18.6.3+ refuses to resume such a chat; 18.4.x silently fell
 back to another model). Nothing was sent. The Cody UI holds the message, shows
 a model picker, and sends it after recovery under the same `clientMessageId`.
+
+### `POST /api/agent/<id>/approval` — Stable
+
+Body `{"approvalId":"…","approved":true|false}` (else `400 invalid_body`). The tap on a one-tap approval card of this chat (what a guard asked through `POST /api/internal/approvals`, see docs/agents/safety.md "Approvals (force-push)"). `{"success":true,"data":{"answered":true}}`; `answered:false` means the card was already gone (answered in another tab, timed out, its caller gave up) or belongs to another chat, which is not an error. The same chat sees the card as `cody_approval_request` `{approval:{id, kind, title, detail, createdAt, expiresAt}}` on its event stream (replayed to every page that attaches while it is open) and `cody_approval_resolved` `{id}` when it settles.
 
 ### `POST /api/agent/<id>/recover-model` — Stable
 
@@ -1057,6 +1062,40 @@ because they are easy to mishandle: `agent_end` with `isTerminal: false` means
 an async delivery will resume the run, so do not clear the running state; and
 `message_end` may arrive for a message you already loaded from the transcript,
 so key on entry id rather than appending blindly.
+
+## Snapshots (earlier versions)
+
+Copies of files and folders from the server's ZFS snapshots (see
+`docs/agents/safety.md`). Signed-in people (or anyone, on an instance with no
+accounts) may call it; an administrator may restore anywhere on a snapshotted
+disk, everyone else only inside the folders the file explorer lets them open.
+All answers are `Cache-Control: no-store`.
+
+### `GET /api/snapshots` — Stable
+
+Snapshot health: `{"visible","readable","count","newestAt","newestName","ageMs","stale","roots":[…],"admin"}`.
+`visible` = at least one snapshot is listed; `readable` = at least one snapshot
+can actually be read from inside Cody (false when the container's mount does not
+carry the snapshot contents); `stale` = the newest is older than 2 hours (or none
+is visible); `admin` = the caller is an administrator (the banner is for them).
+
+### `GET /api/snapshots?path=<absolute path>` — Stable
+
+`{"path","current":{"kind","size","mtimeMs"}|null,"versions":[{"snapshot","takenAt","kind","size","entries?","mtimeMs"}],"readable"}`,
+newest first, at most 200, copies identical to the current one left out.
+Errors: `400 invalid_path`, `404 not_snapshotted` (the path is on a disk with no
+snapshots), `403 access_denied`.
+
+### `POST /api/snapshots` — Stable
+
+Body `{"path","snapshot","mode"?}`; `mode` is `alongside` (default: a new
+`<name>.restored-YYYY-MM-DD_HHMM` next to it), `replace` (the current copy is
+moved to Recently deleted first, `/api/trash`) or `in-place` (only when nothing
+is there). Returns `{"path","mode","snapshot","trashId?","files","bytes"}`.
+Errors: `400 invalid_body | invalid_mode | invalid_path`, `403 access_denied`,
+`404 snapshot_not_found | not_in_snapshot | not_snapshotted`, `409 exists`,
+`500 copy_failed | trash_failed`, `507 too_many_copies`. Nothing is written into
+a snapshot, and a failed restore leaves the current copy untouched.
 
 ## Files
 
@@ -1686,6 +1725,7 @@ Every route under `app/api/` is listed in this document (a test, `lib/docs-drift
 
 | Route | Method | Notes |
 | --- | --- | --- |
+| `/api/backup/status` | GET | backup status for the Natekup handover (`no-store`): `{v, generatedAt, paths, lastWrite[{name,path,exists,mtimeMs}], manifest, manifestOnDisk, snapshots, trash, quietMoment}`. `manifest` is the exclude manifest also written to `<agent>/backup-manifest.json` at boot and hourly (roots to keep, exclude globs, `excludeMarkers:["CACHEDIR.TAG"]`); `snapshots` is `{available:true, visible, readable, count, newestAt, newestName, ageMs, stale, roots}` (`visible` true with `readable` false = `/data` not mounted RW/Slave) or `{available:false, reason}`; `quietMoment.supported` is always false (none needed). Admin session, admin personal access token (`Authorization: Bearer cody_pat_…`) or Basic auth; a member gets 403, no credential 401; open instance allowed; 500 `backup_status_failed`. See `docs/backups.md` |
 | `/api/claude-credits` | GET, PUT, DELETE | the Claude API-key backup behind the Claude plans (keys stay server-side; only ids and last four characters come back); omp only |
 | `/api/cwd/browse` | GET | `?path=` readable sub-directories, for the folder picker; limited to allowed roots |
 | `/api/cwd/mkdir` | POST | `{path, name}` create a directory inside an existing allowed parent |
@@ -1738,6 +1778,7 @@ Every route under `app/api/` is listed in this document (a test, `lib/docs-drift
 | `/api/skills/update` | POST | update a skill |
 | `/api/terminals/<id>/continue` | POST | `{cols?, rows?}` resume an exited terminal |
 | `/api/todo` | GET, POST | the project To-do document (`?cwd=` absolute path, 16 KiB body limit) |
+| `/api/trash` | GET, POST | the delete guard's trash (docs/agents/safety.md), admin: GET lists entries; POST `{id, mode:"in-place"\|"alongside"}` restores one, never overwriting (409 when the old path exists) |
 | `/api/usage` | GET | plan-quota windows per signed-in provider account |
 | `/api/usage/reset-credits` | GET, POST | saved reset credits / spend one |
 | `/api/usage/unblock` | POST | `{provider, accountId}` "Retry now" for an account omp blocked |
@@ -1758,6 +1799,7 @@ Auth model: `proxy.ts` lists them as public (no cookie, no login), so the creden
 | `/api/internal/messaging` | POST | `send_to_chat`, `message_status` |
 | `/api/internal/model-switch` | POST | `switch_model` |
 | `/api/internal/workers` | POST | `run_on_worker` (NDJSON answer) |
+| `/api/internal/approvals` | POST | the one-tap question of a chat (force-push): `Authorization: Bearer $CODY_APPROVAL_TOKEN` (a scratch-folder capability that only this route accepts; the chat comes from it, never the body), body `{kind:"force_push", title, detail}`. A long-poll of up to 10 minutes that answers once: `200 {approved:true}` after the person taps Allow once, else `200 {approved:false, reason}` with `denied`, `timeout`, `client_gone` (the caller hung up), `too_many` (5 cards already open in that chat) or `no_chat` (its engine is not running). `401` a missing, forged or expired token, `403` a valid token of another kind, `400` a bad body. The card shows in the chat whether or not a page is open |
 | `/api/internal/extras` | POST | `load_tools`, `skill` |
 | `/api/internal/server-tools` | POST | `preview_screenshot`, `read_app_logs`, `forge`, `open_url`, `notify`, `open_file` |
 

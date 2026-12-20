@@ -1,0 +1,3 @@
+#!/bin/sh
+# Cody delete guard (docs/agents/safety.md). Every rm goes through the rules in cody_guard.py.
+exec ${CODY_GUARD_PYTHON:-/usr/bin/python3} -sSE -c 'import sys;sys.path.insert(0,sys.argv[1]);import cody_guard;sys.exit(cody_guard.main(sys.argv[1:]))' "${CODY_GUARD_DIR:-/usr/lib/cody-guard}" rm "$@"

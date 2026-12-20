@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { getAgentDir } from "../omp/paths";
+import { tagCacheDir } from "../backup/cachedir";
 import { readEnv } from "../env";
 import { asNumber, isRecord } from "../type-guards";
 import { removeTree } from "./walk";
@@ -147,6 +148,8 @@ function prepareRoot(root: string): void {
   if (!info.isDirectory() || (typeof process.getuid === "function" && info.uid !== process.getuid())) {
     throw new Error("The scratch root is not a directory this process owns.");
   }
+  // Throwaway by definition: tell backup tools to leave it out (lib/backup/cachedir.ts).
+  tagCacheDir(root);
 }
 
 /** A new dir (0700) under a fresh random name. */
@@ -426,6 +429,33 @@ export async function removeDataScratchDir(dir: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Save the per-chat `CODY_*` values of an engine's final environment to `<dir>/.cody-env.json` (0600,
+ * `{ v: 1, env }`): the keys the engine child got that the server's own environment does not already
+ * carry unchanged (the chat's scratch folders, workspace, session id, capability tokens). Python's
+ * sitecustomize hook (docker/guard) restores any of them that are missing in a process, because omp starts
+ * its Python kernel with an allow-list that drops every `CODY_*` variable. Best effort: a write failure
+ * only means the hook has nothing to restore. Rewritten on every engine launch.
+ */
+export function writeScratchEnvFile(dir: string, env: NodeJS.ProcessEnv): void {
+  const values: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (name.startsWith("CODY_") && typeof value === "string" && value !== process.env[name]) values[name] = value;
+  }
+  const target = path.join(dir, ".cody-env.json");
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ v: 1, env: values }), { mode: 0o600 });
+    fs.renameSync(temp, target);
+  } catch {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // nothing more to do
+    }
   }
 }
 

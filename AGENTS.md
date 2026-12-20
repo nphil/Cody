@@ -96,6 +96,7 @@ Every path, one line each; the full descriptions are in `docs/agents/file-map.md
 
 ```
 docs/ARCHITECTURE.md              start-here architecture overview (cited paths are test-checked)
+docs/backups.md                   backup handover for Natekup: what to keep, the manifest, GET /api/backup/status, snapshots, dataset-layout proposal
 lib/docs-drift.test.mjs           fails when docs/ARCHITECTURE.md cites a missing path, a route is absent from docs/api.md, or a bin/ or top-level lib/ entry is absent from docs/agents/file-map.md
 app/api/
   sessions/route.ts  GET list sessions
@@ -176,10 +177,15 @@ app/api/
   machines/test/route.ts  POST ssh sample (admin)
   machines/worker-check/route.ts  POST read a worker's /etc/cody-worker.json over ssh (admin)
   machines/memory/route.ts  GET the week's memory events + jobs per machine in 24 h (any signed-in person)
+  internal/approvals/route.ts  POST the guard's one-tap question (force-push): long-poll, approval-token auth, chat from the token
+  agent/[id]/approval/route.ts  POST the person's tap on that card
   internal/workers/route.ts  POST run_on_worker for ACP engines and omp agents incl. helpers (ndjson progress; capability-token auth, scratch-folder capability for omp)
   statistics/route.ts  GET usage stats / ?session=
   ../statistics/page.tsx  Statistics page
   disk/route.ts  GET disk meters; POST clean, PUT (admin)
+  trash/route.ts  GET the delete guard's trash; POST restore one entry, never overwriting (admin)
+  backup/status/route.ts  GET backup status for Natekup: last writes, the exclude manifest, snapshot health (`readable`), trash (admin or open instance)
+  snapshots/route.ts  GET snapshot health (`admin` flag) / ?path= earlier versions; POST restore (confined; admin or open instance anywhere on a snapshotted disk)
   engine-db/route.ts  GET status / POST check|repair of omp's agent.db (admin, omp only)
   engines/per-chat/route.ts  GET/POST per-chat engines (Antigravity): status, install, update, refresh_models (admin)
   claude-credits/route.ts  GET/PUT/DELETE Claude backup keys (omp, admin)
@@ -220,7 +226,11 @@ lib/
     client.ts  fetch-based client over both hosts
     tool.ts  `forge` host tool (omp via lib/rpc-manager.ts; ACP engines via lib/server-host-tools.ts)
   disk/  disk hygiene: scratch.ts, janitor.ts, sweep.ts, walk.ts, transcripts.ts, mentions.ts, gate.ts, status.ts, settings.ts; no `@/`
-  machines/  top-bar meters + worker state; browser-safe types.ts/present.ts; server only proc.ts, cgroup.ts, ssh.ts, store.ts, sampler.ts, jobs.ts (job counts + checks on globalThis), memory.ts (pure memory rules), memory-store.ts (ledger `cody-worker-memory.json`), memory-watch.ts (this server's cgroup watch + `memoryHigh`); no `@/` (bin/cody-server.js)
+  guard/  delete guard's Node half: trash.ts (list/restore/prune/`moveToTrash`), audit.ts (log pruning); no `@/`. The wrappers and rules are `docker/guard/` (cody_guard.py, rm/find/rsync/git wrappers, sitecustomize_cody.py, cody-trash, smoke-test.sh)
+  backup/  backups for Natekup (docs/backups.md): cachedir.ts (CACHEDIR.TAG writer), manifest.ts (what to keep / exclude; refreshBackupMetadata hourly), status.ts (getBackupStatus); no `@/`
+  snapshots/  ZFS "Earlier versions": roots.ts (discovery of snapshot dirs, `CODY_SNAPSHOT_ROOTS`), index.ts (listVersions, restore, getSnapshotHealth), access.ts (who may restore where), tool.ts (`restore_from_snapshot` host tool); relative imports, no `@/`
+  machines/  top-bar meters + worker state; browser-safe types.ts/present.ts; server only proc.ts, cgroup.ts, ssh.ts, store.ts, sampler.ts, jobs.ts (job counts + checks on globalThis), memory.ts (pure memory rules), memory-store.ts (ledger `cody-worker-memory.json`), memory-watch.ts (this server's cgroup watch + `memoryHigh`), psi.ts (kernel pressure: memory/disk waits + memory fullness, `currentPressureReason()`; the one reader recovery, the scheduler, the nudge and the spawn wait share); no `@/` (bin/cody-server.js)
+  approvals/  one-tap approvals: access.ts (`approvalEnv`: `CODY_APPROVAL_ENDPOINT`/`TOKEN`), broker.ts (server: waiting requests, answered once, 10 min timeout), card.ts (page: card type + list helpers); relative imports, no `@/`
   workers/  `run_on_worker`: definition.ts (the words the agent reads), access.ts (omp agents' token), tool.ts (parser + runOnWorker), run.ts (one job), scheduler.ts (FIFO queue), placement.ts, health.ts (check + monitor), facts.ts, files.ts, tarball.ts, transfer.ts, execute.ts, remote.ts (incl. same-path `JOB_WRAPPER`), shell.ts (the ssh seam), output.ts, progress.ts, local.ts, format.ts, live.ts, types.ts; no `@/`; tests use local-shell.mjs
   live-tool-output.ts  live tail of a running tool: server slim + throttle (`ToolUpdateThrottle`, in rpc-manager) and the page store (`LiveToolOutputStore`); browser-safe, no `@/`. UI: hooks/useLiveToolOutput.ts, components/LiveToolTail.tsx, components/ElapsedClock.tsx
   engine-guard.ts  requireEngine()/requireCapability(): omp-only routes 400
@@ -275,6 +285,7 @@ lib/
   omp/agent-roster.ts  which helper agents exist (built-in unpacked from the binary + agent files); omp/agent-model-overrides.ts  `task.agentModelOverrides` read/write; omp/agent-switch.ts  move one running helper
   omp/extensions/cody-agent-switch.ts  one-shot model for the next helper start (`before_subagent_spawn`, omp 18.19+)
   omp/model-controls.test.mjs + omp/fixtures/model-controls/rpc-lab.mjs  omp 19.1 model-control proofs: recorded frames (`lib/fixtures/omp-19.1.0-{model,queue}-controls.json`, `omp-19.0.0-model-controls.json`) and a real omp child against a fake Anthropic server
+  omp/extensions/cody-safety-rule.ts  the standing safety rule as ONE hidden message (`cody-safety-rule`, ~512 bytes): ask once before destructive work on other machines or changes to the Unraid host
   omp/extensions/cody-run-on-worker.ts  `run_on_worker` for the main chat AND helper agents (calls /api/internal/workers with CODY_WORKERS_*)
   omp/extensions/cody-shared-browser.ts  `shared_browser` for the main chat AND helper agents (calls /api/internal/display with CODY_SHARED_BROWSER_*); lib/display/shared-browser-definition.ts is its one definition
   omp/engine-db.ts  engine database health service (check, guarded repair, push)
@@ -401,6 +412,7 @@ components/
   ExtensionDialog.tsx  extension select/input requests; lib/ask-walk.ts
   AskHtmlForm.tsx  omp 19.1 `ask` form (dialog method `form`): one scroll area, sticky Cancel/Submit
   PermissionRequestCard.tsx  ACP approval card in InputDock
+  OneTapApprovalCard.tsx  the guard's "Allow once / Don't allow" card in InputDock (force-push)
   ProviderIcon.tsx  vendored brand marks; never hotlinked
   ModelsConfig.tsx  models.yml editors; in settings/providers/ProviderDetail
   McpConfig.tsx  MCP server editor
@@ -410,6 +422,8 @@ components/
   SkillsStore.tsx  skills.sh dialog
   FileExplorer.tsx  sidebar file tree
   FileViewer.tsx  file tab content
+  EarlierVersions.tsx  "Earlier versions" dialog + viewer button (restore from a snapshot)
+  SnapshotBanner.tsx  admin-only quiet strip when snapshots are missing, unreadable or stale
   TabBar.tsx  Chat + file tabs
   SettingsTabs.tsx  shared types/constants only
   SettingsConfig.tsx  entry to settings/SettingsShell
@@ -438,6 +452,7 @@ components/
     models/  Models hub: ModelCatalog, DistillAssignment, HelperAgents (per-agent model + memory limit)
     engine/  Behavior hub: RecommendedSettings, SchemaSettingsList
     DiskSection.tsx  System Disk card (/api/disk)
+    BackupsSection.tsx  System "Backups & undo" card: snapshot health + Recently deleted (/api/snapshots, /api/trash)
     MachinesSection.tsx  System Machines card (/api/machines); "Use as worker" switch + Check worker
     ServicesSection.tsx  System Services card (omp ps background processes; after an engine update, a "Stop old services" notice for omp ≤ 18 managers)
     ReplayDataRow.tsx  System Disk "Old chat data" row (omp gc --strip)
@@ -467,6 +482,7 @@ hooks/
   useDragDrop.ts  shared drag/drop state
   useDisplayRequests.ts  display-request SSE to request state
   usePageWake.ts  run a callback when the page wakes
+  useSnapshotHealth.ts  GET /api/snapshots on mount, every 10 min, on page wake
   useStoredPref.ts  stored flags / id sets over sidebar-prefs
   useMachineMeters.ts  machines SSE page-wide store
   useDailyLimit.ts  daily limit store; useDailyLimitTracker
@@ -676,12 +692,12 @@ Details: docs/agents/usage-monitoring.md
 - A worker = ssh destination + `/etc/cody-worker.json` + writable `/srv/cody-work`; facts go through `checkWorkerFacts`, never trusted raw. Same ssh rules as the meters: whitelisted destination, constant/`shQuote`d remote commands, NEVER `-n`; the job's ssh stdin is the far side's dead-man's switch.
 - Only the exit marker proves a command ended. No start marker = never ran (next worker); start but no exit = dropped: rerun ONCE elsewhere or here, second loss = error. Never report a half result as success.
 - Results come back through Cody's own tar reader (`tarball.ts`): regular files/dirs under the named `results` paths only; never `..`, absolute, `.git` or a link out.
-- One FIFO queue per server (`globalThis.__codyWorkerScheduler`); busy + `fallbackLocal` (default true) runs here and says so. No `@/` under `lib/workers/`.
+- One FIFO queue per server (`globalThis.__codyWorkerScheduler`); busy + `fallbackLocal` (default true) runs here and says so. Local runs are budgeted: at most 2 at once (`LOCAL_JOBS_MAX`), and under pressure (`psi.ts`) a job waits up to 5 min for a worker or calm, then runs here ONE at a time. No `@/` under `lib/workers/`.
 - Memory never refuses a job, it only reorders: need = biggest of the last 3 runs × 1.2; a worker that ran out of memory goes last for 5 min; a job killed for memory reruns only on a machine with MORE memory. A worker on Cody's own machine (`sameHost`, same boot id) ranks 2 cores lower.
 - Sibling Cargo path dependencies outside the repository are copied too: each sibling git repository whole, or only its crates when the whole would pass the 1 GiB / 100,000-file limit.
 - A worker beside Cody = Cody's image with entrypoint `docker/worker/cody-worker` (+ `listen.py`, template `docker/unraid-worker-template.xml`): Cody's home read-only, caches in its OWN list writable, sshd on a Unix socket. A remote worker's toolchains: `scripts/sync-worker-mirror.sh` (needs rsync both ends).
 Details: docs/agents/workers.md
-- `run_on_worker` with no `command` lists the workers (cores, memory, state, `tools`) from cached facts, no ssh (`lib/workers/list.ts`). omp only: `lib/workers/nudge.ts` + `cody-run-on-worker.ts` add ONE `Server busy…` line (as `additionalContext`) to a heavy local `bash`/`eval` command when load > cores, once per agent per 10 min, and only when a worker is on; the `tool_result` handler is lazy because omp cannot remove one (it vetoes `task.speculativeLaunch`).
+- `run_on_worker` with no `command` lists the workers (cores, memory, state, `tools`) from cached facts, no ssh (`lib/workers/list.ts`). omp only: `lib/workers/nudge.ts` + `cody-run-on-worker.ts` add ONE line (as `additionalContext`) to a heavy local `bash`/`eval` command when load > cores or the kernel reports pressure (`psi.ts`), or ALWAYS for a whole build/test suite (cargo, gradle, `npm test`, `next build`: `isWholeBuild`) while a worker is on; once per agent per 10 min. The `tool_result` handler is lazy because omp cannot remove one (it vetoes `task.speculativeLaunch`): added when a turn starts on a struggling server, or by a `tool_execution_start` observer (does not veto) at the first whole build with a worker on. `before_subagent_spawn` (also no veto) holds a new helper up to 20 s while under pressure: omp awaits it but cuts an extension handler off at 30 s.
 - Engines with a tool-call time limit (agy: 3 min) get `wait_for_worker_job`: the bridge hands a long job back after limit − 30 s and the job keeps running (`lib/workers/jobs.ts`). Details: docs/agents/workers.md.
 
 ### Statistics page (`lib/statistics/`, `components/statistics/`, `app/statistics/`)
@@ -695,6 +711,7 @@ Details: docs/agents/usage-monitoring.md
 - `superviseRun` observes only (`observeEvents`/`onClose`) — `onDestroy`/`onIdentityChange` are the registry's; state on `globalThis.__codyRunRecovery`.
 - Journal entry kept on close only for server shutdown, engine crash or supervisor recycle; max 3 recoveries per chat in 12 h.
 - Verdicts: overdue tool (omp only), no frame 10 min + `get_state` unanswered 10 more, no progress 60 min (6 h while paused on background work: `awaitingWorkMs`); `tool_execution_update` must never create a tracker entry.
+- Boot resume is gentle: 60 s after start, chats go ONE at a time; each waits until the previous one is no longer working (max 10 min) and until `psi.ts` pressure and the disk gate are calm (shared 60 min budget, then it goes anyway). The resume prompt tells the agent to re-check env vars and real state first, and never repeat a destructive command from before the restart.
 - `CODY_RUN_RECOVERY=0` disables; wedged tools: Docker pids limit — check `/sys/fs/cgroup/pids.events` first.
 Details: docs/agents/automation.md
 
@@ -741,6 +758,29 @@ Details: docs/agents/disk.md
 - `requiredFreeBytes()` = installed size +256 MB; `cleanStaleInstallDirs()` unblocks updates; probe `--version` (npm exit 0 ≠ working).
 - Trap: `formatBytes` is in `lib/format-bytes.ts`; client import of `disk-space.ts` pulls `fs`, breaking only `next build`.
 Details: docs/agents/disk.md
+
+### Snapshots and restore: "Earlier versions" (`lib/snapshots/`)
+- The server's ZFS snapshots (`<mount>/.zfs/snapshot/*`, sanoid hourly/daily) are the undo for edits and deletes. `listVersions`/`restore` copy out of them; nothing is ever written INTO a snapshot. `CODY_SNAPSHOT_ROOTS` (JSON `[{mountpoint, snapshotDir, datasetRoot?}]`) replaces discovery, which is how tests run on temp dirs.
+- Restore modes: `alongside` (default, `<name>.restored-YYYY-MM-DD_HHMM`), `replace` (current copy goes through `moveToTrash` first; a trash failure aborts, nothing is lost), `in-place` (409 if something is there). The copy is built under a temp name and renamed in.
+- Confinement: absolute path only; refused on `.zfs`, a disk root, an unsnapshotted disk or a symlink escape. Admin/open instance: anywhere on a snapshotted mount; others and the agent tool: inside `getAllowedFileRoots()` (+ the chat cwd).
+- Trap: in the Unraid container the snapshot dirs list but are EMPTY (the bind mount doesn't propagate `.zfs` automounts); health then says `visible` but not `readable`, and the UI says Cody can't read inside snapshots. Fix is the host mount's RW/Slave propagation, not code.
+- UI: file explorer row menu + viewer History button (`EarlierVersions.tsx`), Settings › System › Backups & undo, and ONE quiet admin banner (`SnapshotBanner.tsx`; no toast). Agent tool `restore_from_snapshot` (list versions when `snapshot` is omitted).
+Details: docs/agents/safety.md
+
+### Backups: what to keep, and the status route (`lib/backup/`)
+- Cody never pauses for a backup: ZFS snapshots are atomic, SQLite WAL and rename-written JSON are crash-safe. It only says what to keep (`backup-manifest.json` in the agent dir, rewritten at boot and hourly by housekeeping) and how fresh the newest snapshot is (`GET /api/backup/status`, admin or open instance, `no-store`).
+- Rebuildable folders Cody owns carry a `CACHEDIR.TAG` (`cachedir.ts`: per-chat scratch roots via `lib/disk/scratch.ts`, `<agent>/cache`, the ACP trace folder); backup tools skip them with the standard exclude-caches flag.
+- Manifest rule: when unsure, KEEP. Engine installs in `tools/`, `.rustup`, venvs, the SQLite `-wal`/`-shm` and `cody-statistics/` stay in the backup on purpose. Add an exclude only for something provably rebuildable, with a reason string and a test line.
+- `status.ts` imports `lib/snapshots` lazily and tolerates its absence (`snapshots.available:false`); the boot path never waits on any of this (`refreshBackupMetadata` never throws).
+- Trap: `snapshots.readable:false` with `visible:true` means `/data` is not mounted RW/Slave (template `Mode="rw,slave"`); a snapshot restore cannot work until it is.
+Details: docs/backups.md
+
+### Delete guard (`docker/guard/`, `lib/guard/`; full rules in `docs/agents/safety.md`)
+- The image wraps `rm`/`find -delete`/`rsync --delete`/`git push --force`: protected paths (every direct child of `/data`, home, agent dir, workspace root) are blocked, deletes outside the chat's workspace go to `/data/.cody-trash` (3 days, `cody-trash restore`, `/api/trash`) and are logged to `<agent>/cody-guard/audit.jsonl`; force-push asks the owner. Python is covered by a sitecustomize hook. Tests use the `CODY_GUARD_<TOOL>_REAL` recorders, never a real delete. Agent text says `${CODY_SCRATCH:?}`, never bare `$CODY_SCRATCH`.
+
+### Boot never depends on `/data` being whole (`docker/entrypoint.sh`)
+- Every folder Cody expects is recreated at every boot (`_ensure_dir`); a folder that cannot be made is a warning, never an exit. Optional parts (SSH, a broken SSH host key, missing authorized_keys, tools) never block the boot; sshd starts in `_start_sshd`, called from an `if` where `set -e` is off, so each step there needs `|| return 1`.
+- Smoke test pins this (half-empty `/data`, empty `~/.ssh`, empty SSH host key) in BOTH workflows. Tailscale's hook runs on the Unraid host before the entrypoint and cannot be tested in CI; the template's `<TailscaleParams>--timeout=120s</TailscaleParams>` is its only protection (docs/unraid.md).
 
 ### Engine database health (`bin/cody-engine-db.mjs`, `lib/omp/engine-db.ts`)
 - omp's `agent.db` (logins, settings, caches) is checked by a SEPARATE process a minute after boot, every 6 h (housekeeping) and 30 s after an engine crash; never open it inside the server or an engine (omp < 18.16.0 drops its locks: the 2026-11 damage).

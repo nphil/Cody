@@ -40,8 +40,9 @@ Unraid, then the normal update-and-apply flow works.
 
 ### How an update reaches your server
 
-Push to `main` → CI builds the image, smoke-tests it (the harness must run and
-the server must answer) and republishes `:latest`, ~4–8 minutes → Unraid's
+Push to `main` → CI builds the image, smoke-tests it (the harness must run, the
+server must answer, and it must also boot on a half-empty `/data`) and
+republishes `:latest`, ~4–8 minutes → Unraid's
 Docker page shows "update ready" the next time it checks, which is once a day
 by default (Settings → Docker → *Check for updates*, or hit **Check for
 Updates** on the Docker tab to poll immediately) → **Apply Update** pulls and
@@ -85,7 +86,7 @@ The template asks for:
 | --- | --- |
 | WebUI Port | Host port for the interface (default 30177) |
 | SSH Port | Host port for SSH into the container (container port 2222; inactive until SSH credentials are configured — see below) |
-| App Data (`/data`) | Agent state, checkpoints, terminal shell home — keep on appdata |
+| App Data (`/data`) | Agent state, checkpoints, terminal shell home — keep on appdata. Access mode **RW/Slave** (the template sets it; on ZFS it is what lets Cody read the hourly snapshots — see [Resilience](#resilience-tailscale-limits-and-snapshots)) |
 | Projects (`/workspace`) | The share holding your repositories |
 | SSH Password | Optional root password for SSH; leave empty for no SSH (or key-only via authorized_keys) |
 | Password (optional, advanced) | Leave empty — first-run setup happens in the browser. Setting it additionally enables the built-in `cody` account over HTTP Basic Auth for scripts and probes. |
@@ -171,6 +172,92 @@ behind an authenticating reverse proxy.
   sends a push notification if you set them up. Set `CODY_RUN_RECOVERY=0` to
   turn this off.
 
+## Resilience: Tailscale, limits and snapshots
+
+Three real incidents shaped this section: a host freeze under heavy load
+(2026-11-23), a wiped `/data` after an agent ran a destructive command
+(2026-12-19), and a container that never started because Tailscale was waiting
+for a login nobody could give.
+
+### Tailscale: `--timeout=120s`
+
+Only if you turned on Unraid's built-in **Tailscale** toggle for this container
+(the owner's box does; Cody still gets its normal `cody.<domain>` route, the
+toggle is not required). The bundled template carries
+`<TailscaleParams>--timeout=120s</TailscaleParams>` (the field Unraid stores
+as Tailscale parameters; it does nothing while the toggle is off).
+
+Why: Unraid's Tailscale hook runs **before** Cody's entrypoint, and keeps its
+login state under the container's own App Data (`/data/.tailscale_state` on the
+owner's box). When that state is lost — a restore of an older `/data`, a wiped
+folder — Tailscale asks for an interactive login and, with no timeout, waits
+for it forever. The hook never reaches the next line, so the app never starts,
+and Cody's log is empty because Cody never ran. With `--timeout=120s` Tailscale
+gives up after two minutes, so Cody starts and is reachable on the LAN; sign
+Tailscale in again afterwards. (Cody's own entrypoint never reads Tailscale
+state, so it cannot add to this wait.)
+
+An install made from an older template does not have the field: Docker tab →
+Cody → **Edit** → advanced Tailscale settings → add `--timeout=120s` to the
+Tailscale parameters → **Apply**.
+
+CI cannot test this: the hook lives on the Unraid host, not in the image, so
+the smoke test boots the image without it (and with a half-empty `/data`,
+which is the part Cody controls).
+
+### Recreating the container
+
+A Tailscale-enabled container must be recreated with Unraid's own
+`update_container` (what **Edit → Apply** and **Apply Update** call), not
+`rebuild_container`. `rebuild_container` renders a `docker run` without
+`ORG_ENTRYPOINT`, so the Tailscale hook has no program to start after it:
+the container exits with code 0 and restarts in a loop, with nothing logged.
+Recovery is another Apply (or `update_container Cody`).
+
+### Recommended limits
+
+Cody runs builds, test suites and many helper agents at once. Without limits
+one bad hour takes the host with it. On the owner's box, the freeze came from
+four chats plus about twelve helpers running `cargo test -j8` inside the
+container: Cody sat at its 24 GB limit, 25 GB had been swapped, and Docker's
+xfs **vDisk image on ZFS** deadlocked.
+
+1. **Docker in directory mode on ZFS pools, not a vDisk image.** Settings →
+   Docker → *Docker vDisk location / type*: use a **directory** on a ZFS pool
+   (Unraid 6.12+). A loop-mounted image file on top of ZFS stacks two
+   write-back layers and can deadlock under memory pressure.
+2. **`memory.high` below `memory.max`.** The Memory limit field sets the hard
+   ceiling (`memory.max`, e.g. 24 GB); above it the kernel kills processes.
+   Also set `memory.high` a few GB lower (e.g. 21 of 24 GB): past it the kernel
+   throttles and reclaims instead of killing, so Cody gets slow before it gets
+   killed.
+3. **A small swap limit.** Unlimited swap let one container push 25 GB onto the
+   disk; a few GB is enough to absorb a spike and keeps the host responsive.
+4. Set 2 and 3 with the **Headroom plugin** (Settings → Headroom) or through
+   HomeLabber's `container_limits_set` — not with hand-written cgroup files,
+   `--cgroup-parent`, or boot scripts, which an Unraid update can break. Keep
+   the template's own Memory limit and `--pids-limit 16384`.
+5. **Heavy builds go to the build worker (CodyWorker)**, not the Cody
+   container: the `run_on_worker` tool sends cargo/zig/npm builds and whole test
+   suites there. Note it runs on the **same host**: it protects Cody's cgroup
+   (and the chats in it), it does not reduce the host's CPU, memory or disk
+   load. Give the worker its own memory and CPU limits too.
+
+### Snapshots: App Data as RW/Slave
+
+Hourly ZFS snapshots of the App Data dataset are how a lost file or a wiped
+folder comes back (see `docs/backups.md`). Inside a
+container the snapshot **names** list but their **contents are unreadable**
+(reading a file fails) unless the `/data` mount is set to
+**RW/Slave** (Docker `rslave`): ZFS mounts a snapshot on first access in the
+host's mount namespace, and a mount with private propagation never sees it.
+The bundled template sets `Mode="rw,slave"` on App Data.
+
+On an existing install: Docker tab → Cody → **Edit** → App Data row → **Access
+Mode: RW/Slave** → **Apply** (this recreates the container; `/data` is a volume,
+nothing is lost). Check afterwards: `GET /api/backup/status` reports
+`snapshots.readable: true`.
+
 ## The container won't start after an Unraid update
 
 Check the Docker tab's start error (or `docker start Cody` in the Unraid
@@ -205,7 +292,10 @@ boot, so check for it after any template edit:
   `ORG_ENTRYPOINT` names. dockerMan sets that variable itself when it creates
   the container, but a container recreated by hand from the rendered
   `docker run` line does not get it. So always recreate through **Edit →
-  Apply**, or add `-e ORG_ENTRYPOINT=cody-entrypoint` yourself.
+  Apply**, or add `-e ORG_ENTRYPOINT=cody-entrypoint` yourself. From a script,
+  recreate with Unraid's `update_container`, never `rebuild_container`: the
+  latter drops `ORG_ENTRYPOINT`, and the container then exits straight away in
+  a restart loop (see Resilience below).
 - App Data or Projects paths on a pool or share that is not mounted yet (the
   array has not started, or a pool was renamed).
 

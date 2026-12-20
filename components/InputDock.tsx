@@ -6,6 +6,7 @@ import { useI18n, type Translate } from "@/lib/i18n";
 import { useEngineVersion } from "@/hooks/useEngineVersion";
 import { PermissionRequestCard } from "./PermissionRequestCard";
 import { DeviceTrustCard } from "./DeviceTrustCard";
+import { OneTapApprovalCard } from "./OneTapApprovalCard";
 import { ExtensionInputCard } from "./ExtensionDialog";
 import { AskDialogForm } from "./AskDialogForm";
 import { AskHtmlForm } from "./AskHtmlForm";
@@ -35,6 +36,7 @@ function inputKey(item: PendingInput): string {
     case "permission": return "permission:" + item.request.requestId;
     case "refusal": return "refusal:" + item.decision.id;
     case "device-trust": return "device-trust:" + item.request.id;
+    case "approval": return "approval:" + item.request.id;
   }
 }
 
@@ -50,6 +52,7 @@ function requestTitle(item: PendingInput, t: Translate, decks: boolean): string 
     case "permission": return t("permissionRequest.heading");
     case "refusal": return t("refusal.title");
     case "device-trust": return t("deviceTrust.dockTitle", { device: item.request.label });
+    case "approval": return t("approval.dockTitle");
   }
 }
 
@@ -390,6 +393,13 @@ export function InputDock({ pendingInputs, onRespond, composerRef }: InputDockPr
                 key={item.request.id}
                 request={item.request}
                 onRespond={(allow, remember) => respond({ kind: "device-trust", allow, remember })}
+              />
+            )}
+            {item.kind === "approval" && (
+              <OneTapApprovalCard
+                key={item.request.id}
+                request={item.request}
+                onRespond={(approved) => respond({ kind: "approval", approved })}
               />
             )}
           </div>

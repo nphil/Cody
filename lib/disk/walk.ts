@@ -245,13 +245,27 @@ async function makeTreeWritable(root: string): Promise<void> {
   }
 }
 
+/** The `rm` Cody deletes its OWN scratch and cache trees with. In the image
+ *  `rm` is the delete guard (docker/guard, docs/agents/safety.md), which would
+ *  refuse or trash Cody's data-disk scratch dirs; every path given here was
+ *  checked by Cody's own code, so it calls the real binary the guard kept. */
+function realRm(): string | null {
+  const kept = process.env.CODY_GUARD_RM_REAL?.trim() || "/usr/lib/cody-guard/rm.real";
+  try {
+    fs.accessSync(kept, fs.constants.X_OK);
+    return kept;
+  } catch {
+    return findExecutable("rm");
+  }
+}
+
 /** Deleting a tree is quicker in `rm` and, more to the point, does not stall
  *  the server: Node's recursive rm queues tens of thousands of unlinks on the
  *  four libuv threads every other file read, DNS lookup and zlib call of every
  *  chat shares (measured: 100,000 files, DNS and stat probes waited 2.4 s;
  *  with a separate `rm` the worst wait was 13 ms). */
-async function removeWithRm(target: string): Promise<boolean> {
-  const command = lowPriorityCommand("rm", ["-rf", "--", target]);
+async function removeWithRm(rm: string, target: string): Promise<boolean> {
+  const command = lowPriorityCommand(rm, ["-rf", "--", target]);
   const { promise, resolve } = Promise.withResolvers<boolean>();
   execFile(command.command, command.args, { timeout: REMOVE_TIMEOUT_MS, killSignal: "SIGKILL" }, (error) => resolve(!error));
   return promise;
@@ -261,9 +275,9 @@ async function removeWithRm(target: string): Promise<boolean> {
  *  a link inside is unlinked, never entered. A tree that is read-only is opened
  *  up and tried once more; with no `rm`, Node does it. */
 export async function removeTree(target: string): Promise<void> {
-  const external = findExecutable("rm") !== null;
-  if (external && (await removeWithRm(target))) return;
+  const rm = realRm();
+  if (rm && (await removeWithRm(rm, target))) return;
   await makeTreeWritable(target);
-  if (external && (await removeWithRm(target))) return;
+  if (rm && (await removeWithRm(rm, target))) return;
   await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3 });
 }

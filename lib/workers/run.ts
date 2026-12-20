@@ -211,7 +211,7 @@ class JobRun {
       );
       if (acquired.kind === "aborted") return this.cancelled("waiting");
       if (acquired.kind === "refused") return this.refused(acquired.why);
-      const step = acquired.kind === "local" ? await this.runHere(acquired.why, acquired.waitedMs) : await this.runOnWorker(acquired);
+      const step = acquired.kind === "local" ? await this.runHereLeased(acquired) : await this.runOnWorker(acquired);
       if (step.kind === "done") return step.build();
       this.excluded.add(step.machineId);
       this.notes.push(step.note);
@@ -451,6 +451,15 @@ class JobRun {
   }
 
   // ── On this server ─────────────────────────────────────────────────────────
+
+  /** The slot on this server is the scheduler's to ration: it is given back whatever happens to the run. */
+  private async runHereLeased(acquired: { why: string; waitedMs: number; release(): void }): Promise<Step> {
+    try {
+      return await this.runHere(acquired.why, acquired.waitedMs);
+    } finally {
+      acquired.release();
+    }
+  }
 
   private async runHere(why: string, waitedMs: number): Promise<Step> {
     const { request, ctx, deps, tree } = this;

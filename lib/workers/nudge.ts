@@ -1,9 +1,15 @@
 /**
- * The just-in-time nudge: when this server is busy and an agent starts heavy
- * work in its own shell, one line after the result points it at
- * `run_on_worker`. The rule that heavy work goes to a worker is in every
- * agent's prompt and was ignored for hours (helpers ran `npm test` for 1-2.5 h
- * at load 45-74 on 16 cores); a line next to the command it concerns is read.
+ * The just-in-time nudge: when an agent starts heavy work in its own shell,
+ * one line after the result points it at `run_on_worker`. The rule that heavy
+ * work goes to a worker is in every agent's prompt and was ignored for hours
+ * (helpers ran `npm test` for 1-2.5 h at load 45-74 on 16 cores); a line next
+ * to the command it concerns is read.
+ *
+ * It fires for two reasons. The server is struggling (load above the core
+ * count, or the kernel reports memory / disk waits: lib/machines/psi.ts), and
+ * any heavy command then gets the line; or the command is a whole build or
+ * test suite (`isWholeBuild`: cargo, gradle, `npm test`, `next build`…) and a
+ * worker is switched on, so such builds go to the worker by default, load or no load.
  *
  * Pure: no imports, so the omp extension that wires it
  * (lib/omp/extensions/cody-run-on-worker.ts, loaded by omp under Bun) and the
@@ -26,8 +32,26 @@ const HEAVY = [
   /\b(?:chromium|chrome)\S*\s[^\n;|&]*--headless/,
 ];
 
+/**
+ * Whole builds and whole test suites: the commands that go to a worker by
+ * default whenever one is on. Narrower than HEAVY on purpose: `npm test -- one.test.mjs`
+ * and `tsc` are quick enough to be left alone on a quiet server.
+ */
+const WHOLE_BUILD = [
+  /\bcargo\s+(?:\+\S+\s+)?(?:build|test|check|nextest|clippy|bench)\b/,
+  /\b(?:gradle|gradlew)\b/,
+  /\bnext\s+build\b/,
+  /\bdocker\s+build\b/,
+  // `npm test` / `npm run build` as the whole command, not with a file or filter after it.
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build)(?=\s*(?:$|[;&|\n)]))/,
+];
+
+export function isWholeBuild(text: string): boolean {
+  return WHOLE_BUILD.some((pattern) => pattern.test(text));
+}
+
 export function isHeavyCommand(text: string): boolean {
-  return HEAVY.some((pattern) => pattern.test(text));
+  return HEAVY.some((pattern) => pattern.test(text)) || isWholeBuild(text);
 }
 
 /** The shell text of a `bash` or `eval` tool call, or null for any other tool. */
@@ -51,36 +75,44 @@ export interface NudgeDeps {
   /** CPUs this process may use (cgroup-aware), as lib/machines counts them. */
   cpus(): number;
   now(): number;
+  /** Why the kernel says the server is struggling (memory or disk waits, lib/machines/psi.ts), or null. */
+  pressureReason?(): string | null;
 }
 
-export interface Busy {
-  load: number;
-  cores: number;
-}
+/** Why the server counts as struggling right now. */
+export type Strain = { kind: "load"; load: number; cores: number } | { kind: "pressure"; reason: string };
 
 export function createNudge(deps: NudgeDeps) {
-  let reading: { at: number; busy: Busy | null } | null = null;
+  let reading: { at: number; strain: Strain | null } | null = null;
   const lastByAgent = new Map<string, number>();
 
-  /** The load when it is above the core count, else null. Read at most every 15 s. */
-  function busy(): Busy | null {
+  /** The load when it is above the core count, else what the kernel reports waiting on memory or the disk, else null. Read at most every 15 s. */
+  function strain(): Strain | null {
     const now = deps.now();
     if (!reading || now < reading.at || now - reading.at >= LOAD_READ_EVERY_MS) {
-      let found: Busy | null = null;
+      let found: Strain | null = null;
       try {
         const load = parseLoad1(deps.readLoadavg());
         const cores = deps.cpus();
-        if (load !== null && cores > 0 && load > cores) found = { load, cores };
+        if (load !== null && cores > 0 && load > cores) found = { kind: "load", load, cores };
       } catch {
         // No load reading here: never busy.
       }
-      reading = { at: now, busy: found };
+      if (!found) {
+        try {
+          const reason = deps.pressureReason?.() ?? null;
+          if (reason) found = { kind: "pressure", reason };
+        } catch {
+          // No pressure reading here: not under pressure.
+        }
+      }
+      reading = { at: now, strain: found };
     }
-    return reading.busy;
+    return reading.strain;
   }
 
   return {
-    busy,
+    strain,
     /** Whether `agent` may be nudged now (none in the last 10 minutes). */
     due(agent: string): boolean {
       const last = lastByAgent.get(agent);
@@ -94,6 +126,9 @@ export function createNudge(deps: NudgeDeps) {
   };
 }
 
-export function nudgeLine(busy: Busy): string {
-  return `Server busy (load ${Math.round(busy.load)} on ${busy.cores} cores): run heavy work like this with run_on_worker.`;
+/** The one line. `strain` null = no strain, a whole build on a server with a worker. */
+export function nudgeLine(strain: Strain | null): string {
+  if (strain?.kind === "load") return `Server busy (load ${Math.round(strain.load)} on ${strain.cores} cores): run heavy work like this with run_on_worker.`;
+  if (strain?.kind === "pressure") return `Server under pressure (${strain.reason}): run heavy work like this with run_on_worker.`;
+  return "A worker is switched on: run builds and whole test suites like this with run_on_worker, not on this server.";
 }

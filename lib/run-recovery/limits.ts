@@ -33,10 +33,14 @@ export interface RunRecoveryLimits {
   sendBoundMs: number;
   /** How long getting the chat a live session may take. */
   acquireBoundMs: number;
-  /** After boot: long enough for the server to start listening. */
+  /** After boot: long enough for a rebooting host to settle before the first engine starts. */
   bootDelayMs: number;
-  /** Between two chats resumed at boot. */
-  bootSpacingMs: number;
+  /** Boot resume: how long to wait for the chat resumed before to finish its run (or settle), before the next one starts anyway. */
+  resumeSettleMs: number;
+  /** Boot resume: how often the wait for that run, and for a healthy server, looks again. */
+  resumePollMs: number;
+  /** Boot resume: the most time ALL chats together wait for the server to stop struggling (memory, disk waits, full disk); after that, pressure no longer holds a chat back. */
+  resumeHealthMaxWaitMs: number;
   /** A run that was last alive longer ago than this is not resumed at boot. */
   bootMaxAgeMs: number;
   /** Restarts of one chat's engine allowed inside `recoveryWindowMs` before Cody stops trying. */
@@ -59,8 +63,10 @@ export const RUN_RECOVERY_LIMITS: Readonly<RunRecoveryLimits> = {
   crashDelayMs: 30_000,
   sendBoundMs: 90_000,
   acquireBoundMs: 2 * MINUTE,
-  bootDelayMs: 2_000,
-  bootSpacingMs: 3_000,
+  bootDelayMs: 60_000,
+  resumeSettleMs: 10 * MINUTE,
+  resumePollMs: 15_000,
+  resumeHealthMaxWaitMs: HOUR,
   bootMaxAgeMs: 6 * HOUR,
   maxRecoveries: 3,
   recoveryWindowMs: 12 * HOUR,

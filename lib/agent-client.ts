@@ -154,6 +154,23 @@ export async function recoverSessionModel(sessionId: string, provider: string, m
   }
 }
 
+/**
+ * The person's tap on a one-tap approval card (lib/approvals): POST /api/agent/[id]/approval.
+ * False when the card was already gone (answered in another tab, timed out or its caller gave up).
+ */
+export async function answerApproval(sessionId: string, approvalId: string, approved: boolean): Promise<boolean> {
+  const res = await fetch(`/api/agent/${encodeURIComponent(sessionId)}/approval`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approvalId, approved }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; data?: { answered?: boolean } };
+  if (!res.ok || body.error) {
+    throw new AgentCommandError(body.error || body.code ? formatApiError(body) : "HTTP " + res.status, body.code);
+  }
+  return body.data?.answered === true;
+}
+
 export type PromptDeliveryLedgerStatus = "queued" | "started" | "delivered" | "failed" | "withdrawn" | "pending" | "unknown";
 
 export interface PromptDeliveryLedgerItem {

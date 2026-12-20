@@ -30,6 +30,8 @@ export const STORAGE_KEYS = {
   sidebarFullProjectLists: "cody:sidebar-full-project-lists",
   /** Session ids whose fork branches are collapsed in the tree. */
   sidebarCollapsedForks: "cody:sidebar-collapsed-forks",
+  /** The snapshot-health banner condition ("stale" | "hidden" | "unreadable") the admin dismissed; cleared when the condition clears. */
+  snapshotBannerDismissed: "cody:snapshot-banner-dismissed",
   /** Whether tool-call cards render collapsed by default. */
   /** Browser-local baseline used by reset-credit balance UI. */
   resetCreditBalancePrefix: "cody:reset-credit-balance",

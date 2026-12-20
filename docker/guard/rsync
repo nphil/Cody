@@ -1,0 +1,8 @@
+#!/bin/sh
+# Cody delete guard: only `rsync --delete*` needs a look; everything else runs the real rsync at once.
+for a; do
+  case $a in
+    --del|--delete*) exec ${CODY_GUARD_PYTHON:-/usr/bin/python3} -sSE -c 'import sys;sys.path.insert(0,sys.argv[1]);import cody_guard;sys.exit(cody_guard.main(sys.argv[1:]))' "${CODY_GUARD_DIR:-/usr/lib/cody-guard}" rsync "$@" ;;
+  esac
+done
+exec "${CODY_GUARD_RSYNC_REAL:-/usr/lib/cody-guard/rsync.real}" "$@"

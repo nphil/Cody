@@ -76,6 +76,10 @@ export function workersInternalEndpoint(): string {
   return internalEndpoint("/api/internal/workers");
 }
 
+export function approvalsInternalEndpoint(): string {
+  return internalEndpoint("/api/internal/approvals");
+}
+
 export function serverToolsInternalEndpoint(): string {
   return internalEndpoint("/api/internal/server-tools");
 }

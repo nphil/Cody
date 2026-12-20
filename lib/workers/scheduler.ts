@@ -23,8 +23,15 @@ import type { ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine 
  * worker that just ran out of memory (or is short of it) goes behind the
  * others for a few minutes, and a job that may run here waits up to
  * {@link LOCAL_WAIT_MS} for a worker while this server itself is short of
- * memory, then runs here anyway. All of it is injected, so the rules can be
- * tested without a network or a clock.
+ * memory, then runs here anyway.
+ *
+ * Running here is rationed, because a worker beside Cody shares its host and
+ * the host froze once under a pile of local builds: at most
+ * {@link LOCAL_JOBS_MAX} jobs run here at once (a local grant is a lease the
+ * caller gives back), and while the kernel reports pressure (lib/machines/psi.ts:
+ * memory or disk waits) a job waits up to {@link LOCAL_PRESSURE_WAIT_MS} for a
+ * worker or for the server to calm down, and meanwhile only one job runs here.
+ * All of it is injected, so the rules can be tested without a network or a clock.
  */
 
 /** At most this many jobs wait at once; the next one is told to try later. */
@@ -43,6 +50,10 @@ export const METER_FRESH_MS = 6_000;
 export const RECENT_LAUNCH_MS = 6_000;
 /** A job that could run here waits at most this long for a worker while this server is short of memory. */
 export const LOCAL_WAIT_MS = 60_000;
+/** The most jobs that run on this server at once. */
+export const LOCAL_JOBS_MAX = 2;
+/** A job that could run here waits at most this long for a worker, or for the server to stop struggling (memory or disk waits), before it runs here anyway. */
+export const LOCAL_PRESSURE_WAIT_MS = 5 * 60_000;
 
 export interface SchedulerClock {
   now(): number;
@@ -80,6 +91,8 @@ export interface SchedulerDeps {
   publishJobs(machineId: string, count: number): void;
   clock: SchedulerClock;
   memory?: SchedulerMemory;
+  /** Why this server is struggling right now (kernel pressure), in plain words, or null. */
+  pressure?: () => string | null;
 }
 
 export interface AcquireRequest {
@@ -119,7 +132,8 @@ export interface WorkerLease {
 export type Acquired =
   /** `caveat`: why the worker is a compromise (memory), in plain words, when it is one. */
   | { kind: "worker"; lease: WorkerLease; waitedMs: number; freeCores: number; caveat?: string }
-  | { kind: "local"; why: string; waitedMs: number }
+  /** `release`: give this server's slot back when the job ends. Safe to call twice. */
+  | { kind: "local"; why: string; waitedMs: number; release(): void }
   | { kind: "refused"; why: string; waitedMs: number }
   | { kind: "aborted" };
 
@@ -151,6 +165,8 @@ export class WorkerScheduler {
   private dispatching = false;
   private again = false;
   private cancelTick: (() => void) | null = null;
+  /** Jobs granted a run on this server that have not given it back. */
+  private localRunning = 0;
 
   constructor(private readonly deps: SchedulerDeps) {}
 
@@ -189,6 +205,11 @@ export class WorkerScheduler {
     const running: Record<string, number> = {};
     for (const [id, set] of this.leases) running[id] = set.size;
     return { waiting: this.queue.filter((waiter) => waiter.waiting).length, running };
+  }
+
+  /** Jobs running on this server right now (granted and not yet given back). */
+  localJobs(): number {
+    return this.localRunning;
   }
 
   /** Forget what was read about a machine (its settings changed, or a check just ran). */
@@ -289,41 +310,54 @@ export class WorkerScheduler {
         minCapMB: request.minCapMB,
       });
 
+      // Running here, if this server may take another job now: the lease is counted at once, so two jobs in one pass cannot both take the last slot.
+      const hold: { reason: string | null } = { reason: null };
+      const goLocal = (why: string): boolean => {
+        hold.reason = this.localHold(waitedMs);
+        if (hold.reason) return false;
+        waiter.settle({ kind: "local", why, waitedMs, release: this.takeLocal() });
+        return true;
+      };
+
       if (placement.kind === "placed") {
         const machine = machines.find((candidate) => candidate.id === placement.id);
         if (machine) {
           const spare = localSpareMB(local);
-          if (placement.tight && request.local && request.needMB && spare !== null && spare >= request.needMB) {
-            waiter.settle({ kind: "local", why: `no worker had the ${gigabytes(request.needMB * 1024 * 1024)} GB of memory this command needed lately free, and this server had ${gigabytes(spare * 1024 * 1024)} GB to spare`, waitedMs });
+          if (placement.tight && request.local && request.needMB && spare !== null && spare >= request.needMB
+            && goLocal(`no worker had the ${gigabytes(request.needMB * 1024 * 1024)} GB of memory this command needed lately free, and this server had ${gigabytes(spare * 1024 * 1024)} GB to spare`)) {
             continue;
           }
           waiter.settle({ kind: "worker", lease: this.grant(machine, now), waitedMs, freeCores: placement.freeCores, ...(placement.caveat ? { caveat: placement.caveat } : {}) });
           continue;
         }
       }
-      if (placement.kind === "none") {
-        const why = describeRefusals(placement.refusals);
-        waiter.settle(request.local ? { kind: "local", why, waitedMs } : { kind: "refused", why, waitedMs });
-        continue;
-      }
-      let why = placement.kind === "busy" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
-      if (request.local) {
-        const strain = localStrain(local);
-        if (!strain) {
-          waiter.settle({ kind: "local", why, waitedMs });
+      let why = placement.kind === "none" ? describeRefusals(placement.refusals) : placement.kind === "busy" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
+      if (!request.local) {
+        if (placement.kind === "none") {
+          waiter.settle({ kind: "refused", why, waitedMs });
           continue;
         }
-        if (waitedMs >= LOCAL_WAIT_MS) {
-          waiter.settle({ kind: "local", why: `${why}; ${strain}, so it waited ${Math.round(waitedMs / 1000)} s for a worker first`, waitedMs });
-          continue;
+      } else {
+        if (placement.kind === "none") {
+          if (goLocal(why)) continue;
+        } else {
+          const strain = localStrain(local);
+          if (!strain) {
+            if (goLocal(why)) continue;
+          } else if (waitedMs >= LOCAL_WAIT_MS) {
+            if (goLocal(`${why}; ${strain}, so it waited ${Math.round(waitedMs / 1000)} s for a worker first`)) continue;
+          } else {
+            why = `${why}; ${strain}, so it waits up to ${Math.round(LOCAL_WAIT_MS / 1000)} s for a worker before running here`;
+          }
         }
-        why = `${why}; ${strain}, so it waits up to ${Math.round(LOCAL_WAIT_MS / 1000)} s for a worker before running here`;
+        if (hold.reason) why = `${why}; ${hold.reason}`;
       }
       if (!waiter.waiting) {
         const waitingNow = this.queue.filter((other) => other.waiting).length;
         if (waitingNow >= MAX_QUEUE) {
           const full = `${waitingNow} jobs are already waiting for a worker (the queue holds ${MAX_QUEUE}); ${why}`;
-          waiter.settle(request.local ? { kind: "local", why: full, waitedMs } : { kind: "refused", why: full, waitedMs });
+          if (request.local && goLocal(full)) continue;
+          waiter.settle({ kind: "refused", why: full, waitedMs });
           continue;
         }
         waiter.waiting = true;
@@ -334,6 +368,37 @@ export class WorkerScheduler {
       }
       this.notify(waiter, why, waitedMs);
     }
+  }
+
+  /**
+   * Why this server may not take another job now, or null when it may. Never
+   * more than {@link LOCAL_JOBS_MAX} at once; while the kernel reports pressure
+   * a job waits {@link LOCAL_PRESSURE_WAIT_MS} for a worker or for calm, and
+   * after that still only one runs here at a time.
+   */
+  private localHold(waitedMs: number): string | null {
+    if (this.localRunning >= LOCAL_JOBS_MAX) return `${this.localRunning} jobs are already running on this server, the most it runs at once`;
+    let reason: string | null = null;
+    try {
+      reason = this.deps.pressure?.() ?? null;
+    } catch {
+      // a reading that fails is no reason to hold a job
+    }
+    if (!reason) return null;
+    if (waitedMs < LOCAL_PRESSURE_WAIT_MS) return `this server is struggling (${reason}), so it waits up to ${Math.round(LOCAL_PRESSURE_WAIT_MS / 60_000)} minutes for a worker or for it to calm down before running here`;
+    if (this.localRunning >= 1) return `this server is struggling (${reason}) and a job is already running on it`;
+    return null;
+  }
+
+  private takeLocal(): () => void {
+    this.localRunning += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.localRunning -= 1;
+      void this.dispatch();
+    };
   }
 
   private notify(waiter: Waiter, why: string, waitedMs: number): void {

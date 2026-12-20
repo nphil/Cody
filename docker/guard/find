@@ -1,0 +1,8 @@
+#!/bin/sh
+# Cody delete guard: only `find -delete` needs a look; everything else runs the real find at once.
+for a; do
+  case $a in
+    -delete) exec ${CODY_GUARD_PYTHON:-/usr/bin/python3} -sSE -c 'import sys;sys.path.insert(0,sys.argv[1]);import cody_guard;sys.exit(cody_guard.main(sys.argv[1:]))' "${CODY_GUARD_DIR:-/usr/lib/cody-guard}" find "$@" ;;
+  esac
+done
+exec "${CODY_GUARD_FIND_REAL:-/usr/lib/cody-guard/find.real}" "$@"

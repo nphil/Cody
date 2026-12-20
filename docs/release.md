@@ -29,8 +29,11 @@ Everything is driven by `.github/workflows/docker.yml`:
 
 - **Every push to `main`** rebuilds the image, runs the smoke gate (locked
   first boot, first-run admin signup, in-container engine install, SSH
-  bring-up), and republishes `:latest`. A red run means the release did not
-  happen — the gate blocks publishing.
+  bring-up, boot on a half-empty `/data` and with a broken SSH host key, and
+  the safety guard's `/usr/lib/cody-guard/smoke-test.sh` run inside the
+  container), and republishes `:latest`. A red run means the release did not
+  happen — the gate blocks publishing. Unraid's Tailscale hook is the one
+  part of the boot path CI cannot run (it lives on the Unraid host).
 - **A version release** additionally publishes `ghcr.io/nphil/cody:X.Y.Z`,
   creates/updates the `vX.Y.Z` tag, and publishes a GitHub Release.
 

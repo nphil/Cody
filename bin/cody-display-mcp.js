@@ -746,7 +746,7 @@ async function main() {
       }
     });
   }
-  // preview_screenshot, read_app_logs and forge: Cody hands over its own definitions (lib/server-host-tools.ts) in
+  // preview_screenshot, read_app_logs, forge and restore_from_snapshot: Cody hands over its own definitions (lib/server-host-tools.ts) in
   // CODY_SERVER_TOOLS, so what an engine is told cannot drift from what omp is told. Cody's server runs them: the
   // tokens, the headless Chromium and the app-log ring are in that process.
   function zodForArgument(spec) {

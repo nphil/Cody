@@ -26,7 +26,7 @@ import { askCallPending, createAskWalkTracker, dialogBelongsToAsk, isAskToolCall
 import { extractLoopbackUrls, normalizePreviewUrl } from "@/lib/preview-url";
 import { derivePersistedContextUsage, type ContextUsageValue } from "@/lib/context-usage";
 import type { ThinkingModelMeta } from "@/lib/thinking-levels";
-import { AgentCommandError, getPromptDeliveryLedger, recoverSessionModel, sendAgentCommand, sendPromptDelivery, type PromptDeliveryResponse } from "@/lib/agent-client";
+import { AgentCommandError, answerApproval, getPromptDeliveryLedger, recoverSessionModel, sendAgentCommand, sendPromptDelivery, type PromptDeliveryResponse } from "@/lib/agent-client";
 import { deviceTimeZoneField } from "@/lib/device-time-zone";
 import { getSubmitDuringRunBehavior } from "@/lib/composer-prefs";
 import {
@@ -61,6 +61,7 @@ import { describeEngineError, errorDedupeKey, readCostGateAmounts, type ErrorKin
 import { shelfItemFor } from "@/lib/devices/operation-notices";
 import { engineCrashRow, readEngineCrashNotice } from "@/lib/engine-crash";
 import { useDeviceTrustRequests } from "@/hooks/useDeviceTrustRequests";
+import { addApproval, liveApprovals, readApprovalCard, removeApproval, type ApprovalCard } from "@/lib/approvals/card";
 import { useSideQuestions, type SideQuestions } from "@/hooks/useSideQuestions";
 import { thinkingLevelLabel } from "@/lib/thinking-level-labels";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
@@ -1513,6 +1514,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Approvals the agent is blocked on. Plural and ordered: the protocol allows
   // more than one outstanding at a time, and each is answered on its own.
   const [permissionRequests, setPermissionRequests] = useState<AgentPermissionRequest[]>([]);
+  // One-tap approvals an agent's guard asked for (lib/approvals). They arrive as stream frames and are replayed on every attach.
+  const [approvalRequests, setApprovalRequests] = useState<readonly ApprovalCard[]>([]);
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
   // Per-session send outbox (lib/outbox.ts): every composer send from the
@@ -3092,7 +3095,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // pending approvals arrive from its get_state hydration.
   useEffect(() => {
     setPermissionRequests((prev) => (prev.length === 0 ? prev : []));
+    setApprovalRequests((prev) => (prev.length === 0 ? prev : []));
   }, [session?.id]);
+
+  // The server settles an expired card too; this covers a stream that was down at that moment. One timer, for the soonest.
+  useEffect(() => {
+    if (approvalRequests.length === 0) return;
+    const soonest = Math.min(...approvalRequests.map((card) => card.expiresAt));
+    const timer = setTimeout(() => setApprovalRequests((prev) => liveApprovals(prev, Date.now())), Math.max(0, soonest - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [approvalRequests]);
 
   // The "Let the agent control <device>?" question of this chat's device bridge. It lives in the page-global trust
   // hub, keyed by the same session id the Devices panel opens its bridge with (AppShell's selectedSession).
@@ -3116,8 +3128,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     for (const request of permissionRequests) inputs.push({ kind: "permission", request });
     if (pendingRefusalDecision) inputs.push({ kind: "refusal", decision: pendingRefusalDecision });
     for (const request of deviceTrustRequests) inputs.push({ kind: "device-trust", request });
+    for (const request of approvalRequests) inputs.push({ kind: "approval", request });
     return inputs;
-  }, [extensionDialog, askToolRunning, permissionRequests, pendingRefusalDecision, deviceTrustRequests]);
+  }, [extensionDialog, askToolRunning, permissionRequests, pendingRefusalDecision, deviceTrustRequests, approvalRequests]);
+
+  /** The tap on a one-tap approval. The card goes at once (the click is the decision); the server's `cody_approval_resolved` is the authoritative removal. */
+  const respondToApproval = useCallback(async (approvalId: string, approved: boolean) => {
+    const sid = sessionIdRef.current;
+    setApprovalRequests((prev) => removeApproval(prev, approvalId));
+    if (!sid) return;
+    try {
+      await answerApproval(sid, approvalId, approved);
+    } catch (error) {
+      addNoticeRef.current({ type: "error", message: translate("approval.answerFailed", { message: error instanceof Error ? error.message : String(error) }) });
+    }
+  }, []);
 
   const respondToInput = useCallback(async (item: PendingInput, response: PendingInputResponse) => {
     switch (item.kind) {
@@ -3132,6 +3157,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           await respondToRefusalDecision(item.decision.id, response.choice, response.remember ?? false);
         }
         return;
+      case "approval":
+        if (response.kind === "approval") await respondToApproval(item.request.id, response.approved);
+        return;
       case "device-trust":
         if (response.kind === "device-trust") {
           try {
@@ -3143,7 +3171,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         return;
     }
-  }, [respondToExtensionUi, respondToPermission, respondToRefusalDecision, respondToDeviceTrust]);
+  }, [respondToExtensionUi, respondToPermission, respondToRefusalDecision, respondToDeviceTrust, respondToApproval]);
 
   // ---------------------------------------------------------------------
   // Host-tool bridge: Cody registers tools the AGENT can call. The server
@@ -4434,6 +4462,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Settled — by this browser, another tab, an abort, the turn ending, or
       // the session dying. Every one of those emits this, so it is the single
       // removal path and the card can never outlive the request.
+      // A guard's one-tap question (lib/approvals). Replayed on every attach, so adding one twice changes nothing;
+      // `cody_approval_resolved` is the single removal path (a tap, the timeout, the caller giving up).
+      case "cody_approval_request": {
+        const card = readApprovalCard(event.approval);
+        if (card) setApprovalRequests((prev) => addApproval(prev, card));
+        break;
+      }
+      case "cody_approval_resolved": {
+        if (typeof event.id === "string") setApprovalRequests((prev) => removeApproval(prev, event.id as string));
+        break;
+      }
       case "permission_resolved": {
         const requestId = typeof event.requestId === "string" ? event.requestId : "";
         if (!requestId) break;

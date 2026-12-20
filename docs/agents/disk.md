@@ -94,7 +94,9 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   using up an attempt. `describeEngineError` names ENOSPC/EDQUOT in plain words.
 - **Model-only notes are hidden messages, never a `systemPrompt`.** The HomeLabber
   gate procedure (`cody-gate-guidance`, `cody-homelabber-gate.ts`), the disk rule
-  (`cody-disk-rule`), the helper memory line (`cody-context-budget`) and the
+  (`cody-disk-rule`), the safety rule (`cody-safety-rule`, `cody-safety-rule.ts`:
+  ask once before destructive work on other machines, ~512 bytes), the helper
+  memory line (`cody-context-budget`) and the
   on-demand restore note (`cody-on-demand-restore`) reach an agent as ONE hidden
   custom message, `{ customType, content, display: false, attribution: "agent" }`,
   returned from `before_agent_start` (the clock, `cody-local-time`, does the same
@@ -127,7 +129,7 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   omp ANY extension that registers `tool_call`/`tool_result` vetoes
   `task.speculativeLaunch`, so the `tool_result` handler is registered lazily,
   only once a disk has been seen low. Constants mirror `status.ts` (tested). When `CODY_DATA_SCRATCH` is set the rule gets one more fixed line: tests that
-  need temp space on the code's disk use `$CODY_DATA_SCRATCH`, never `~/tmp`,
+  need temp space on the code's disk use `${CODY_DATA_SCRATCH:?}`, never `~/tmp`,
   `/data/home/tmp` or another fixed folder (text is fixed per process, so a
   live note is not repeated).
 - **Helper-agent memory limit** (`lib/omp/extensions/cody-context-budget.ts`, a
@@ -275,3 +277,5 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   process also sweeps those leftovers and removes an index.lock older than the
   snapshot timeout.
 
+
+Deletes by an agent outside its workspace go through the delete guard (trash, audit log): `docs/agents/safety.md`. Cody's own scratch cleanup uses the real `rm` (`removeTree` in `lib/disk/walk.ts`).

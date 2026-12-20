@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync } from "fs";
 import path from "path";
 import { getAgentDir } from "../omp/paths";
+import { tagCacheDir } from "../backup/cachedir";
 
 /**
  * A privacy-safe recorder for ACP `session/update` frames, for finding out what
@@ -84,6 +85,7 @@ export function recordAcpFrame(sessionId: string, kind: string, update: unknown,
     let size = written.get(file);
     if (size === undefined) {
       mkdirSync(dir, { recursive: true });
+      tagCacheDir(dir);
       size = statSizeOrZero(file);
       if (size === 0) pruneAcpTraces(ACP_TRACE_MAX_AGE_MS, Date.now(), dir, ACP_TRACE_MAX_FILES - 1);
     }

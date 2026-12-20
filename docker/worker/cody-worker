@@ -112,6 +112,9 @@ if [ -z "\${npm_config_nodedir:-}" ] && nd=\$(command -v node 2>/dev/null); then
   nd=\${nd%/*}; nd=\${nd%/*}
   [ -f "\$nd/include/node/node.h" ] && export npm_config_nodedir=\$nd
 fi
+# Worker copies of a project are disposable: the delete guard (docker/guard) still blocks protected paths here but
+# never moves anything to a trash, so a job's cleanup cannot fill this worker's disk.
+export CODY_GUARD_MODE=block-only
 # The non-interactive settings the server gives its agents' shells.
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=${TZ:-UTC} CI=true DEBIAN_FRONTEND=noninteractive GIT_EDITOR=true GIT_PAGER=cat PAGER=cat \\
   NO_COLOR=1 npm_config_yes=true PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 PYTHONUNBUFFERED=1 \\

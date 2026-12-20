@@ -263,10 +263,10 @@ export function budgetRule(readings: readonly Reading[], env: Record<string, str
   return [
     "Scratch and disk budget (every session and subagent follows this independently):",
     env.CODY_SCRATCH
-      ? `- Throwaway files go in your scratch folder, \`$CODY_SCRATCH\` (it is also \`$TMPDIR\`). Cody deletes it once the chat has been idle for a few days. Never put anything bigger than a log file in a bare \`${tmpPath}/<name>\`.`
+      ? `- Throwaway files go in your scratch folder, \`\${CODY_SCRATCH:?}\` (it is also \`$TMPDIR\`). Cody deletes it once the chat has been idle for a few days. Never put anything bigger than a log file in a bare \`${tmpPath}/<name>\`.`
       : `- Throwaway files go in \`$TMPDIR\`; delete them yourself when you are done. Never put anything bigger than a log file in a bare \`${tmpPath}/<name>\`.`,
     ...(env.CODY_DATA_SCRATCH
-      ? ["- Tests that need temp space on the same disk as the code use `$CODY_DATA_SCRATCH` (Cody deletes it with the chat), never `~/tmp`, `/data/home/tmp` or another fixed folder."]
+      ? ["- Tests that need temp space on the same disk as the code use `${CODY_DATA_SCRATCH:?}` (Cody deletes it with the chat), never `~/tmp`, `/data/home/tmp` or another fixed folder."]
       : []),
     `- The budgets are hard limits shared by every session: ${budgets}. When one is full, every session's builds fail. These figures are current: they override any remembered or older figure about \`/tmp\` or disk sizes.`,
     "- Reuse ONE cargo target directory per repo or worktree. Never create a new `*-target` directory per attempt or per review, and never copy a whole repo or stage tree into `/tmp` more than once.",
@@ -288,7 +288,7 @@ export function diskNotice(low: readonly Reading[], scratch: { size: FolderSize 
     return `${reading.label} (${reading.path}) has ${percent} free (${gigabytes(reading.availableBytes)} of ${gigabytes(reading.totalBytes)})`;
   }));
   const held = scratch && (scratch.size.bytes >= GIB / 2 ? gigabytes(scratch.size.bytes) : `${Math.max(1, Math.round(scratch.size.bytes / MIB))} MB`);
-  const own = scratch ? ` Your scratch folder ($CODY_SCRATCH) holds ${scratch.size.partial ? "at least " : ""}${held}.` : "";
+  const own = scratch ? ` Your scratch folder (\${CODY_SCRATCH:?}) holds ${scratch.size.partial ? "at least " : ""}${held}.` : "";
   return low[0].level === "critical"
     ? `Disk space is critically low: ${disks}, and Cody has stopped starting new work.${own} Stop large builds and copies and delete what you no longer need now, then tell the user what you removed.`
     : `Disk space is low: ${disks}.${own} Clean up now: delete build output, staged copies, screenshots, recordings and test temp dirs you no longer need.`;

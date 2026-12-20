@@ -15,9 +15,12 @@ import { splitTestArguments, testEnvironment } from "./test-env.mjs";
 
 const SUITES = [
   "lib/*.test.mjs",
+  "lib/approvals/*.test.mjs",
   "lib/auth/*.test.mjs",
+  "lib/backup/*.test.mjs",
   "lib/devices/*.test.mjs",
   "lib/forge/*.test.mjs",
+  "lib/guard/*.test.mjs",
   "lib/disk/*.test.mjs",
   "lib/handoff/*.test.mjs",
   "lib/harness/*.test.mjs",
@@ -30,6 +33,7 @@ const SUITES = [
   "lib/routing/*.test.mjs",
   "lib/run-recovery/*.test.mjs",
   "lib/scheduled/*.test.mjs",
+  "lib/snapshots/*.test.mjs",
   "lib/statistics/*.test.mjs",
   "lib/threads/*.test.mjs",
   "lib/usage/*.test.mjs",

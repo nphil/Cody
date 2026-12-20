@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { scratchEnv } from "../disk/scratch";
+import { scratchEnv, writeScratchEnvFile } from "../disk/scratch";
 import { diskAreaPaths } from "../disk/status";
 import { getAgentDir } from "../omp/paths";
 import { isRecord } from "../type-guards";
@@ -173,6 +173,12 @@ const CODY_ONLY_VARIABLES: Record<string, true> = { OPENROUTER_MANAGEMENT_KEY: t
  * `extra`. Terminals, one-shot helpers and logins pass none and keep the
  * server's temp dir.
  *
+ * `options.workspace` + `options.sessionId` mark a MAIN chat's engine launch: the child also gets
+ * `CODY_WORKSPACE` (the chat's project folder) and `CODY_SESSION_ID`, and once the whole environment is final
+ * (adapter extras and tokens other code adds included) the per-chat `CODY_*` values are saved to
+ * `<scratch>/.cody-env.json` (`writeScratchEnvFile`) so the Python hook can restore them in processes that
+ * lost them (omp's Python kernel keeps only an allow-list). Docs: docs/agents/safety.md.
+ *
  * `CODY_DISK_AREAS` is always set, whoever spawns: the filesystems the
  * disk-budget extension (lib/omp/extensions/cody-disk-budget.ts) probes. It
  * runs inside omp with no Cody imports, so Cody tells it where to look — as
@@ -181,7 +187,7 @@ const CODY_ONLY_VARIABLES: Record<string, true> = { OPENROUTER_MANAGEMENT_KEY: t
  */
 export function engineChildEnv(
   extra?: Record<string, string | undefined> | ReadonlyArray<{ name: string; value: string }>,
-  options?: { timeZone?: string | null; scratchDir?: string | null },
+  options?: { timeZone?: string | null; scratchDir?: string | null; workspace?: string | null; sessionId?: string | null },
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [name, value] of Object.entries(readProviderKeys())) {
@@ -193,6 +199,8 @@ export function engineChildEnv(
   const timeZone = normalizeTimeZone(options?.timeZone);
   if (timeZone) env.TZ = timeZone;
   if (options?.scratchDir) Object.assign(env, scratchEnv(options.scratchDir));
+  if (options?.workspace) env.CODY_WORKSPACE = options.workspace;
+  if (options?.sessionId) env.CODY_SESSION_ID = options.sessionId;
   env.CODY_DISK_AREAS = JSON.stringify(diskAreaPaths());
   if (Array.isArray(extra)) {
     for (const { name, value } of extra as ReadonlyArray<{ name: string; value: string }>) env[name] = value;
@@ -201,5 +209,6 @@ export function engineChildEnv(
       if (value !== undefined) env[name] = value;
     }
   }
+  if (options?.scratchDir && options.workspace) writeScratchEnvFile(options.scratchDir, env);
   return env;
 }

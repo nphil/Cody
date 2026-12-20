@@ -55,7 +55,11 @@ export function describeCause(cause: RunCause, zone: string): string {
 /**
  * The user turn Cody sends to carry a chat on. It says plainly that the
  * person did not write it, what went wrong, and what a restart destroyed, and
- * asks the agent to check before it trusts anything that was in flight.
+ * asks the agent to check before it trusts anything that was in flight: its
+ * environment variables (a fresh engine may not have the old ones, and an
+ * empty one turns `rm -rf $VAR/*` into `rm -rf /*`), the real state of its
+ * work, and never to repeat a destructive command from before the restart
+ * without looking at what it resolves to now.
  */
 export function recoveryPrompt(cause: RunCause, zone: string, restartedAt: number): string {
   const what = describeCause(cause, zone);
@@ -64,7 +68,8 @@ export function recoveryPrompt(cause: RunCause, zone: string, restartedAt: numbe
     `${what.charAt(0).toUpperCase()}${what.slice(1)}.`,
     `Cody restarted the engine at ${formatToolTime(restartedAt, zone)}.`,
     "Tool calls that were still running have unknown results, and any subagents or background jobs were stopped.",
-    "Check what actually finished (files, git, job output), then carry on with the task you were working on.",
+    "Your run was cut off. First re-check your environment variables (for example `echo \"${CODY_SCRATCH:?}\"`) and the real state of your work (git status, files, running jobs), then carry on with the task you were working on.",
+    "Never repeat a destructive command from before the restart (rm, git reset, a delete or overwrite) without first checking what its paths and variables resolve to now.",
   ].join(" ");
 }
 

@@ -1,0 +1,92 @@
+#!/usr/bin/python3 -sSE
+"""cody-trash: list or restore what Cody's delete guard moved to the trash instead of deleting.
+
+  cody-trash list
+  cody-trash restore <id> [--alongside]
+
+restore puts every item back where it was; it never overwrites. If the old place is taken it stops and
+tells you; --alongside puts the item next to it as <name>.restored-<id> instead.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import cody_guard  # noqa: E402
+
+
+def entries(root):
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        try:
+            with open(os.path.join(root, name, "meta.json")) as f:
+                meta = json.load(f)
+            if isinstance(meta, dict) and meta.get("id") == name:
+                out.append(meta)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def restore(root, tid, alongside):
+    if "/" in tid or tid in ("", ".", ".."):
+        print("cody-trash: not a trash id: %s" % tid, file=sys.stderr)
+        return 1
+    folder = os.path.join(root, tid)
+    meta = next((m for m in entries(root) if m["id"] == tid), None)
+    if not meta:
+        print("cody-trash: no trash entry %s (see: cody-trash list)" % tid, file=sys.stderr)
+        return 1
+    plan = []
+    for item in meta.get("items", []):
+        original, stored = item["original"], item["stored"]
+        if os.path.dirname(stored) != folder or not os.path.lexists(stored):
+            print("cody-trash: %s is no longer in the trash" % original, file=sys.stderr)
+            return 1
+        target = original
+        if os.path.lexists(original):
+            if not alongside:
+                print("cody-trash: %s already exists, nothing restored. Use: cody-trash restore %s --alongside" % (original, tid), file=sys.stderr)
+                return 1
+            target = "%s.restored-%s" % (original, tid[-6:])
+            n = 1
+            while os.path.lexists(target):
+                n += 1
+                target = "%s.restored-%s-%d" % (original, tid[-6:], n)
+        plan.append((stored, target))
+    for stored, target in plan:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.rename(stored, target)
+        print("restored %s" % target)
+    try:
+        os.remove(os.path.join(folder, "meta.json"))
+        os.rmdir(folder)
+    except OSError:
+        pass
+    return 0
+
+
+def main(argv):
+    root = cody_guard.Cfg().trash
+    if len(argv) >= 2 and argv[1] == "list":
+        found = entries(root)
+        if not found:
+            print("The trash is empty.")
+        for m in found:
+            items = m.get("items", [])
+            print("%s  %s" % (m["id"], m.get("at", "")))
+            for i in items:
+                print("    %s  (%s files)" % (i["original"], ("%d+" % cody_guard.COUNT_CAP) if i.get("capped") else i.get("files")))
+        return 0
+    if len(argv) >= 3 and argv[1] == "restore":
+        return restore(root, argv[2], "--alongside" in argv[3:])
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

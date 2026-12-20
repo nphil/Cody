@@ -8,11 +8,14 @@ import { statisticsDir } from "../statistics/paths";
 import { sessionExists } from "../threads/messages";
 import { settlePendingSwitches } from "../threads/switch";
 import { pruneThreads } from "../threads/store";
+import { refreshBackupMetadata } from "../backup/manifest";
 import { pruneAcpTraces } from "./acp-trace";
 import { pruneEngineTranscripts } from "./engine-transcript-cache";
 import { checkEngineDbIfDue, watchEngineCrashesForDbCheck } from "../omp/engine-db";
 import { sweepOmpTempFiles } from "../omp/temp-files";
 import { pruneQuotaHistory } from "../usage/quota-history";
+import { pruneAuditLog } from "../guard/audit";
+import { pruneTrash } from "../guard/trash";
 
 /**
  * Long-running cleanup the server does on its own, so an install never
@@ -47,6 +50,12 @@ export interface HousekeepingJobs {
   threads?: () => Promise<number>;
   /** Removes Statistics usage logs (background jobs and ACP-engine chat turns) whose month is past retention. Returns how many. */
   statisticsLogs?: () => Promise<number>;
+  /** Empties the delete guard's trash (lib/guard/trash.ts): older than 3 days, over 20 GB, or while the disk is under 10% free, oldest first. */
+  guardTrash?: () => Promise<{ removed: number; bytes: number }>;
+  /** Trims the delete guard's audit log (lib/guard/audit.ts) to 30 days / 20 MB. Returns the lines removed. */
+  guardAudit?: () => Promise<number>;
+  /** Tags the cache folders for backup tools and rewrites the backup manifest (lib/backup). Also runs once at boot, before the first delayed pass. */
+  backupMetadata?: () => void;
 }
 
 const DEFAULT_JOBS: HousekeepingJobs = {
@@ -62,6 +71,9 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   engineTranscripts: () => pruneEngineTranscripts(),
   threads: async () => (await settlePendingSwitches()) + (await pruneThreads(sessionExists)),
   statisticsLogs: async () => pruneJobLogFiles(statisticsDir(), new Date().toISOString().slice(0, 10)).length,
+  guardTrash: () => pruneTrash(),
+  guardAudit: async () => pruneAuditLog().removedLines,
+  backupMetadata: () => void refreshBackupMetadata(),
 };
 
 const AREA_LABELS: Record<DiskAreaId, string> = { tmp: "temp disk", data: "data disk" };
@@ -144,9 +156,31 @@ async function runOnce(trigger: JanitorTrigger, jobs: HousekeepingJobs): Promise
     console.warn(`[Cody] Statistics log cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
+    const pruned = await jobs.guardTrash?.();
+    if (pruned && pruned.removed > 0) console.log(`[Cody] housekeeping: emptied ${pruned.removed} item(s) from the delete trash, ${formatBytes(pruned.bytes)}`);
+  } catch (error) {
+    console.warn(`[Cody] delete trash cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const removed = await jobs.guardAudit?.();
+    if (removed) console.log(`[Cody] housekeeping: trimmed ${removed} old line(s) from the delete audit log`);
+  } catch (error) {
+    console.warn(`[Cody] delete audit log cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
     await jobs.engineDb?.();
   } catch (error) {
     console.warn(`[Cody] engine database check failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  runBackupMetadata(jobs);
+}
+
+/** Never throws: runs at boot and from the timer. */
+function runBackupMetadata(jobs: HousekeepingJobs): void {
+  try {
+    jobs.backupMetadata?.();
+  } catch (error) {
+    console.warn(`[Cody] backup manifest failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -154,6 +188,7 @@ let started: { first: ReturnType<typeof setTimeout>; every: ReturnType<typeof se
 
 export function startEngineHousekeeping(jobs: HousekeepingJobs = DEFAULT_JOBS): void {
   if (started) return;
+  runBackupMetadata(jobs);
   const first = setTimeout(() => void runOnce("boot", jobs), FIRST_RUN_DELAY_MS);
   const every = setInterval(() => void runOnce("hourly", jobs), INTERVAL_MS);
   first.unref?.();

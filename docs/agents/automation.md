@@ -353,9 +353,21 @@ is the part of Cody that notices both.
   before it carries on (`text.ts`). The run it starts is watched from the
   send (`expectRun`), so an engine that wedges before its `agent_start` is
   still caught. An engine that died on its own is recovered after 30 s. At
-  boot, every journal entry younger than 6 h is resumed, one chat at a time
-  and 3 s apart, with "Cody's server restarted at …"; an older one is
-  dropped with a "Not resumed" push. At most 3 recoveries per chat in 12 h
+  boot (60 s after start, `bootDelayMs`), every journal entry younger than
+  6 h is resumed with "Cody's server restarted at …", GENTLY: all entries are
+  announced and classified first (too old or over the cap are dropped at
+  once, with a "Not resumed" push), then the rest go strictly one at a time.
+  Each waits until the previous resumed chat is no longer working (at most
+  `resumeSettleMs` = 10 min, polled every `resumePollMs` = 15 s) and until
+  `lib/machines/psi.ts` pressure and the disk gate are calm. The calm wait
+  shares ONE budget of `resumeHealthMaxWaitMs` = 60 min across the whole boot
+  resume; once spent, chats go without it (the settle wait stays). A full disk
+  that stays full postpones the chat to the watchdog (`state.pending`), no
+  attempt spent. Waits are counted in sleeps, not clock reads.
+  The resume prompt (`recoveryPrompt`, `text.ts`) ends by asking the agent to
+  re-check its environment variables (`echo "${CODY_SCRATCH:?}"`) and the real
+  state of its work first, and never to repeat a destructive command from
+  before the restart without checking what its paths and variables resolve to now. At most 3 recoveries per chat in 12 h
   (counted across its runs), then one "stopped trying" push and the entry
   goes. Pushes use the `error` kind (`notify.ts`, same pattern as
   `lib/scheduled/notify.ts`).
