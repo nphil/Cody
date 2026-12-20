@@ -36,7 +36,11 @@ export const ROCKCHIP_TRANSFER_LADDER: TransferLadder = {
 
 export type RockchipMode = "maskrom" | "loader";
 
-/** The mode a USB descriptor says: Loader sets the lowest bit of bcdUSB. Only an ODD value is proof (Loader); an even, zero or absent one is not, because a bridge can drop bcdUSB's subminor (verified: Android WebUSB). Use `verifiedMode` for a decision. */
+/**
+ * The mode a USB descriptor says: an ODD bcdUSB is proof of a loader (U-Boot's RockUSB reports 0x0201, verified). An even,
+ * zero or absent one is not proof of MaskROM: a bridge can drop bcdUSB's subminor (verified: Android WebUSB), and Rockchip's
+ * RAM-loaded USB loader (rk3576_usbplug, what Connect starts) reports 0x0200 itself (verified). Use `verifiedMode` for a decision.
+ */
 export function modeFromDescriptor(transport: HardwareTransport): RockchipMode | undefined {
   const version = transport.usbVersion;
   return version !== undefined && (version & 1) === 1 ? "loader" : undefined;
@@ -47,17 +51,22 @@ const proven = new WeakSet<object>();
 
 const DESCRIPTOR_TIMEOUT_MS = 2_000;
 const PROBE_TIMEOUT_MS = 1_500;
+/** The whole probe, write included: a boot ROM that never takes the bulk command must not hold detection for ever. */
+const PROBE_BUDGET_MS = PROBE_TIMEOUT_MS + 1_000;
 
 /**
  * The mode of a connected unit, never guessed from a bridge-reported bcdUSB alone. An odd bcdUSB is Loader. Otherwise (even,
  * zero, absent) read the real device descriptor with a standard GET_DESCRIPTOR control transfer, which the boot ROM answers
- * too; if that cannot be done, a read-only TEST_UNIT_READY: status 0 means a loader answers. Both are read-only and said.
+ * too; an odd value there is Loader. An even one (the boot ROM, or Rockchip's usbplug loader, which reports 0x0200), or no
+ * descriptor at all, is decided by one read-only TEST_UNIT_READY, bounded in time: status 0 means a loader answers, no
+ * answer means MaskROM. Every step is said.
  */
 export async function verifiedMode(transport: HardwareTransport, signal: AbortSignal, say: (line: string) => void = () => {}): Promise<RockchipMode> {
   if (modeFromDescriptor(transport) === "loader") return "loader";
   const key = transport.connection;
   if (key && proven.has(key)) return "loader";
   const remember = (): RockchipMode => { if (key) proven.add(key); return "loader"; };
+  let descriptorRead = false;
   if (transport.controlIn) {
     try {
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(DESCRIPTOR_TIMEOUT_MS)]);
@@ -65,20 +74,24 @@ export async function verifiedMode(transport: HardwareTransport, signal: AbortSi
       if (bytes.length >= 4 && bytes[0]! >= 4) {
         const bcd = bytes[2]! | (bytes[3]! << 8);
         say(`Read the USB device descriptor (1 read-only control transfer): bcdUSB 0x${bcd.toString(16).padStart(4, "0")}.`);
-        return (bcd & 1) === 1 ? remember() : "maskrom";
+        if ((bcd & 1) === 1) return remember();
+        descriptorRead = true;
       }
     } catch (error) {
-      if (signal.aborted || (error instanceof Error && error.name === "AbortError" && signal.aborted)) throw error;
+      if (signal.aborted) throw error;
     }
   }
-  const usb = new RockUsb(new EdlLink(transport, signal));
+  const before = descriptorRead
+    ? "bcdUSB is even, which both the boot ROM and Rockchip's RAM-loaded USB loader (usbplug) report, so"
+    : "The USB descriptor could not be read, so";
+  const usb = new RockUsb(new EdlLink(transport, AbortSignal.any([signal, AbortSignal.timeout(PROBE_BUDGET_MS)])));
   try {
     await usb.testUnitReady(PROBE_TIMEOUT_MS);
-    say("The USB descriptor could not be read; a read-only TEST_UNIT_READY (1 bulk command) was answered: a loader is running.");
+    say(`${before} one read-only TEST_UNIT_READY (1 bulk command) was sent: it was answered, a loader is running.`);
     return remember();
   } catch (error) {
     if (signal.aborted) throw error;
-    say("The USB descriptor could not be read and TEST_UNIT_READY got no answer: taken as MaskROM.");
+    say(`${before} one read-only TEST_UNIT_READY (1 bulk command) was sent: no answer, so the boot ROM is waiting (MaskROM).`);
     return "maskrom";
   }
 }
