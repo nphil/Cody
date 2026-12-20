@@ -257,8 +257,8 @@ export class RockUsb {
   }
 
   /** Whether the device answers at all: a command with no data stage. */
-  testUnitReady(): Promise<void> {
-    return this.simple(OPCODE.testUnitReady, {});
+  testUnitReady(waitMs?: number): Promise<void> {
+    return this.simple(OPCODE.testUnitReady, {}, waitMs);
   }
 
   readFlashId(): Promise<Uint8Array> {

@@ -2265,7 +2265,8 @@ export class DeviceBridgeConnection implements PageOperationBridge {
         alternateSetting: selectedAlternate?.alternateSetting,
         connection: device,
         // bcdUSB of the device descriptor (USB 2.0.1 is 0x0201): Rockchip tells its Loader mode from MaskROM by the lowest bit.
-        usbVersion: (device.usbVersionMajor << 8) | (device.usbVersionMinor << 4) | device.usbVersionSubminor,
+        // Left out when the bridge reports nothing (all zero); Android/Latch WebUSB can also drop the subminor, so Rockchip never trusts an even value alone.
+        ...(device.usbVersionMajor ? { usbVersion: (device.usbVersionMajor << 8) | (device.usbVersionMinor << 4) | device.usbVersionSubminor } : {}),
         ...(device.serialNumber ? { usbSerial: device.serialNumber } : {}),
         ...(dfu ? { dfu } : {}),
         read: async (length, timeoutMs, signal) => {

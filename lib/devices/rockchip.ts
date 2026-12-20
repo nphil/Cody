@@ -121,7 +121,7 @@ export function parseRockchipCommand(command: string | undefined): RockchipComma
 async function connect(run: EdlRun): Promise<HardwareResult> {
   const { context, say } = run;
   let opened: OpenedRockchip;
-  if ((await currentMode(context)) === "maskrom") {
+  if ((await currentMode(context, run.say)) === "maskrom") {
     const started = await startLoader(run, { loader: context.input });
     if (started.state === "regrant") {
       say(`The loader was sent and is running, but ${started.reason}`);
@@ -214,7 +214,7 @@ function deviceLeftBus(context: HardwareContext): boolean {
 
 async function reset(run: EdlRun, toMaskrom: boolean): Promise<HardwareResult> {
   const { context, say } = run;
-  if ((await currentMode(context)) === "maskrom") {
+  if ((await currentMode(context, run.say)) === "maskrom") {
     throw new RockchipError("The device is in MaskROM; Cody has no reset command for the boot ROM. Unplug it (or hold its power key) to leave it. Nothing was sent.", "refused");
   }
   await context.confirm({

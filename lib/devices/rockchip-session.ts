@@ -36,11 +36,51 @@ export const ROCKCHIP_TRANSFER_LADDER: TransferLadder = {
 
 export type RockchipMode = "maskrom" | "loader";
 
-/** The mode a USB descriptor says: Loader sets the lowest bit of bcdUSB, MaskROM leaves it clear. Undefined when the bridge could not read it. UNVERIFIED for the RK3576. */
+/** The mode a USB descriptor says: Loader sets the lowest bit of bcdUSB. Only an ODD value is proof (Loader); an even, zero or absent one is not, because a bridge can drop bcdUSB's subminor (verified: Android WebUSB). Use `verifiedMode` for a decision. */
 export function modeFromDescriptor(transport: HardwareTransport): RockchipMode | undefined {
   const version = transport.usbVersion;
-  if (version === undefined) return undefined;
-  return (version & 1) === 1 ? "loader" : "maskrom";
+  return version !== undefined && (version & 1) === 1 ? "loader" : undefined;
+}
+
+/** Connections already proven to run a loader (the same USBDevice object stays until the unit re-enumerates). */
+const proven = new WeakSet<object>();
+
+const DESCRIPTOR_TIMEOUT_MS = 2_000;
+const PROBE_TIMEOUT_MS = 1_500;
+
+/**
+ * The mode of a connected unit, never guessed from a bridge-reported bcdUSB alone. An odd bcdUSB is Loader. Otherwise (even,
+ * zero, absent) read the real device descriptor with a standard GET_DESCRIPTOR control transfer, which the boot ROM answers
+ * too; if that cannot be done, a read-only TEST_UNIT_READY: status 0 means a loader answers. Both are read-only and said.
+ */
+export async function verifiedMode(transport: HardwareTransport, signal: AbortSignal, say: (line: string) => void = () => {}): Promise<RockchipMode> {
+  if (modeFromDescriptor(transport) === "loader") return "loader";
+  const key = transport.connection;
+  if (key && proven.has(key)) return "loader";
+  const remember = (): RockchipMode => { if (key) proven.add(key); return "loader"; };
+  if (transport.controlIn) {
+    try {
+      const timeout = AbortSignal.any([signal, AbortSignal.timeout(DESCRIPTOR_TIMEOUT_MS)]);
+      const bytes = await transport.controlIn({ requestType: "standard", recipient: "device", request: 0x06, value: 0x0100, index: 0 }, 18, timeout);
+      if (bytes.length >= 4 && bytes[0]! >= 4) {
+        const bcd = bytes[2]! | (bytes[3]! << 8);
+        say(`Read the USB device descriptor (1 read-only control transfer): bcdUSB 0x${bcd.toString(16).padStart(4, "0")}.`);
+        return (bcd & 1) === 1 ? remember() : "maskrom";
+      }
+    } catch (error) {
+      if (signal.aborted || (error instanceof Error && error.name === "AbortError" && signal.aborted)) throw error;
+    }
+  }
+  const usb = new RockUsb(new EdlLink(transport, signal));
+  try {
+    await usb.testUnitReady(PROBE_TIMEOUT_MS);
+    say("The USB descriptor could not be read; a read-only TEST_UNIT_READY (1 bulk command) was answered: a loader is running.");
+    return remember();
+  } catch (error) {
+    if (signal.aborted) throw error;
+    say("The USB descriptor could not be read and TEST_UNIT_READY got no answer: taken as MaskROM.");
+    return "maskrom";
+  }
 }
 
 /** How a unit is told apart from another: the chip's unique ID when it could be read, or (the fallback) what the loader reports about the chip and the flash. */
@@ -190,7 +230,7 @@ export async function startLoader(run: EdlRun, inputs: RockchipInputs): Promise<
   }
   try {
     const reopened = await context.reacquireTransport!({ deadline: Date.now() + ROCKCHIP_TIMEOUTS.loaderReturn });
-    if (modeFromDescriptor(reopened) === "maskrom") {
+    if ((await verifiedMode(reopened, context.signal, run.say)) === "maskrom") {
       throw new RockchipError("The device came back still reporting MaskROM: the boot ROM did not accept the loader. Check that the loader file is the one for this device, then power it into MaskROM again.", "protocol");
     }
     return { state: "reopened", transport: reopened, loader };
@@ -280,7 +320,7 @@ export async function openLoaderSession(run: EdlRun, link: EdlLink, transport: H
 export async function openRockchip(run: EdlRun, spec: RockchipOpenSpec): Promise<OpenedRockchip> {
   const { context } = run;
   const { transport } = context;
-  const mode = await currentMode(context);
+  const mode = await currentMode(context, run.say);
   if (mode === "maskrom") {
     throw new RockchipError(`The device is in MaskROM. ${spec.connect === "never" ? "This operation never sends a loader itself: run Connect with the loader file first, then repeat this. " : ""}Nothing was changed.`, "refused");
   }
@@ -288,18 +328,9 @@ export async function openRockchip(run: EdlRun, spec: RockchipOpenSpec): Promise
   return openLoaderSession(run, new EdlLink(transport, context.signal), transport, undefined);
 }
 
-/** The mode of the connected device: from its USB descriptor, or (when the bridge cannot read it) by whether a loader answers. */
-export async function currentMode(context: HardwareContext): Promise<RockchipMode> {
-  const known = modeFromDescriptor(context.transport);
-  if (known) return known;
-  const usb = new RockUsb(new EdlLink(context.transport, context.signal));
-  try {
-    await usb.testUnitReady();
-    return "loader";
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") throw error;
-    return "maskrom";
-  }
+/** The mode of the connected device (see `verifiedMode`). */
+export function currentMode(context: HardwareContext, say?: (line: string) => void): Promise<RockchipMode> {
+  return verifiedMode(context.transport, context.signal, say);
 }
 
 /** Flash and erase of a named partition (edl-write.ts), as the loader does them. It never sends a loader itself: Connect does. */
@@ -331,7 +362,7 @@ export interface RockchipInspection {
 /** Looks at the device without loading anything: its mode from the descriptor and, when a loader runs, its read-only identity. */
 export async function inspectRockchip(run: EdlRun): Promise<RockchipInspection> {
   const { context } = run;
-  const mode = await currentMode(context);
+  const mode = await currentMode(context, run.say);
   if (mode === "maskrom") return { mode };
   const usb = new RockUsb(new EdlLink(context.transport, context.signal));
   return { mode, session: await readIdentity(run, usb, context.transport) };
