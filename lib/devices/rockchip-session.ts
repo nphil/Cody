@@ -128,12 +128,17 @@ export interface RockchipInputs {
 const MAX_LOADER_READ = 16 * 1024 * 1024;
 export const ROCKCHIP_TIMEOUTS = { loaderReturn: 30_000 };
 
-/** Reads a chip's text out of the 16-byte chip information: its printable characters in either byte order. Undefined when there are none. */
-export function chipDigits(info: Uint8Array): string | undefined {
+/**
+ * The chip's text out of the 16-byte chip information. Its first four bytes are a little-endian word: the RK3576 answers
+ * `36 37 35 33` ("6753"), which reads "3576" (verified 2026-12-20). Both byte orders are readings (a loader that sends the
+ * digits in reading order is not refused); the one naming `expected` wins, otherwise the little-endian one. Undefined when
+ * neither order is four letters or digits with at least one digit.
+ */
+export function chipDigits(info: Uint8Array, expected: string = "3576"): string | undefined {
   const forward = String.fromCharCode(...info.subarray(0, 4));
-  const reversed = [...forward].reverse().join("");
-  const pick = [forward, reversed].find((text) => /^[0-9A-Za-z]{4}$/.test(text) && /\d/.test(text));
-  return pick;
+  const littleEndian = [...forward].reverse().join("");
+  const readings = [littleEndian, forward].filter((text) => /^[0-9A-Za-z]{4}$/.test(text) && /\d/.test(text));
+  return readings.find((text) => text.includes(expected)) ?? readings[0];
 }
 
 function describeIdentity(identity: RockchipIdentity): string[] {

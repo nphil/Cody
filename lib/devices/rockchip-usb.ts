@@ -202,7 +202,13 @@ export class RockUsb {
     return this.tag;
   }
 
-  private async finish(command: RockCommand, tag: number, expectedResidue: number, waitMs: number): Promise<void> {
+  /**
+   * Reads and checks a command's status. `expectedResidue` is checked only for a command with a data stage (`null` = none):
+   * there the residue is a byte count. A command without data may carry something else in that field: the RK3576 loader
+   * (Rockchip's U-Boot RockUSB) answers TEST_UNIT_READY with residue 0x06000000 and status 0 (verified 2026-12-20), so the
+   * status byte and the tag decide alone.
+   */
+  private async finish(command: RockCommand, tag: number, expectedResidue: number | null, waitMs: number): Promise<void> {
     const status = parseStatus(await this.link.read(CSW_BYTES, waitMs, `The status of ${command.name}`));
     if (status.tag !== tag) {
       this.desynchronised = true;
@@ -213,7 +219,7 @@ export class RockUsb {
       throw new EdlError(`The loader reported a phase error for ${command.name}; it is out of step with Cody. Power the device on again and run Connect.`, "protocol");
     }
     if (status.status !== 0) throw new RockRejection(command.name);
-    if (status.residue !== expectedResidue) throw new EdlError(`${command.name} came back with ${status.residue} bytes unaccounted for (expected ${expectedResidue}).`, "protocol");
+    if (expectedResidue !== null && status.residue !== expectedResidue) throw new EdlError(`${command.name} came back with ${status.residue} bytes unaccounted for (expected ${expectedResidue}).`, "protocol");
   }
 
   /** A command without a data stage. */
@@ -221,7 +227,7 @@ export class RockUsb {
     const command = commandFor(opcode);
     const tag = this.nextTag();
     await this.link.write(frameCommand(opcode, { ...fields, tag, length: 0 }));
-    await this.finish(command, tag, 0, waitMs);
+    await this.finish(command, tag, null, waitMs);
   }
 
   /** A command with a data stage coming in: `length` bytes, handed to `sink` as they arrive. */
@@ -367,7 +373,7 @@ export class RockUsb {
     const tag = this.nextTag();
     await this.link.write(frameCommand(OPCODE.deviceReset, { tag, length: 0, subcode }));
     try {
-      await this.finish(command, tag, 0, rockTimeouts.resetStatus);
+      await this.finish(command, tag, null, rockTimeouts.resetStatus);
     } catch (error) {
       // The device restarts: a status that never comes, or a link that has gone, is the expected end. Only a refusal and a cancel are not.
       if (error instanceof DeviceRejection || (error instanceof Error && error.name === "AbortError")) throw error;

@@ -12,7 +12,7 @@ import { EdlError } from "./edl-link";
  *   4     u16  header size (0x66)
  *   6     u32  version        10  u32  merger version
  *   14    7 bytes  release time (u16 year, then month, day, hour, minute, second)
- *   21    u32  chip tag (ASCII digits of the chip, e.g. "3576")
+ *   21    u32  chip tag: the chip's four ASCII digits as a little-endian word (the RK3576 file holds the bytes "6753")
  *   25    u8 count, u32 offset, u8 entry size   for the 0x471 table
  *   31    the same for the 0x472 table          37  the same for the loader table
  *   43    u8 sign flag       44  u8 RC4 flag (non-zero: the code is sent without RC4)      45  57 reserved bytes
@@ -20,7 +20,9 @@ import { EdlError } from "./edl-link";
  * Each table entry is 57 bytes: u8 size, u32 type, 20 UTF-16 characters of name, u32 data offset, u32 data size, u32 delay in
  * milliseconds. The file ends with a 4-byte CRC32 of everything before it.
  *
- * UNVERIFIED on hardware: the chip tag of the RK3576, the sense of the RC4 flag, and the checksum variant (docs/hardware-checklist.md).
+ * Verified 2026-12-20 against a real rk3576_loader_v1.13.109.bin made by Rockchip's boot_merger v1.38 (rkbin RK3576MINIALL.ini):
+ * the header and table offsets, the chip tag bytes "6753" (0x33353736), and the checksum variant (`loaderCrc32`). Still
+ * UNVERIFIED on a unit: what the boot ROM does with the stages (docs/hardware-checklist.md).
  */
 
 export const MAX_LOADER_BYTES = 16 * 1024 * 1024;
@@ -77,13 +79,17 @@ function u32(bytes: Uint8Array, at: number): number {
 
 let crcTable: Uint32Array | undefined;
 
-/** CRC-32, polynomial 0x04C11DB7, most significant bit first, start value 0, no final inversion: the checksum that ends a loader file. UNVERIFIED against a real file. */
+/**
+ * The checksum that ends a loader file: Rockchip's own CRC-32 variant, polynomial 0x04C10DB7 (NOT the IEEE 0x04C11DB7), most
+ * significant bit first, start value 0, no final inversion. Verified bit for bit against a real boot_merger v1.38 file
+ * (stored 0x5C0173B3); the IEEE polynomial gives 0x16E54E82 there. Check value of "123456789": 0x889A9615.
+ */
 export function loaderCrc32(bytes: Uint8Array): number {
   if (!crcTable) {
     crcTable = new Uint32Array(256);
     for (let index = 0; index < 256; index++) {
       let value = index << 24;
-      for (let bit = 0; bit < 8; bit++) value = (value & 0x80000000) !== 0 ? (value << 1) ^ 0x04c11db7 : value << 1;
+      for (let bit = 0; bit < 8; bit++) value = (value & 0x80000000) !== 0 ? (value << 1) ^ 0x04c10db7 : value << 1;
       crcTable[index] = value >>> 0;
     }
   }
@@ -120,9 +126,9 @@ export function crc16(bytes: Uint8Array): number {
   return crc;
 }
 
-/** The four chip characters as they stand in the file (the first character first). */
+/** The four chip characters in reading order: the file stores them as a little-endian word, so the last byte comes first ("6753" in the file reads "3576"). */
 function chipText(bytes: Uint8Array, at: number): string {
-  const text = String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!);
+  const text = String.fromCharCode(bytes[at + 3]!, bytes[at + 2]!, bytes[at + 1]!, bytes[at]!);
   return /^[\x20-\x7e]{4}$/.test(text) ? text : `0x${u32(bytes, at).toString(16).padStart(8, "0")}`;
 }
 
