@@ -233,9 +233,12 @@ xfs **vDisk image on ZFS** deadlocked.
    killed.
 3. **A small swap limit.** Unlimited swap let one container push 25 GB onto the
    disk; a few GB is enough to absorb a spike and keeps the host responsive.
-4. Set 2 and 3 with the **Headroom plugin** (Settings → Headroom) or through
-   HomeLabber's `container_limits_set` — not with hand-written cgroup files,
-   `--cgroup-parent`, or boot scripts, which an Unraid update can break. Keep
+4. Set 2 and 3 with the **Headroom plugin** (Settings → Headroom: *Soft limit*
+   needs Headroom 2026.12.20.1 or later, *Swap allowance* 2026.11.24.1; or its
+   `control.php set-soft-limit` / `set-swap-limit`). HomeLabber's
+   `container_limits_set` sets the swap limit but not the soft limit, and it
+   refuses to change Cody's own container. Never use hand-written cgroup files,
+   `--cgroup-parent` or boot scripts, which an Unraid update can break. Keep
    the template's own Memory limit and `--pids-limit 16384`.
 5. **Heavy builds go to the build worker (CodyWorker)**, not the Cody
    container: the `run_on_worker` tool sends cargo/zig/npm builds and whole test
