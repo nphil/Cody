@@ -4,7 +4,7 @@ import type { ModelCatalogEntry } from "./model-catalog";
 import { invalidateModelsCache } from "./models-cache";
 import { loadModelsDevCatalog } from "./models-dev";
 import { bundledModelKey, readBundledCatalog } from "./omp/bundled-catalog";
-import { readModelsConfigFile, writeModelsConfig, type ModelsFileConfig } from "./omp/models-config";
+import { overriddenCost, readModelsConfigFile, writeModelsConfig, type ModelsFileConfig } from "./omp/models-config";
 import { getAgentDir } from "./omp/paths";
 import { disposeUtilityRpc } from "./omp/rpc-utility";
 import { isRecord } from "./type-guards";
@@ -266,9 +266,7 @@ function writePriceFillLedger(ledger: PriceFillLedger, path = ledgerPath()): voi
 
 function overrideCost(config: ModelsFileConfig, provider: string, modelId: string): unknown {
   const providerConfig = config.providers?.[provider];
-  if (!isRecord(providerConfig) || !isRecord(providerConfig.modelOverrides)) return undefined;
-  const model = providerConfig.modelOverrides[modelId];
-  return isRecord(model) ? model.cost : undefined;
+  return isRecord(providerConfig) ? overriddenCost(providerConfig.modelOverrides, modelId) : undefined;
 }
 
 export interface PriceFillResult {

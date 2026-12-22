@@ -191,7 +191,7 @@ export interface WebSessionState {
   interruptMode: "immediate" | "wait";
   steeringMode: "all" | "one-at-a-time";
   followUpMode: "all" | "one-at-a-time";
-  model?: ModelLike & { name?: string; reasoning?: boolean; thinking?: { efforts?: string[]; unverified?: boolean } };
+  model?: ModelLike & { name?: string; reasoning?: boolean; thinking?: { efforts?: string[]; unverified?: boolean; requiresEffort?: boolean; suppressWhenOff?: boolean } };
   messageCount: number;
   queuedMessageCount: number;
   contextUsage: ContextUsage | null;

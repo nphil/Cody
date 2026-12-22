@@ -4186,9 +4186,12 @@ export class AgentSessionWrapper {
         // the delivery machinery. Only the fields omp defines are forwarded;
         // a missing question becomes "" so omp's own "non-empty question"
         // error answers.
-        const frame: { type: "btw"; question: string; recordId?: string } = {
+        // `inject: false`: omp 19.8.3+ otherwise follows `btw.inject`, which asks
+        // the model for an `<inject>` steering block this UI has no key for.
+        const frame: { type: "btw"; question: string; inject: false; recordId?: string } = {
           type: "btw",
           question: typeof command.question === "string" ? command.question : "",
+          inject: false,
         };
         if (typeof command.recordId === "string" && command.recordId) frame.recordId = command.recordId;
         try {

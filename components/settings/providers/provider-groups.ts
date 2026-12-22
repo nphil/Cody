@@ -76,6 +76,9 @@ export const SUBSCRIPTION_IDS: ReadonlySet<string> = new Set([
 /** Plain API-key vendors the engine's roster lists (omp's /login prompts
  * for the key; Cody's key store reaches the same vendor by variable). */
 export const KEY_IDS: ReadonlySet<string> = new Set([
+  "neuralwatt",
+  "sarvam",
+  "subq",
   "openrouter",
   "xai",
   "deepseek",

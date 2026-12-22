@@ -21,6 +21,7 @@ import type { ProviderLoginAccount, ProviderLoginList, ProviderLoginSurface, Pro
 import { listOmpCredentials, removeOmpCredential, removeOmpProvider, type OmpCredentialRemoval, type OmpCredentialRow, type OmpCredentialsSnapshot } from "../harness/omp-credentials";
 import { claudeCreditsSlot } from "../claude-credits";
 import { invalidateModelsCache } from "../models-cache";
+import { accountBlockedUntil } from "../usage/block-scope";
 import { getUsageSnapshot } from "../usage/cache";
 import { isSignedOutCause } from "../usage/credential-health";
 import { rankProviderAccounts } from "../usage/select";
@@ -157,6 +158,9 @@ function buildProviderAccounts(
   const rows = credentials.filter((row) => row.provider === providerId);
   const ranks = rankProviderAccounts([...usageAccounts], providerId, undefined, { recent: true });
   return rows.map((row, position) => {
+    // Only a block on the whole login makes it "limited": a refused Fast lane
+    // or one model family leaves it serving.
+    const blockedUntil = accountBlockedUntil(row);
     // The credential row id is exact; identity is the fallback for a
     // snapshot read before the credential store was.
     const rank = ranks.find((entry) => entry.account.credentialId === row.id)
@@ -170,14 +174,14 @@ function buildProviderAccounts(
     // which a bare "disabled" never said.
     const state: UsageAccountService = row.disabledCause !== null
       ? (isSignedOutCause(row.disabledCause) ? "signed_out" : "disabled")
-      : row.blockedUntil !== null ? "limited" : (rank?.state ?? "standby");
+      : blockedUntil !== null ? "limited" : (rank?.state ?? "standby");
     return {
       id: String(row.id),
       label: row.identity ?? providerName,
       position,
       state,
       planType: rank?.account.planType ?? null,
-      resetsAt: state === "limited" ? (row.blockedUntil ?? rank?.binding?.resetsAt ?? null) : null,
+      resetsAt: state === "limited" ? (blockedUntil ?? rank?.binding?.resetsAt ?? null) : null,
       canRemove: true,
     };
   });

@@ -351,7 +351,7 @@ lib/
                        (reads only unread bytes), joblog.ts, oneshot.ts and engine-usage.ts (Cody's own
                        background jobs' and ACP-engine chat turns' usage), query.ts (totals, ring tree, timeline, insights), days.ts (day buckets),
                        sunburst.ts (ring geometry), workers.ts (id to kind), test-helpers.mjs
-  usage/               client-merge.ts (what the browser keeps after a poll), credential-health.ts (ended
+  usage/               block-scope.ts (what one omp block refuses: account, family, model or only the Fast lane), client-merge.ts (what the browser keeps after a poll), credential-health.ts (ended
                        logins), last-good.ts (server keeps the last good read), quota-copy.ts (plain words),
                        reading-age.ts (how old a reading is, when it is out of date)
   model-switch/        agent-requested model switch: resolve.ts (pure), switch.ts, tool.ts

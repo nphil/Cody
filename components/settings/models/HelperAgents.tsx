@@ -67,6 +67,8 @@ interface AgentsBody {
   bundledError?: string | null;
   /** `task.maxEffort` from config.yml; null when unset. */
   maxEffort?: string | null;
+  /** This omp never lets a helper think harder than the chat that starts it. */
+  capsAtChatLevel?: boolean;
 }
 
 const captionStyle: CSSProperties = { fontSize: 10.5, color: "var(--text-dim)" };
@@ -286,6 +288,7 @@ export function HelperAgents({ panelId }: { panelId: string }) {
       <p style={{ ...noteStyle, margin: 0 }}>
         A change applies to helpers that start after you save it. A helper that is already running keeps its model; use <strong>Change model</strong> in its window to move it.
         {" "}<strong>Reasoning</strong> is how hard the helper thinks: Auto changes nothing, and an agent&apos;s own effort request (lo, med or hi) always overrides your choice.
+        {body.capsAtChatLevel && " A helper never thinks harder than the chat that starts it."}
       </p>
       {body.bundledError && (
         <p role="status" style={{ ...noteStyle, margin: 0, color: "var(--status-warning)" }}>

@@ -328,3 +328,18 @@ export function writeModelsConfig(config: ModelsFileConfig, options: WriteModels
     throw error;
   }
 }
+
+/** The `cost` models.yml already sets for a model: its own `modelOverrides` key, else the last
+ *  `*` key matching it (omp 19.8.5+ layers wildcard entries in file order under the exact one). */
+export function overriddenCost(overrides: unknown, modelId: string): unknown {
+  if (!isRecord(overrides)) return undefined;
+  const own = overrides[modelId];
+  if (isRecord(own) && own.cost !== undefined) return own.cost;
+  let cost: unknown;
+  for (const [key, override] of Object.entries(overrides)) {
+    if (!key.includes("*") || !isRecord(override) || override.cost === undefined) continue;
+    const pattern = key.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+    if (new RegExp(`^${pattern}$`, "s").test(modelId)) cost = override.cost;
+  }
+  return cost;
+}

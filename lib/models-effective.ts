@@ -16,7 +16,7 @@ import { loadModelsWithCache, peekCatalogCache, withModelRuntimeError, type Mode
 import { readDisabledProviders } from "./omp/model-roles";
 import { type OmpModel, runUtilityCommand } from "./omp/rpc-utility";
 import { utilityRpcLaunchFor } from "./rpc-manager";
-import { hasUnverifiedLadder } from "./thinking-levels";
+import { canTurnThinkingOff, hasUnverifiedLadder } from "./thinking-levels";
 
 // "off" is always a valid selector; the concrete efforts come from the model's
 // baked thinking metadata (omp: getSupportedEfforts = reasoning ? efforts : []).
@@ -27,7 +27,7 @@ const RPC_DIALECT_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"];
 function thinkingLevelsFor(model: OmpModel, fallbackEfforts: boolean): string[] {
   if (!model.reasoning && !hasUnverifiedLadder(model)) return ["off"];
   const efforts = model.thinking?.efforts ?? (fallbackEfforts ? RPC_DIALECT_EFFORTS : []);
-  return ["off", ...efforts];
+  return canTurnThinkingOff(model) ? ["off", ...efforts] : [...efforts];
 }
 
 /** Every rate zero or absent, and nothing says that is deliberate. omp 18.4.5+

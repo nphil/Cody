@@ -4,7 +4,7 @@ import { apiErrorResponse } from "@/lib/api-utils";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { requireEngine } from "@/lib/engine-guard";
 import { buildHelperRoster } from "@/lib/helper-agents";
-import { readAgentModelOverrideEntries, readTaskMaxEffort, setAgentModelOverride } from "@/lib/omp/agent-model-overrides";
+import { readAgentModelOverrideEntries, readTaskCapEffortAtParent, readTaskMaxEffort, setAgentModelOverride } from "@/lib/omp/agent-model-overrides";
 import { discoverAgentDefinitions, SPAWN_HOOK_SINCE } from "@/lib/omp/agent-roster";
 import { versionAtLeast } from "@/lib/omp/omp-cli";
 import { loadProjectRegistry, mergeProjects } from "@/lib/project-registry";
@@ -29,20 +29,22 @@ async function projectRoots(): Promise<string[]> {
   return mergeProjects(loadProjectRegistry(), discovered).map((project) => project.path);
 }
 
-// GET /api/omp-agents → { agents, bundledError, engineVersion, canSwitchOnce, maxEffort }
+// GET /api/omp-agents → { agents, bundledError, engineVersion, canSwitchOnce, maxEffort, capsAtChatLevel }
 // One row per agent name omp can start (its built-in agents, the user folder's,
 // each project's), with the model setting Cody holds for it and what the agent
 // files themselves choose. `canSwitchOnce`: this omp tells extensions before a
 // helper starts, which is what lets one respawn use another model without a
 // permanent setting. `maxEffort`: `task.maxEffort` from config.yml (null when
-// unset), the ceiling the Reasoning choices stay under.
+// unset), the ceiling the Reasoning choices stay under. `capsAtChatLevel`:
+// this omp holds a helper at the starting chat's own level (19.8.5+, unless
+// `task.capEffortAtParent` is off).
 export async function GET() {
   try {
     const gate = requireEngine("omp", SURFACE);
     if ("response" in gate) return gate.response;
     const { definitions, bundledError, engineVersion } = await discoverAgentDefinitions(await projectRoots());
     const agents = buildHelperRoster(definitions, readAgentModelOverrideEntries(), DEFAULT_AGENT_ROLES);
-    return NextResponse.json({ agents, bundledError, engineVersion, canSwitchOnce: versionAtLeast(engineVersion, SPAWN_HOOK_SINCE), maxEffort: readTaskMaxEffort() });
+    return NextResponse.json({ agents, bundledError, engineVersion, canSwitchOnce: versionAtLeast(engineVersion, SPAWN_HOOK_SINCE), maxEffort: readTaskMaxEffort(), capsAtChatLevel: versionAtLeast(engineVersion, [19, 8, 5]) && readTaskCapEffortAtParent() });
   } catch (error) {
     return apiErrorResponse(error);
   }

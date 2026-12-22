@@ -50,6 +50,7 @@ const EXTRA_KEY_IDS: Record<string, true> = {
 const RETIRED_SUBSCRIPTION_IDS: Record<string, true> = {
   "google-antigravity": true,
   "google-gemini-cli": true,
+  "factory-droid": true,
 };
 
 /** Provider ids Cody files an ACP engine's turns under (`statisticsProviderFor`) that no settings table lists: Antigravity's consumer sign-in is a plan. */

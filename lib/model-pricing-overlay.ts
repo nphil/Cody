@@ -25,7 +25,7 @@
  * ordinary request falls in.
  */
 
-import { readModelsConfigFile, writeModelsConfig, type ModelsFileConfig } from "./omp/models-config";
+import { overriddenCost, readModelsConfigFile, writeModelsConfig, type ModelsFileConfig } from "./omp/models-config";
 import { isRecord } from "./type-guards";
 
 export interface ModelCost {
@@ -70,11 +70,7 @@ export interface PricingSeedResult {
 
 function existingCost(config: ModelsFileConfig, provider: string, modelId: string): unknown {
 	const providerConfig = config.providers?.[provider];
-	if (!isRecord(providerConfig)) return undefined;
-	const overrides = providerConfig.modelOverrides;
-	if (!isRecord(overrides)) return undefined;
-	const model = overrides[modelId];
-	return isRecord(model) ? model.cost : undefined;
+	return isRecord(providerConfig) ? overriddenCost(providerConfig.modelOverrides, modelId) : undefined;
 }
 
 /**

@@ -72,6 +72,14 @@ export function readTaskMaxEffort(): string | null {
 	return typeof value === "string" ? value : null;
 }
 
+/** Whether omp 19.8.5+ holds a helper's reasoning level at its chat's own: on unless config.yml says `task.capEffortAtParent: false` (19.8.7+). */
+export function readTaskCapEffortAtParent(): boolean {
+	const path = configPath();
+	if (!existsSync(path)) return true;
+	const data = loadDocument(path).toJS();
+	return !(isRecord(data) && isRecord(data.task) && data.task.capEffortAtParent === false);
+}
+
 /** The string-valued entries: what Cody's routing reconcile reads and rewrites. */
 export function readAgentModelOverrides(): Record<string, string> {
 	return Object.fromEntries(

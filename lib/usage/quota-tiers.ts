@@ -1,3 +1,4 @@
+import { blockReach, blocksWholeAccount } from "./block-scope";
 import type { UsageWindow } from "./types";
 
 /**
@@ -22,8 +23,8 @@ import type { UsageWindow } from "./types";
  *   split reports one combined window that binds every model.
  * - **Factory Droid**: the extra-balance meter is a top-up, not a gate.
  * - **A block** (omp refused the credential after one rejected request)
- *   binds exactly what its scope names; an unrecognised scope binds the whole
- *   account, because refusing too much is safer than sending into a refusal.
+ *   binds exactly what its scope names (`block-scope.ts` is the one reader of
+ *   scopes); a refused Fast lane or an unrecognised scope binds nothing.
  *
  * Everything else keeps the original rule: a window with a tier binds the
  * models that tier names (whole-token match), an untiered window binds all.
@@ -119,18 +120,16 @@ function buildContext(windows: readonly UsageWindow[], provider: string, modelId
 
 /** Whether one block window refuses requests for this model. */
 function blockCovers(window: UsageWindow, context: ScopeContext): boolean {
-  const scope = normalize(window.blockScope);
-  if (!scope) return true;
-  if (scope.startsWith("tier:")) return modelMatchesTier(context.modelId, scope.slice("tier:".length));
-  if (context.provider === "openai-codex") {
-    if (scope === "spark") return context.spark;
-    if (scope === "chat") return !context.spark;
-    return true; // "shared" is the legacy "block everything" scope
+  const reach = blockReach(window.blockScope);
+  switch (reach.kind) {
+    case "account": return true;
+    case "family": return modelMatchesTier(context.modelId, reach.tier);
+    case "lane": return (reach.lane === "spark") === context.spark;
+    case "pool": return reach.pool === context.cursorPool;
+    case "model": return normalize(context.modelId) === reach.modelId;
+    case "speed":
+    case "unknown": return false;
   }
-  if (context.provider === "cursor" && scope.startsWith("pool:")) {
-    return scope.slice("pool:".length) === context.cursorPool;
-  }
-  return true;
 }
 
 /** Lowercase letters and digits only: "Gemini 4 Neon" and "gemini-4-neon" compare equal. */
@@ -202,15 +201,13 @@ export function constrainingWindows(
 export function isAccountWideWindow(window: UsageWindow | null | undefined): boolean {
   if (!window) return false;
   if (typeof window.tier === "string" && window.tier.trim()) return false;
-  const scope = normalize(window.blockScope);
-  return !(scope.startsWith("tier:") || scope.startsWith("pool:") || scope === "spark");
+  return blocksWholeAccount(window.blockScope);
 }
 
 /** The tier a block scope implies, when it names a model family — so a scoped
  * block carries the same `tier` a measured window for that family would. */
 export function tierOfBlockScope(scope: string | null | undefined): string | null {
-  const value = normalize(scope);
-  if (value.startsWith("tier:")) return value.slice("tier:".length) || null;
-  if (value === "spark") return "spark";
-  return null;
+  const reach = blockReach(scope);
+  if (reach.kind === "family") return reach.tier;
+  return reach.kind === "lane" && reach.lane === "spark" ? "spark" : null;
 }

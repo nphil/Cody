@@ -195,7 +195,7 @@ through `lib/helper-memory-limit.ts`). `GET /api/omp-agents` builds the roster:
 #### Reasoning level per helper kind
 
 Each row also has a Reasoning dropdown: Auto (writes nothing), then the levels of
-the model the row runs on, Off included. How omp stores and applies one was proved
+the model the row runs on, Off included only where the model can turn thinking off. How omp stores and applies one was proved
 on a real omp 19.4.0 child (and staging 19.4.1) against a fake Anthropic server,
 reading the helper's own `output_config.effort` request and the
 `thinking_level_change` entry in the helper's session file
@@ -204,7 +204,7 @@ reading the helper's own `output_config.effort` request and the
 - The task tool's own `effort` (`lo`/`med`/`hi`) is NOT a level name: omp maps it onto the
   model's supported range (`thinking/levels.ts` `resolveTaskEffortLevel`): lowest, middle,
   highest. On Sonnet 5.5 (low…max) `med` is high and `hi` is max, which a chat reported as a
-  Cody bug on 2026-12-01. It outranks this row's level; only `task.maxEffort` clamps it.
+  Cody bug on 2026-12-01. It outranks this row's level; `task.maxEffort` and the parent cap (below) clamp it.
 - The level is the `:level` suffix of the override string:
   `task.agentModelOverrides.<agent>: "@task:medium"` or `"provider/model:medium"`.
   No other setting stores one (an agent file's `thinking-level` is not allowed here).
@@ -215,8 +215,15 @@ reading the helper's own `output_config.effort` request and the
   (and a per-call model); that request also beats the stored level. So Cody
   disables the levels above `maxEffort` (read by `readTaskMaxEffort`) and flags one
   hand-written above it.
+- omp 19.8.5+ never lets a helper think harder than the chat that starts it: the
+  parent's current level caps the stored `:level`, `auto`, effort hints and later
+  changes (a parent thinking `off` starts helpers with thinking off). Proved on
+  19.8.9: `@task:xhigh` under a `high` chat ran at `high`. `task.capEffortAtParent:
+  false` (19.8.7+) turns it off. `GET /api/omp-agents` reports `capsAtChatLevel`
+  and the page then says so in one line; Cody never writes the setting.
 - A level the model lacks is clamped by omp to the model's highest; on a model with
-  no ladder it passes through. `off` sends no thinking.
+  no ladder it passes through. `off` sends no thinking
+  (on a model that cannot turn thinking off, 19.8.8+ runs its lowest effort).
 - A role with a level keeps its fallback chain (with `retry.fallbackChains.task`
   and a refused helper model the helper moved to the chain's model, level
   carried); an exact model has none, with or without a level.

@@ -21,7 +21,8 @@ export interface OmpCredentialRow {
   identity: string | null;
   planType: string | null;
   disabledCause: string | null;
-  /** ISO timestamp of the latest UNEXPIRED rate-limit block, or null. */
+  /** ISO end of the latest UNEXPIRED block of ANY scope, or null. Not "the account
+   *  is limited": ask `accountBlockedUntil` (lib/usage/block-scope.ts) for that. */
   blockedUntil: string | null;
   /** Every unexpired block, one per scope. Absent on a row from a source that
    *  predates scopes: read it as one '' block ending at `blockedUntil`. */

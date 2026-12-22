@@ -565,7 +565,7 @@ function carrySessionClientState(fromId: string, toId: string): void {
 }
 
 /** Narrow the live state's model (OmpModel: id-based) to the composer's shape; `engineLevels` is omp 19.1+'s `get_state.thinkingLevels` for that model. */
-function toThinkingModelMeta(model: { provider?: string; id?: string; name?: string; reasoning?: boolean; thinking?: { efforts?: string[]; unverified?: boolean } } | null | undefined, engineLevels?: string[]): ThinkingModelMeta | null {
+function toThinkingModelMeta(model: { provider?: string; id?: string; name?: string; reasoning?: boolean; thinking?: ThinkingModelMeta["thinking"] } | null | undefined, engineLevels?: string[]): ThinkingModelMeta | null {
   if (!model?.provider || !model.id) return null;
   return { provider: model.provider, modelId: model.id, name: model.name, reasoning: model.reasoning, thinking: model.thinking, ...(engineLevels ? { engineLevels } : {}) };
 }
@@ -4747,6 +4747,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "todo_auto_clear":
         if (sessionIdRef.current) void reconcileAgentState(sessionIdRef.current);
         break;
+      // omp 19.8.7+: the list changed outside the `todo` tool (`/todo`, a
+      // subagent), possibly with no turn running, so it takes the same
+      // unconditional refetch.
+      case "todo_updated":
       case "todo_auto_update":
         if (sessionIdRef.current) refreshTodoState(sessionIdRef.current);
         break;

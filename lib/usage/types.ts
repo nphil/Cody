@@ -50,8 +50,9 @@ export interface UsageWindow {
    * Which requests a `source: "block"` window refuses, in omp's own scope
    * vocabulary (`auth_credential_blocks.blockScope`): `""` or absent = every
    * request on the account; `tier:fable` / `tier:mythos` (Claude), `spark` /
-   * `chat` / `shared` (Codex), `pool:auto` / `pool:api` (Cursor). A scoped
-   * block must not read as the whole account being out of quota.
+   * `chat` / `shared` (Codex), `pool:auto` / `pool:api` (Cursor),
+   * `model-limit:<id>`. Read it only through `block-scope.ts`: a scoped block
+   * must not read as the whole account being out of quota.
    */
   blockScope?: string;
   /**

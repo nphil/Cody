@@ -51,6 +51,7 @@ const TERMINAL_ONLY_KEYS = new Set([
   "autocompleteMaxVisible",
   "emojiAutocomplete",
   "paste.largeMenuThreshold",
+  "paste.autoFileThreshold",
   // omp 18.1.17: Up-arrow recall of prompts cleared with Ctrl+C in the TUI
   // composer; Cody's composer keeps its own drafts (lib/draft-store.ts).
   "composer.recallClearedDrafts",
@@ -127,7 +128,8 @@ const TERMINAL_ONLY_KEYS = new Set([
   //    `extensionRenderers.transcriptPresenters`: `ctx.sessionModes` is only
   //    supplied by the TUI, and the renderers are only asked for by its
   //    transcript;
-  //  - `btw.inject`: `/btw` drafting an <inject> prompt for Alt+I in the TUI;
+  //  - `btw.inject`: `/btw` drafting an <inject> prompt for Alt+I in the TUI (19.8.3+
+  //    would apply it to RPC `btw` too, so Cody sends `inject: false`);
   //  - `async.printWake`: makes print mode (`-p`) wait for background jobs (default true since omp 19.4). Cody's own `-p` children run with `--no-tools` or `--tools=web_search`, where nothing can be left running (checked on 19.4.0), so a chat never meets it.
   "update.auto",
   "session.worktreeScope",

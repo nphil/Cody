@@ -19,7 +19,7 @@ export interface ThinkingModelMeta {
   modelId: string;
   name?: string;
   reasoning?: boolean;
-  thinking?: { efforts?: string[]; unverified?: boolean };
+  thinking?: { efforts?: string[]; unverified?: boolean; requiresEffort?: boolean; suppressWhenOff?: boolean };
   /** omp 19.1+ `get_state.thinkingLevels`: the selectors omp offers for this
    *  model (`off`, `auto`, its efforts). Absent on older engines; empty (so
    *  ignored) for a model with no efforts. */
@@ -37,12 +37,19 @@ export function selectableThinkingLevels(available: readonly string[] | null | u
   return [...ordered, ...remaining];
 }
 
-/** "off" is always a valid selector; concrete efforts come from the model. */
+/** A model that requires an effort cannot turn thinking off (unless it merely
+ *  suppresses it), so omp 19.8.8+ offers no "off" for it; neither do we. */
+export function canTurnThinkingOff(meta: Pick<ThinkingModelMeta, "thinking">): boolean {
+  return !meta.thinking?.requiresEffort || meta.thinking.suppressWhenOff === true;
+}
+
+/** Concrete efforts come from the model; "off" only where it can be turned off. */
 export function thinkingLevelsForMeta(meta: ThinkingModelMeta): string[] {
   // An unverified ladder is the opt-in ladder of a model omp has no capability
   // data for: `reasoning` is false there, yet the user may still pick a level.
   if (!meta.reasoning && !hasUnverifiedLadder(meta)) return ["off"];
-  return ["off", ...(meta.thinking?.efforts ?? [])];
+  const efforts = meta.thinking?.efforts ?? [];
+  return canTurnThinkingOff(meta) ? ["off", ...efforts] : [...efforts];
 }
 
 /** omp 18.10.3+ `thinking.unverified` with a ladder to offer: the efforts are a

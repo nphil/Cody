@@ -42,6 +42,9 @@ export interface OmpModel {
      * a host without capability data). `reasoning` is false and the ladder is an
      * opt-in: the session leaves thinking unset until a level is picked. */
     unverified?: boolean;
+    /** The model cannot turn thinking off (`suppressWhenOff` excepted). */
+    requiresEffort?: boolean;
+    suppressWhenOff?: boolean;
   };
   input?: string[];
   contextWindow?: number | null;

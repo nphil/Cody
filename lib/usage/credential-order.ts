@@ -1,4 +1,5 @@
 import type { OmpCredentialRow } from "../harness/omp-credentials";
+import { blockLabel, blockRefusesRequests } from "./block-scope";
 import { tierOfBlockScope } from "./quota-tiers";
 import type { UsageAccount, UsageSnapshot } from "./types";
 
@@ -124,7 +125,8 @@ export function applyCredentialOrder(
  * scoped window names only what it refuses: a Fable-tier block must not read as
  * the whole Claude account being out. The unscoped ('') window keeps its
  * original id so remembered blackouts still match; a scoped one appends the
- * scope. A row with no `blocks` list (older source) reads as one '' block.
+ * scope. A block that refuses no request (only the Fast lane of a model, or a
+ * scope Cody does not know) adds no window at all: see `block-scope.ts`. A row with no `blocks` list (older source) reads as one '' block.
  */
 export function applyCredentialBlocks(
   snapshot: UsageSnapshot,
@@ -143,14 +145,14 @@ export function applyCredentialBlocks(
       : row.blockedUntil ? [{ scope: "", until: row.blockedUntil }] : [];
     // An expired block is not a block; the helper already filters, but the
     // snapshot may be served from cache across the expiry.
-    const live = candidates.filter((block) => Date.parse(block.until) > now);
+    const live = candidates.filter((block) => Date.parse(block.until) > now && blockRefusesRequests(block.scope));
     if (live.length > 0) blocked.set(row.id, live);
   }
   if (blocked.size === 0) return snapshot;
 
   const blockWindows = (provider: string, credentialId: number | null, blocks: { scope: string; until: string }[]) => blocks.map(({ scope, until }) => ({
     id: scope ? `${provider}:blocked:${credentialId ?? "credential"}:${scope}` : `${provider}:blocked:${credentialId ?? "credential"}`,
-    label: "rate-limit block",
+    label: blockLabel(scope),
     utilization: 100,
     resetsAt: until,
     state: "exhausted" as const,

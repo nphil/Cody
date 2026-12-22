@@ -34,7 +34,7 @@ const COMPACTION_METHOD_LABELS: Record<CompactionMethod, string> = {
   remote: "Server compaction",
   snapcompact: "Snapcompact",
   handoff: "Handoff",
-  spotlight: "Spotlight",
+  spotlight: "Spotlight (experiment)",
   shake: "Shake",
   smolscan: "Smolscan",
   soft: "Soft summary",
