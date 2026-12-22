@@ -37,7 +37,7 @@ import { useSessionEngine } from "@/hooks/useSessionEngine";
 import { engineIdOfProvider } from "@/lib/engine-capabilities";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
-import { hasUnverifiedLadder, resolveAvailableThinkingLevels } from "@/lib/thinking-levels";
+import { engineThinkingLevels, hasUnverifiedLadder, resolveAvailableThinkingLevels } from "@/lib/thinking-levels";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { getNextVisibleCount, VISIBLE_PAGE_SIZE } from "@/lib/chat-lazy-load";
 import { HistoryEdgeControl, JumpToLatestButton } from "./ChatHistoryControls";
@@ -1272,18 +1272,28 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
     return () => clearInterval(timer);
   }, [oldestToolStartedAt]);
 
+  // A new chat whose model was picked from a per-chat engine's group (Antigravity), or an open chat on such an engine: its levels are that engine's own.
+  const pickedEngineId = isNew ? engineIdOfProvider(displayModelValue?.provider) : null;
+  const ownLevelsEngineId = pickedEngineId ?? (chatExtras ? null : engineView.engine?.id ?? null);
+  const listedEngineLevels = ownLevelsEngineId
+    ? engineView.secondaryEngines.find((e) => e.id === ownLevelsEngineId)?.models.find((m) => m.id === displayModelValue?.modelId)?.thinkingLevels
+    : undefined;
+  const engineOwnsLevels = ownLevelsEngineId !== null || !chatExtras;
+
   // Memoized because the live-metadata fallback allocates a fresh array: a new
   // identity here defeats ChatInput's memo, re-rendering the whole composer on
   // every streaming frame.
-  const availableThinkingLevels = useMemo(() => (
-    displayModelValue
+  const availableThinkingLevels = useMemo(() => {
+    if (engineOwnsLevels) return engineThinkingLevels(displayModelValue, liveModelMeta, listedEngineLevels);
+    return displayModelValue
       ? resolveAvailableThinkingLevels(
           modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`],
           displayModelValue,
           liveModelMeta,
         )
-      : null
-  ), [displayModelValue, modelThinkingLevels, liveModelMeta]);
+      : null;
+  }, [engineOwnsLevels, listedEngineLevels, displayModelValue, modelThinkingLevels, liveModelMeta]);
+  const canChangeThinking = engineOwnsLevels ? (availableThinkingLevels?.length ?? 0) > 0 : true;
 
   // omp has no capability data for this model (18.10.3+): its ladder is an
   // opt-in guess, and thinking stays off until a level is picked.
@@ -1377,11 +1387,6 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
   }, [sessionScopedModels, onSessionModelsChange]);
   useEffect(() => () => { onSessionModelsChange?.(null); }, [onSessionModelsChange]);
 
-  // A new chat whose model was picked from a per-chat engine's group (Antigravity): its levels come from that engine's own list.
-  const pickedEngineId = isNew ? engineIdOfProvider(displayModelValue?.provider) : null;
-  const pickedEngineModel = pickedEngineId
-    ? engineView.secondaryEngines.find((e) => e.id === pickedEngineId)?.models.find((m) => m.id === displayModelValue?.modelId) ?? null
-    : null;
   // Steering and the follow-up queue are omp-protocol commands; a turn-based
   // engine answers them "unsupported", so they are not offered at all — the
   // composer shows a waiting state for the duration of the turn instead. One
@@ -1440,7 +1445,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       thinkingLevel={thinkingLevel}
        thinkingLevelPending={thinkingLevelPending}
       thinkingLevelTarget={thinkingLevelTarget}
-      onThinkingLevelChange={(chatExtras || pickedEngineModel !== null) && (session || isNew) ? handleThinkingLevelChange : undefined}
+      onThinkingLevelChange={canChangeThinking && (session || isNew) ? handleThinkingLevelChange : undefined}
       engineView={engineView}
       availableModes={availableModes}
       currentModeId={currentModeId}
@@ -1459,7 +1464,8 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       usageLimit={usageLimit}
       onSlowModeChange={fastModeCapable && session ? handleSlowModeChange : undefined}
       onAbortRetry={session ? handleAbortRetry : undefined}
-      availableThinkingLevels={pickedEngineModel ? pickedEngineModel.thinkingLevels : availableThinkingLevels}
+      availableThinkingLevels={availableThinkingLevels}
+      thinkingAuto={!engineOwnsLevels || !session}
       thinkingUnverified={thinkingUnverified}
       modelThinkingLevels={modelThinkingLevels}
       modelNameOverride={liveModelMeta?.name ?? null}

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { isRecord } from "../type-guards";
+import { ARGV_IS_TEXT_ENV } from "../disk/mentions";
 import { engineChildEnv } from "../harness/provider-keys";
 import { recordOneShotUsage, type OneShotUsageTag } from "../statistics/oneshot";
 
@@ -322,7 +323,8 @@ function runOmpPrint(
     // `extraEnv` layers on top for a caller that needs the child to resolve
     // its OWN state (agent dir, MCP config, skills) somewhere other than the
     // real install — see research.ts's module doc for why.
-  ], { cwd: request.cwd ?? tmpdir(), stdio: ["ignore", "pipe", "pipe"], env: engineChildEnv(request.extraEnv, { timeZone: request.timeZone }) });
+    // The prompt quotes chats: a folder it names is not one this child uses.
+  ], { cwd: request.cwd ?? tmpdir(), stdio: ["ignore", "pipe", "pipe"], env: { ...engineChildEnv(request.extraEnv, { timeZone: request.timeZone }), [ARGV_IS_TEXT_ENV]: "1" } });
 
   const usageTag = request.usage;
   const reader = createFrameReader(hooks.onDelta, {

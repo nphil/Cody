@@ -1,4 +1,5 @@
-import { isAbsolute, relative, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkillInfo } from "../api-types";
 
 /**
@@ -25,6 +26,18 @@ const MAX_DESCRIPTION = 140;
 function isInside(file: string, root: string): boolean {
   const rel = relative(root, file);
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/** `<folder>/skills` for each of `folders`, in `cwd` and every parent up to the repository root: the project roots an engine reads. */
+export function projectSkillRoots(cwd: string, folders: readonly string[]): string[] {
+  const roots: string[] = [];
+  let dir = resolve(cwd);
+  for (;;) {
+    for (const folder of folders) roots.push(join(dir, folder, "skills"));
+    const parent = dirname(dir);
+    if (existsSync(join(dir, ".git")) || parent === dir) return roots;
+    dir = parent;
+  }
 }
 
 /** Skills the model may invoke that none of `nativeRoots` covers, by name. */

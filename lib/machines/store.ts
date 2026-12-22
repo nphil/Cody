@@ -121,6 +121,7 @@ export type MachinesConfigCode =
   | "invalid_request"
   | "machine_duplicate_name"
   | "machine_duplicate_destination"
+  | "machine_unknown"
   | "too_many_machines";
 
 export class MachinesConfigError extends Error {
@@ -153,13 +154,22 @@ function mintId(taken: ReadonlySet<string>): string {
 }
 
 /**
- * Apply an update and save it. All-or-nothing: every field is checked before
+ * Apply one change and save it. All-or-nothing: every field is checked before
  * anything is written, and the first problem is thrown as a
  * {@link MachinesConfigError} with a stable code.
+ *
+ * A change names the machine it changes (`add`, `change`, `remove`) and is
+ * applied to the list as it is on disk now; a caller never sends the list. A
+ * machine therefore leaves it only through `remove` with its id: a page that was
+ * loaded before a machine existed, or a change that raced another, cannot drop
+ * it. The whole-list `machines` field of older pages is refused.
  */
 export function updateMachinesConfig(update: MachinesUpdate): MachineConfig[] {
-  const current = readDocument();
-  const next: MachinesDocument = { version: 1, localName: current.localName, machines: [] };
+  const next = readDocument();
+  const fields = update as Record<string, unknown>;
+  if (fields.machines !== undefined) {
+    throw new MachinesConfigError("machine_unknown", "This page is out of date. Refresh it and try again");
+  }
 
   if (update.localName !== undefined) {
     const name = checkMachineName(update.localName);
@@ -167,41 +177,30 @@ export function updateMachinesConfig(update: MachinesUpdate): MachineConfig[] {
     next.localName = name.value;
   }
 
-  if (update.machines !== undefined) {
-    if (!Array.isArray(update.machines)) throw new MachinesConfigError("invalid_request", "machines must be a list");
-    if (update.machines.length > MAX_SSH_MACHINES) {
+  if (update.remove !== undefined) {
+    if (typeof update.remove !== "string") throw new MachinesConfigError("invalid_request", "remove must be a machine id");
+    next.machines = next.machines.filter((machine) => machine.id !== update.remove);
+  }
+
+  if (update.change !== undefined) {
+    const change = update.change;
+    if (!isRecord(change)) throw new MachinesConfigError("invalid_request", "change must name a machine");
+    const index = next.machines.findIndex((machine) => machine.id === change.id);
+    if (index < 0) throw new MachinesConfigError("machine_unknown", "That machine is not in the list any more");
+    const before = next.machines[index];
+    next.machines[index] = storedMachine(before.id, {
+      name: change.name ?? before.name,
+      destination: change.destination ?? before.destination,
+      worker: change.worker ?? before.worker === true,
+    }, before);
+  }
+
+  if (update.add !== undefined) {
+    if (!isRecord(update.add)) throw new MachinesConfigError("invalid_request", "add needs a name and an address");
+    if (next.machines.length >= MAX_SSH_MACHINES) {
       throw new MachinesConfigError("too_many_machines", `At most ${MAX_SSH_MACHINES + 1} machines can be shown`);
     }
-    const knownMachines = new Map(current.machines.map((machine) => [machine.id, machine]));
-    const taken = new Set<string>(knownMachines.keys());
-    for (const entry of update.machines) {
-      if (!isRecord(entry)) throw new MachinesConfigError("invalid_request", "Each machine needs a name and an address");
-      const name = checkMachineName(entry.name);
-      if (!name.ok) failField(name.code);
-      const destination = checkMachineDestination(entry.destination);
-      if (!destination.ok) failField(destination.code);
-      if (entry.worker !== undefined && typeof entry.worker !== "boolean") {
-        throw new MachinesConfigError("invalid_request", "worker must be true or false");
-      }
-      const requested = typeof entry.id === "string" ? entry.id : "";
-      // An id is kept only for a machine that exists and is not already used by
-      // an earlier entry in this list; anything else is a new machine.
-      const before = knownMachines.get(requested);
-      const reuse = before !== undefined && !next.machines.some((machine) => machine.id === requested);
-      const id = reuse ? requested : mintId(taken);
-      taken.add(id);
-      const stored: StoredMachine = { id, name: name.value, destination: destination.value };
-      // `worker` left out keeps the machine's setting. Facts describe one
-      // machine at one address, so they stay only while both still hold.
-      const worker = entry.worker ?? (reuse && before.worker === true);
-      if (worker) {
-        stored.worker = true;
-        if (reuse && before.workerFacts && before.destination === destination.value) stored.workerFacts = before.workerFacts;
-      }
-      next.machines.push(stored);
-    }
-  } else {
-    next.machines = current.machines;
+    next.machines.push(storedMachine(mintId(new Set(next.machines.map((machine) => machine.id))), update.add));
   }
 
   const names = new Set<string>();
@@ -219,6 +218,23 @@ export function updateMachinesConfig(update: MachinesUpdate): MachineConfig[] {
 
   writeDocument(next);
   return listMachineConfigs();
+}
+
+/** A checked entry. Facts describe one machine at one address, so they stay only while both `before` and this still hold. */
+function storedMachine(id: string, entry: { name?: unknown; destination?: unknown; worker?: unknown }, before?: StoredMachine): StoredMachine {
+  const name = checkMachineName(entry.name);
+  if (!name.ok) failField(name.code);
+  const destination = checkMachineDestination(entry.destination);
+  if (!destination.ok) failField(destination.code);
+  if (entry.worker !== undefined && typeof entry.worker !== "boolean") {
+    throw new MachinesConfigError("invalid_request", "worker must be true or false");
+  }
+  const stored: StoredMachine = { id, name: name.value, destination: destination.value };
+  if (entry.worker === true) {
+    stored.worker = true;
+    if (before?.workerFacts && before.destination === destination.value) stored.workerFacts = before.workerFacts;
+  }
+  return stored;
 }
 
 /** Remember what a check of a worker read. Written only while the machine

@@ -64,7 +64,7 @@ function diskFullMessage(area: DiskArea): string {
   const percent = Math.floor(area.freeFraction * 100 + 1e-9);
   const free = percent < 1 ? "under 1% free" : `${percent}% free`;
   return `The server's ${AREA_WORDS[area.id]} is almost full (${free}: ${formatBytes(area.availableBytes)} of ${formatBytes(area.totalBytes)}), so Cody is not starting new work right now. `
-    + "Press Clean idle scratch now in Settings → System → Disk space, or tell a running agent to delete its scratch files, then send again.";
+    + "Press Free up in Settings → Storage, or tell a running agent to delete its scratch files, then send again.";
 }
 
 /**

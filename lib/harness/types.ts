@@ -288,11 +288,10 @@ export interface ProviderLoginAccount {
   /** Identity for display — email or org, whichever the credential carries;
    * a neutral fallback when the engine reports neither. */
   label: string;
-  /** 0-based index among this provider's credentials, ordered by the
-   * engine's own stable ordering (omp: credential row id ascending; an
-   * account omp disabled keeps its slot until removed, a removed account is
-   * gone and the later ones move up). The composer's compact views label
-   * position 0 "Primary", 1 "Secondary"; Settings shows `label` instead. */
+  /** 0-based index among this provider's credentials in the owner's order
+   * (omp: lib/harness/account-order.ts; an account keeps its place when its
+   * login ends and when it is signed in to again). Position 0 is "Primary",
+   * 1 "Secondary". */
   position: number;
   state: UsageAccountService;
   planType: string | null;
@@ -348,6 +347,8 @@ export interface ProviderLoginSurface {
    * the provider itself just went back to signed-out.
    */
   removeAccount?(providerId: string, accountId: string): Promise<{ removed: boolean; providerRemoved: boolean }>;
+  /** Puts one account first ("Primary"). False: it is no longer stored. Absent when the engine keeps one account per provider. */
+  makeAccountPrimary?(providerId: string, accountId: string): Promise<boolean>;
 }
 
 /**

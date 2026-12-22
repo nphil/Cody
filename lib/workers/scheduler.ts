@@ -46,6 +46,8 @@ export const PROBE_TTL_MS = 15_000;
 export const FAILED_PROBE_TTL_MS = 30_000;
 /** A live meter reading is trusted for this long. */
 export const METER_FRESH_MS = 6_000;
+/** The free disk space (only a probe reads it) is re-read when older than this. */
+export const DISK_TTL_MS = 60_000;
 /** A job Cody started this recently is not in any reading yet. */
 export const RECENT_LAUNCH_MS = 6_000;
 /** A job that could run here waits at most this long for a worker while this server is short of memory. */
@@ -106,6 +108,8 @@ export interface AcquireRequest {
   needMB?: number | null;
   /** The job already ran out of memory on a worker with this much: only workers with more may take it. */
   minCapMB?: number | null;
+  /** The size of what is copied to the worker, MB. */
+  copyMB?: number;
 }
 
 export interface WaitingInfo {
@@ -160,6 +164,8 @@ interface CachedProbe {
 export class WorkerScheduler {
   private readonly leases = new Map<string, Set<LeaseRecord>>();
   private readonly probes = new Map<string, CachedProbe>();
+  /** When each machine's disk was last asked about, and its free space; outlives the probe cache because meters do not carry it. */
+  private readonly disks = new Map<string, { at: number; freeMB: number | undefined }>();
   private readonly inflight = new Map<string, Promise<void>>();
   private queue: Waiter[] = [];
   private dispatching = false;
@@ -215,6 +221,7 @@ export class WorkerScheduler {
   /** Forget what was read about a machine (its settings changed, or a check just ran). */
   forget(machineId: string): void {
     this.probes.delete(machineId);
+    this.disks.delete(machineId);
   }
 
   // ── Dispatch ───────────────────────────────────────────────────────────────
@@ -267,8 +274,9 @@ export class WorkerScheduler {
   private needsProbe(machine: WorkerMachine, now: number): boolean {
     if (this.freshProbe(machine.id, now)) return false;
     const meter = this.deps.meterOf(machine.id);
-    // A live meter says the machine is up and how busy it is; its description is already known.
-    return !(meter && now - meter.at <= METER_FRESH_MS && machine.facts);
+    // A live meter says the machine is up and how busy it is; its description is already known. Its disk is not in the meter.
+    const disk = this.disks.get(machine.id);
+    return !(meter && now - meter.at <= METER_FRESH_MS && machine.facts && disk && now - disk.at < DISK_TTL_MS);
   }
 
   private freshProbe(machineId: string, now: number): ProbeOutcome | null {
@@ -287,7 +295,9 @@ export class WorkerScheduler {
       } catch (error) {
         outcome = { ok: false, reason: "failed", detail: error instanceof Error ? error.message : String(error) };
       }
-      this.probes.set(machine.id, { at: this.deps.clock.now(), outcome });
+      const at = this.deps.clock.now();
+      this.probes.set(machine.id, { at, outcome });
+      if (outcome.ok) this.disks.set(machine.id, { at, freeMB: outcome.load?.diskFreeMB });
     })().finally(() => this.inflight.delete(machine.id));
     this.inflight.set(machine.id, task);
     return task;
@@ -308,6 +318,7 @@ export class WorkerScheduler {
         excluded: request.excluded,
         needMB: request.needMB,
         minCapMB: request.minCapMB,
+        copyMB: request.copyMB,
       });
 
       // Running here, if this server may take another job now: the lease is counted at once, so two jobs in one pass cannot both take the last slot.
@@ -442,6 +453,7 @@ export class WorkerScheduler {
         load,
         ...(cooling ? { cooling } : {}),
         ...(load?.bootId && local?.bootId === load.bootId ? { sameHost: true } : {}),
+        ...(this.disks.get(machine.id)?.freeMB !== undefined ? { diskFreeMB: this.disks.get(machine.id)!.freeMB } : {}),
       };
     });
   }

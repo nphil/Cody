@@ -115,12 +115,13 @@ test("buildQuotaView keys every window uniquely across accounts on one provider"
   ]);
 });
 
-test("buildQuotaView lists every sibling account serving the selected model's provider, by position only, with each account's own position", () => {
+test("buildQuotaView lists every sibling account serving the selected model's provider, by position only, with each account's own row id", () => {
   const snapshot = usageSnapshot({
     accounts: [
       {
         provider: "anthropic",
         id: "acct-1",
+        credentialId: 16,
         identity: "1761280+nphil@users.noreply.github.com",
         label: "Anthropic (1761280+nphil@users.noreply.github.com's Organization)",
         planType: "max",
@@ -132,6 +133,7 @@ test("buildQuotaView lists every sibling account serving the selected model's pr
       {
         provider: "anthropic",
         id: "acct-2",
+        credentialId: 13,
         identity: "nathanrkx@gmail.com",
         label: "Anthropic (nathanrkx@gmail.com's Organization)",
         planType: "max",
@@ -169,9 +171,9 @@ test("buildQuotaView lists every sibling account serving the selected model's pr
   // raw identity/org name either account actually carries.
   assert.deepEqual(view.accounts.map((a) => a.label), ["Secondary", "Primary"]);
   assert.ok(view.accounts.every((a) => !a.label.includes("@") && !a.label.includes("Organization")));
-  // Each row's raw position, so the popover can match a saved-reset account
-  // to it without guessing from the display label.
-  assert.deepEqual(view.accounts.map((a) => a.position), [1, 0]);
+  // Each row's credential row, so the popover can match a saved-reset account
+  // to it whatever order the accounts are in.
+  assert.deepEqual(view.accounts.map((a) => a.credentialId), [13, 16]);
 
   // Both anthropic siblings are already covered above; "Other limits" keeps
   // only the other provider's window, never a duplicate of either of these.
@@ -890,7 +892,7 @@ test("the accounts list offers a reset action only on a limited row that actuall
     sessionAccounts: { anthropic: { accountId: "primary", since: "2026-09-25T02:12:29.130Z" } },
     accounts: [
       usageAccount({ id: "primary", windows: [usageWindow({ utilization: 41, state: "ok", resetsAt: null })] }),
-      usageAccount({ id: "secondary", label: "Anthropic Work", windows: [usageWindow({ utilization: 100, state: "exhausted", resetsAt: "2026-09-15T00:00:00.000Z" })] }),
+      usageAccount({ id: "secondary", credentialId: 2, label: "Anthropic Work", windows: [usageWindow({ utilization: 100, state: "exhausted", resetsAt: "2026-09-15T00:00:00.000Z" })] }),
       usageAccount({ id: "tertiary", label: "Anthropic Third", windows: [usageWindow({ utilization: 100, state: "exhausted", resetsAt: "2026-09-15T00:00:00.000Z" })] }),
     ],
   });
@@ -902,8 +904,8 @@ test("the accounts list offers a reset action only on a limited row that actuall
     snapshot: {
       available: true,
       fetchedAt: "2026-08-18T12:30:00.000Z",
-      // Only the SECOND account (position 1) has a redeemable credit.
-      accounts: [{ id: "acct-secondary", label: "Anthropic Work", provider: "anthropic", position: 1, availableCount: 1, canRedeem: true, credits: [{ id: "credit-1", expiresAt: "2026-09-15T00:00:00.000Z" }] }],
+      // Only the SECOND account (row 2) has a redeemable credit.
+      accounts: [{ id: "acct-secondary", label: "Anthropic Work", provider: "anthropic", credentialId: 2, position: 1, availableCount: 1, canRedeem: true, credits: [{ id: "credit-1", expiresAt: "2026-09-15T00:00:00.000Z" }] }],
     },
   };
   const quota = buildQuotaView(snapshot, false, false, { provider: "anthropic", modelId: "claude-fable-5" });

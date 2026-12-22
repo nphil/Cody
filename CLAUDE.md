@@ -58,6 +58,8 @@ model is doing the work.
   (version commit + v-tag, or a `docker.yml` dispatch with notes). **npm is
   not a release channel**: Cody is never published there and no workflow may
   reintroduce an npm publish step.
+- **Every omp update goes through the skill `cody-omp-update`**: audit, adapt,
+  test, release, install.
 - Never put model identifiers in commits, PR text, or code comments.
   Commit messages: imperative subject that names the user-visible outcome,
   body explaining why (see `git log` for the house style).

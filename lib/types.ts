@@ -126,7 +126,12 @@ export interface AssistantMessage {
   completedAt?: number;
   contextSnapshot?: {
     promptTokens?: number;
+    /** omp: tokens a later shake removed from what `promptTokens` counted. */
+    historyRewriteTokensRemoved?: number;
   };
+  /** Cody, not the engine: the turn was answered before the branch's newest compaction, so its prompt size
+   *  describes a context that no longer exists (lib/session-reader.ts). */
+  precedesCompaction?: boolean;
   usage?: {
     input: number;
     output: number;

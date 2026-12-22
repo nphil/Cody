@@ -19,6 +19,7 @@ import {
 } from "./omp/session-files";
 import type {
   AgentMessage,
+  AssistantMessage,
   CompactionEntry,
   CustomMessage,
   SessionContext,
@@ -798,6 +799,9 @@ export function buildSessionContext(
   let compaction: CompactionEntry | null = null;
   let mode = "none";
   let modeData: Record<string, unknown> | undefined;
+  // What a shake credited to the newest answered turn's prompt size: omp journals
+  // it beside the turn instead of rewriting the turn's own row.
+  const shakenSnapshots = new Map<string, AssistantMessage["contextSnapshot"]>();
   for (const entry of path) {
     if (entry.type === "thinking_level_change") {
       thinkingLevel = entry.thinkingLevel ?? "off";
@@ -817,6 +821,11 @@ export function buildSessionContext(
       }
     } else if (entry.type === "compaction") {
       compaction = entry;
+    } else if (entry.type === "custom" && entry.customType === "shake-delta-v1") {
+      const anchor = isRecord(entry.data) && isRecord(entry.data.anchor) ? entry.data.anchor : null;
+      if (anchor && typeof anchor.entryId === "string" && isRecord(anchor.contextSnapshot)) {
+        shakenSnapshots.set(anchor.entryId, anchor.contextSnapshot as AssistantMessage["contextSnapshot"]);
+      }
     } else if (entry.type === "mode_change") {
       mode = entry.mode;
       modeData = entry.data;
@@ -828,11 +837,16 @@ export function buildSessionContext(
   // Oldest message first: assistant entries record their generic tool calls here so the results that follow can
   // be stubbed only when a card with a "show full" control is there to draw them (lib/lazy-blocks.ts).
   const genericCalls = options.deferOversizedBlocks ? new Set<string>() : undefined;
-  const appendEntry = (entry: SessionEntry) => {
-    const message = entry.type === "compaction"
+  const appendEntry = (entry: SessionEntry, precedesCompaction = false) => {
+    let message = entry.type === "compaction"
       ? compactionUiMessage(entry, entry.id === compaction?.id)
       : entryToUiMessage(entry, options, genericCalls);
     if (message) {
+      const shaken = shakenSnapshots.get(entry.id);
+      // A copy: the converted message can be the cached parse's own object.
+      if (message.role === "assistant" && (precedesCompaction || shaken)) {
+        message = { ...message, ...(shaken ? { contextSnapshot: shaken } : {}), ...(precedesCompaction ? { precedesCompaction } : {}) };
+      }
       messages.push(message);
       entryIds.push(entry.id);
     }
@@ -848,7 +862,7 @@ export function buildSessionContext(
     for (let i = 0; i < compactionIdx; i++) {
       const entry = path[i];
       if (entry.id === activeCompaction.firstKeptEntryId) foundFirstKept = true;
-      if (foundFirstKept) appendEntry(entry);
+      if (foundFirstKept) appendEntry(entry, true);
     }
     for (let i = compactionIdx + 1; i < path.length; i++) {
       appendEntry(path[i]);

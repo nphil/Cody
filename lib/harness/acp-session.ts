@@ -103,9 +103,6 @@ export interface AcpEngineSpec {
    * honestly which program is driving it.
    */
   readonly clientName?: string;
-  /** A `thought_level` select in `configOptions` becomes the thinking selector
-   * in get_state, switched with the `set_thinking_level` command. */
-  readonly thoughtLevelOption?: boolean;
   /** `plan` updates become the session's todo phases. */
   readonly planUpdates?: boolean;
   /** `usage_update` becomes the context gauge (get_state `contextUsage`). */
@@ -183,7 +180,7 @@ export type AcpMcpServer = AcpStdioMcpServer | AcpHttpMcpServer;
  * "unsupported" per session when the agent published no model selector (see
  * setModel). A command in this set is a promise about Cody, not about the
  * engine on the other end of the pipe. */
-const SUPPORTED_COMMANDS = new Set(["prompt", "steer", "abort", "get_state", "get_messages", "get_commands", "respond_permission", "extension_ui_response", "set_model", "set_mode", "host_tool_result"]);
+const SUPPORTED_COMMANDS = new Set(["prompt", "steer", "abort", "get_state", "get_messages", "get_commands", "respond_permission", "extension_ui_response", "set_model", "set_mode", "set_thinking_level", "cycle_thinking_level", "host_tool_result"]);
 interface AcpPromptCapabilities {
   image: boolean;
   steering: boolean;
@@ -662,18 +659,24 @@ export class AcpEngineSession implements EngineSession {
   private modes: AcpModeSurface | null = null;
   /** Capabilities advertised by this particular ACP server at initialize. */
   private promptCapabilities: AcpPromptCapabilities = { image: false, steering: false };
-  /** The thought-level selector (spec.thoughtLevelOption), when the agent offers one. */
+  /** The agent's `thought_level` select for the model in use, when it offers one: the chat's reasoning control. */
   private thought: AcpModelSurface | null = null;
+  /** A level picked while a turn ran that the agent would not take then: applied when the turn ends. */
+  private deferredThought: string | null = null;
   /** Todo phases from `plan` updates (spec.planUpdates). */
   private plan: TodoPhase[] = [];
-  /** Context gauge from `usage_update` (spec.usageUpdates). */
-  private contextUsage: { tokens: number; contextWindow: number; percent: number } | null = null;
+  /** Context gauge from `usage_update` (spec.usageUpdates); null tokens: compacted, and not reported since. */
+  private contextUsage: { tokens: number | null; contextWindow: number; percent: number | null } | null = null;
+  /** The gauge as it stood when the compaction running now began. */
+  private usageBeforeCompaction: AcpEngineSession["contextUsage"] = null;
   /** The commands the agent itself offers in its `/` menu (`available_commands_update`), as the composer reads them. */
   private availableCommands: RpcAvailableSlashCommand[] = [];
   /** `session/prompt` requests not yet answered: more than one while a steering prompt is out. */
   private promptsInFlight = 0;
   private deliveries = new Map<string, AcpDeliveryEntry>();
   private pendingDeliveries = new Set<AcpDelivery>();
+  /** The turn's `session/prompt` deliveries, in the order the requests were written. */
+  private turnPrompts: AcpDelivery[] = [];
   /** Resolves when the last in-flight prompt of the turn has answered. */
   private turnSettled: PromiseWithResolvers<void> | null = null;
   /** Recent agent stderr, reported only if the connection fails. */
@@ -809,7 +812,7 @@ export class AcpEngineSession implements EngineSession {
     const type = typeof command.type === "string" ? command.type : "";
     if (!this._alive) throw new EngineCommandError(type, "Session is no longer running", "session_dead");
     const subagentCommand = this.subagents !== null && (type === "get_subagents" || type === "get_subagent_messages");
-    if (!SUPPORTED_COMMANDS.has(type) && !subagentCommand && !(type === "set_thinking_level" && this.spec.thoughtLevelOption)) {
+    if (!SUPPORTED_COMMANDS.has(type) && !subagentCommand) {
       throw new EngineCommandError(
         type,
         `"${type}" is not supported by the ${this.spec.name} engine`,
@@ -837,6 +840,8 @@ export class AcpEngineSession implements EngineSession {
         return this.setMode(command);
       case "set_thinking_level":
         return this.setThinkingLevel(command);
+      case "cycle_thinking_level":
+        return this.cycleThinkingLevel();
       case "get_state":
         return this.buildState();
       case "get_commands":
@@ -1388,10 +1393,10 @@ export class AcpEngineSession implements EngineSession {
       // dropped one it used to offer; keeping the old list would leave a
       // picker whose entries no longer exist.
       this.applyModelSurface(readConfigOptionModels(frame.configOptions), { announce: true });
-      if (this.spec.thoughtLevelOption) {
-        this.thought = readThoughtSurface(frame.configOptions);
-        this.reportConfigOptions();
-      }
+      const before = this.thought?.current;
+      this.thought = readThoughtSurface(frame.configOptions);
+      this.reportConfigOptions();
+      if (this.thought && this.thought.current !== before) this.announceThought();
       if (this.modes?.configId) this.followModeConfig(readModeConfigSurface(frame.configOptions));
       return;
     }
@@ -1577,15 +1582,13 @@ export class AcpEngineSession implements EngineSession {
         value: chosen.value,
       });
       this.applyModelSurface(readConfigOptionModels((result as { configOptions?: unknown }).configOptions) ?? { ...surface, current: chosen.value }, { announce: true });
-      if (this.spec.thoughtLevelOption) {
-        // The response republishes every option the NEW model has: no thought
-        // option there means this model has no thinking levels (Antigravity's
-        // Orchestrator), so the old selector must go, or a later
-        // set_thinking_level is sent to a model that refuses it.
-        const republished = result && typeof result === "object" && "configOptions" in result ? result.configOptions : undefined;
-        this.thought = Array.isArray(republished) ? readThoughtSurface(republished) : this.thought;
-        this.reportConfigOptions();
-      }
+      // The response republishes every option the NEW model has: no thought
+      // option there means this model has no thinking levels (Antigravity's
+      // Orchestrator), so the old selector must go, or a later
+      // set_thinking_level is sent to a model that refuses it.
+      const republished = result && typeof result === "object" && "configOptions" in result ? result.configOptions : undefined;
+      if (Array.isArray(republished)) this.thought = readThoughtSurface(republished);
+      this.reportConfigOptions();
     } else {
       // `session/set_model` answers with an empty object; the agent confirms
       // by accepting, and a `current_model_update` may follow.
@@ -1602,10 +1605,13 @@ export class AcpEngineSession implements EngineSession {
 
   /** Adopt the thought-level selector of a session/new or session/load response. */
   private openThoughtSurface(response: unknown): void {
-    if (this.spec.thoughtLevelOption) {
-      this.thought = readThoughtSurface((response as { configOptions?: unknown } | null)?.configOptions);
-    }
+    this.thought = readThoughtSurface((response as { configOptions?: unknown } | null)?.configOptions);
     this.reportConfigOptions();
+  }
+
+  private announceThought(): void {
+    const level = this.thought?.current;
+    if (level) this.emit({ type: "thinking_level_changed", thinkingLevel: level, configured: level });
   }
 
   private reportConfigOptions(): void {
@@ -1625,7 +1631,8 @@ export class AcpEngineSession implements EngineSession {
     return failure?.code === -32000 || /authentication required/i.test(text) ? this.spec.authRequiredMessage : null;
   }
 
-  private async setThinkingLevel(command: Record<string, unknown>): Promise<{ level: string }> {
+  /** A change is sent to the agent at once, running or not. One it will not take during a turn is kept and sent when the turn ends. */
+  private async setThinkingLevel(command: Record<string, unknown>): Promise<{ level: string; deferred?: boolean }> {
     await this.ensureReady();
     const surface = this.thought;
     if (!surface) {
@@ -1640,16 +1647,51 @@ export class AcpEngineSession implements EngineSession {
     if (!connection || !this.acpSessionId) {
       throw new EngineCommandError("set_thinking_level", `${this.spec.name} session is not ready`, "session_dead");
     }
-    const result = await connection.agent.request("session/set_config_option", {
-      sessionId: this.acpSessionId,
-      configId: surface.configId,
-      value: chosen.value,
-    });
-    const republished = (result as { configOptions?: unknown } | null)?.configOptions;
+    // Picking the level in force again drops a pick that was still waiting.
+    if (this.deferredThought && chosen.value === surface.current) {
+      this.deferredThought = null;
+      return { level: chosen.value };
+    }
+    let result: unknown;
+    try {
+      result = await connection.agent.request("session/set_config_option", {
+        sessionId: this.acpSessionId,
+        configId: surface.configId,
+        value: chosen.value,
+      });
+    } catch (error) {
+      if (!this.turnOpen) throw error;
+      this.deferredThought = chosen.value;
+      return { level: chosen.value, deferred: true };
+    }
+    const republished = result && typeof result === "object" && "configOptions" in result ? result.configOptions : undefined;
+    this.deferredThought = null;
     this.thought = readThoughtSurface(republished) ?? { ...surface, current: chosen.value };
     if (republished) this.applyModelSurface(readConfigOptionModels(republished) ?? this.models, { announce: true });
     this.reportConfigOptions();
+    this.announceThought();
     return { level: this.thought.current };
+  }
+
+  /** The next level the agent offers: the keyboard shortcut's command. */
+  private async cycleThinkingLevel(): Promise<{ level: string; deferred?: boolean }> {
+    await this.ensureReady();
+    const options = this.thought?.options ?? [];
+    const at = options.findIndex((option) => option.value === (this.deferredThought ?? this.thought?.current));
+    return this.setThinkingLevel({ level: options[(at + 1) % options.length]?.value });
+  }
+
+  /** The level kept while a turn ran goes to the agent now; a refusal is said, and the control shows what is in force again. */
+  private async applyDeferredThought(level: string): Promise<void> {
+    try {
+      await this.setThinkingLevel({ level });
+    } catch (error) {
+      // A newer pick replaced this one while it was on its way: that one decides.
+      if (this.deferredThought !== level) return;
+      this.deferredThought = null;
+      this.emit({ type: "notice", level: "error", message: `${this.spec.name} could not change the reasoning level to "${level}": ${error instanceof Error ? error.message : String(error)}` });
+      this.announceThought();
+    }
   }
 
   /** `plan`, `usage_update` and `session_info_update`, each behind its spec flag. */
@@ -1673,8 +1715,16 @@ export class AcpEngineSession implements EngineSession {
     } else if (frame.sessionUpdate === "plan_removed" && this.spec.planUpdates) {
       this.plan = [];
       this.emit({ type: "todo_auto_update" });
+    } else if (frame.sessionUpdate === "compaction_update" && frame.status === "completed") {
+      // The agent's own new figure may come before this frame or after it; only
+      // the one from before the compaction is known to be wrong.
+      if (this.usageBeforeCompaction && this.contextUsage === this.usageBeforeCompaction) {
+        this.setContextUsage({ tokens: null, contextWindow: this.contextUsage.contextWindow, percent: null });
+      }
+      this.usageBeforeCompaction = null;
     } else if (frame.sessionUpdate === "compaction_update" && (frame.status === "in_progress" || frame.status === "failed")) {
       const failed = frame.status === "failed";
+      this.usageBeforeCompaction = failed ? null : this.contextUsage;
       this.emit({
         type: "notice",
         level: failed ? "warning" : "info",
@@ -1684,7 +1734,7 @@ export class AcpEngineSession implements EngineSession {
       const used = frame.used;
       const size = frame.size;
       if (typeof used === "number" && typeof size === "number" && Number.isFinite(used) && Number.isFinite(size) && size > 0 && used >= 0) {
-        this.contextUsage = { tokens: used, contextWindow: size, percent: (used / size) * 100 };
+        this.setContextUsage({ tokens: used, contextWindow: size, percent: (used / size) * 100 });
       }
     } else if (frame.sessionUpdate === "session_info_update" && this.spec.titleUpdates) {
       const title = typeof frame.title === "string" ? engineSessionTitle(frame.title) : "";
@@ -1693,6 +1743,11 @@ export class AcpEngineSession implements EngineSession {
       this.availableCommands = readAvailableCommands(frame.availableCommands);
       this.emit({ type: "available_commands_update", commands: this.availableCommands.map((command) => ({ ...command })) });
     }
+  }
+
+  private setContextUsage(usage: NonNullable<AcpEngineSession["contextUsage"]>): void {
+    this.contextUsage = usage;
+    this.emit({ type: "context_usage", contextUsage: usage });
   }
 
   private handleUpdate(payload: unknown): void {
@@ -1801,6 +1856,7 @@ export class AcpEngineSession implements EngineSession {
     this.turnVisible = false;
     this.turnSettled = Promise.withResolvers<void>();
     this.turnOpen = true;
+    this.turnPrompts = [];
     this.subagents?.turnChanged();
     // Stamped before the event: the list refetch it triggers must already see it.
     this.noteActivity();
@@ -1903,6 +1959,7 @@ export class AcpEngineSession implements EngineSession {
   /** The detached body of one turn. Never rejects: a failure is reported to
    * the session as events, because by now nobody is awaiting a promise. */
   private async runTurn(connection: ClientConnection, prompt: AcpPromptContent[], delivery: AcpDelivery): Promise<void> {
+    const order = this.turnPrompts.push(delivery) - 1;
     let counted = false;
     /** True when this answer is the last one outstanding (always, without steering). */
     const settle = (): boolean => {
@@ -1917,7 +1974,8 @@ export class AcpEngineSession implements EngineSession {
         sessionId: this.acpSessionId,
         prompt,
       });
-      delivery.accept();
+      // An answer proves the agent has every prompt written after this one. An agent that steers by another prompt (agy) answers the running request the moment it takes the new one, and answers the new one only when the whole turn ends, so the later messages are settled here rather than then. One it refused has already failed, and a settled delivery never changes.
+      for (const taken of this.turnPrompts.slice(order)) taken.accept();
       const usage = readPromptUsage((result as { usage?: unknown }).usage);
       if (!settle()) {
         if (usage) this.accountUsage(usage);
@@ -1976,6 +2034,7 @@ export class AcpEngineSession implements EngineSession {
     // Closed before the caller's `agent_end`, and stamped before it so the list refetch that event triggers sees the new order.
     this.turnOpen = false;
     this.noteActivity();
+    if (this.deferredThought) void this.applyDeferredThought(this.deferredThought);
   }
 
   /** session/cancel is a notification: the in-flight prompt still resolves
@@ -2030,11 +2089,12 @@ export class AcpEngineSession implements EngineSession {
       modelSelectable: this.models !== null,
       imageSupported: this.promptCapabilities.image,
       steeringSupported: this.promptCapabilities.steering || this.spec.promptSteers === true,
-      ...(this.spec.thoughtLevelOption && this.thought
+      ...(this.thought
         ? {
           thinkingLevel: this.thought.current,
           configuredThinkingLevel: this.thought.current,
           thinkingLevels: this.thought.options.map((option) => option.value),
+          ...(this.deferredThought ? { pendingThinkingLevel: this.deferredThought } : {}),
         }
         : {}),
       ...(this.spec.planUpdates ? { todoPhases: this.plan } : {}),

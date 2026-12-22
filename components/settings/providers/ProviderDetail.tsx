@@ -42,7 +42,7 @@ import { DangerZone } from "../DangerZone";
 import { Drawer } from "../Drawer";
 import { ModelCurationDialog } from "../models/ModelCurationDialog";
 import { chipStyle, nativeInputStyle, ToggleSwitch } from "../primitives";
-import { activeChatNote, postLogout, ProviderLoginFlow, type ProviderLoginRow } from "../ProviderLoginFlow";
+import { activeChatNote, postLogout, ProviderLoginFlow, putPrimaryAccount, type ProviderLoginRow } from "../ProviderLoginFlow";
 import { useSaveStatus } from "../SaveStatus";
 import { useSettingsShell } from "../shell-context";
 import { buttonStyle, cardStyle, dangerButtonStyle, describeModels, describeWinning, invalidateProviderReads, missingOptionalHint, pluralModels, primaryButtonStyle, ProviderTile, quietButtonStyle, sectionTitleStyle } from "./controls";
@@ -89,13 +89,15 @@ export function loginRowOf(row: ProviderRow, method: ProviderMethod): ProviderLo
 
 // ── Sign-in ──────────────────────────────────────────────────────────────────
 
-/** A limited account's local reset clock. This file carries no i18n (unlike
- * ChatInput's near-identical `formatResetTime`), so it stays a plain
- * browser-locale format. */
+/** A limited account's local reset clock, with the day when that is not today
+ * (a weekly limit). This file carries no i18n (unlike ChatInput's
+ * near-identical `formatResetTime`), so it stays a plain browser-locale format. */
 function formatLocalTime(iso: string | null): string | null {
   if (!iso) return null;
   const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? null : at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (Number.isNaN(at.getTime())) return null;
+  const today = at.toDateString() === new Date().toDateString();
+  return at.toLocaleString(undefined, { ...(today ? {} : { weekday: "short" }), hour: "numeric", minute: "2-digit" });
 }
 
 function AccountStateChip({ state, resetsAt }: { state: ProviderLoginAccount["state"]; resetsAt: string | null }) {
@@ -127,13 +129,15 @@ function AccountUsageBar({ account }: { account: UsageAccount }) {
 
 /** One account under a multi-account sign-in: identity, plan, the state omp
  * ranked it at, and — when it is not the credential's only remaining copy —
- * removal. An account whose login ended also offers signing in again, which
- * starts the same flow the card's own sign-in button does. */
-function AccountRow({ account, canEdit, busy, onRemove, onSignInAgain, usageAccount }: {
+ * removal. Any account but the first can be made Primary. An account whose
+ * login ended also offers signing in again, which starts the same flow the
+ * card's own sign-in button does. Layout: `.account-row` in globals.css. */
+function AccountRow({ account, canEdit, busy, onRemove, onMakePrimary, onSignInAgain, usageAccount }: {
   account: ProviderLoginAccount;
   canEdit: boolean;
   busy: boolean;
   onRemove: () => void;
+  onMakePrimary: () => void;
   onSignInAgain: () => void;
   /** The matching usage-snapshot account (by credential id), when the engine
    * reports one; absent renders no bar at all rather than an empty one. */
@@ -143,22 +147,31 @@ function AccountRow({ account, canEdit, busy, onRemove, onSignInAgain, usageAcco
   const title = account.position === 0 ? "Primary" : account.position === 1 ? "Secondary" : `Account ${account.position + 1}`;
   const signedOut = account.state === "signed_out";
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: signedOut ? "wrap" : "nowrap" }}>
+    <div className="account-row">
       <span style={{ flex: "1 1 120px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
         <span style={{ fontSize: 12, fontWeight: 600 }}>{title}</span>
         <span style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={account.label}>
           {account.label}
         </span>
       </span>
-      {account.planType && <span style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>{account.planType}</span>}
-      {usageAccount && <AccountUsageBar account={usageAccount} />}
-      <AccountStateChip state={account.state} resetsAt={account.resetsAt} />
-      {signedOut && canEdit && (
-        <button type="button" className="ui-focus-ring" data-testid="account-sign-in-again" onClick={onSignInAgain} style={buttonStyle}>
-          <LogIn size={12} aria-hidden="true" />
-          {t("providerSignedOut.button")}
-        </button>
-      )}
+      <span className="account-row__more">
+        <span className="account-row__facts">
+          {account.planType && <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{account.planType}</span>}
+          {usageAccount && <AccountUsageBar account={usageAccount} />}
+          <AccountStateChip state={account.state} resetsAt={account.resetsAt} />
+        </span>
+        {signedOut && canEdit && (
+          <button type="button" className="ui-focus-ring" data-testid="account-sign-in-again" onClick={onSignInAgain} style={buttonStyle}>
+            <LogIn size={12} aria-hidden="true" />
+            {t("providerSignedOut.button")}
+          </button>
+        )}
+        {account.position > 0 && canEdit && (
+          <button type="button" className="ui-focus-ring" onClick={onMakePrimary} disabled={busy} aria-label={`${t("accountOrder.makePrimary")}: ${account.label}`} style={quietButtonStyle}>
+            {t("accountOrder.makePrimary")}
+          </button>
+        )}
+      </span>
       {account.canRemove && canEdit && (
         <button type="button" className="ui-focus-ring" onClick={onRemove} disabled={busy} aria-label={`Remove ${account.label}`} style={{ ...quietButtonStyle, padding: "6px 8px" }}>
           {busy ? <Loader2 size={12} aria-hidden="true" className="icon-spin" /> : <Trash2 size={12} aria-hidden="true" />}
@@ -189,6 +202,7 @@ export function LoginMethodCard({ row, method, canEdit, shortName, autoStart, on
   const [removeTarget, setRemoveTarget] = useState<ProviderLoginAccount | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [movingId, setMovingId] = useState<string | null>(null);
   const removingRef = useRef(false);
   const provider = loginRowOf(row, method);
   const connected = method.state === "connected";
@@ -238,6 +252,15 @@ export function LoginMethodCard({ row, method, canEdit, shortName, autoStart, on
       toast.success(t("providerRemoval.removedTitle", { name: account.label }), detail || undefined);
     }
     setRemoveTarget(null);
+    onChanged();
+  };
+
+  const makePrimary = async (account: ProviderLoginAccount) => {
+    setMovingId(account.id);
+    const failure = await putPrimaryAccount(provider.id, account.id);
+    setMovingId(null);
+    if (failure) toast.error(t("accountOrder.failed"), failure);
+    else toast.success(t("accountOrder.done", { name: account.label }));
     onChanged();
   };
 
@@ -294,7 +317,8 @@ export function LoginMethodCard({ row, method, canEdit, shortName, autoStart, on
               key={account.id}
               account={account}
               canEdit={canEdit}
-              busy={removingId === account.id}
+              busy={removingId === account.id || movingId !== null}
+              onMakePrimary={() => { void makePrimary(account); }}
               onRemove={() => { setRemoveError(null); setRemoveTarget(account); }}
               onSignInAgain={startSignIn}
               usageAccount={usageAccounts?.find((entry) => String(entry.credentialId) === account.id) ?? null}
@@ -311,6 +335,7 @@ export function LoginMethodCard({ row, method, canEdit, shortName, autoStart, on
       ) : hasAccounts && method.multiAccount ? (
         <p style={{ margin: 0, fontSize: 11, color: "var(--text-dim)", lineHeight: 1.45 }}>
           {shortName} rotates between these accounts automatically and skips a limited one until it resets.
+          {(accounts?.length ?? 0) > 1 && ` ${t("accountOrder.note")}`}
         </p>
       ) : connected && accounts.length === 0 ? (
         <p style={{ margin: 0, fontSize: 11, color: "var(--text-dim)", lineHeight: 1.45 }}>

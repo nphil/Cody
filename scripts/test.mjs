@@ -41,6 +41,7 @@ const SUITES = [
   "components/*.test.mjs",
   "components/settings/*.test.mjs",
   "components/settings/providers/*.test.mjs",
+  "components/settings/storage/*.test.mjs",
   "components/ui/*.test.mjs",
   "hooks/*.test.mjs",
   "bin/*.test.mjs",

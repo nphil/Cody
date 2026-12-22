@@ -168,11 +168,12 @@ test("a limited account with no reset time shows Limited alone", () => {
   assert.doesNotMatch(html, /resets/);
 });
 
-test("a limited account with a reset time shows Limited . resets <time>", () => {
-  const html = renderCard({
-    method: { accounts: [account({ state: "limited", resetsAt: "2026-09-13T20:00:00.000Z" })] },
-  });
-  assert.match(html, /Limited\s*·\s*resets\s*\d/);
+test("a limited account says when it resets, and on which day when that is not today", () => {
+  const card = (at) => renderCard({ method: { accounts: [account({ state: "limited", resetsAt: at.toISOString() })] } });
+  const tonight = new Date();
+  tonight.setHours(23, 59, 0, 0);
+  assert.match(card(tonight), /Limited · resets \d/);
+  assert.match(card(new Date(tonight.getTime() + 3 * 86_400_000)), /Limited · resets \p{L}+[.,]? \d/u);
 });
 
 test("the remove control appears only when the account allows it and the row is editable", () => {

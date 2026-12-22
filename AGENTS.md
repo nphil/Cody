@@ -127,6 +127,7 @@ app/api/
   internal/extras/route.ts  POST ACP cody_extras (on-demand toolsets, skills)
   internal/server-tools/route.ts  POST ACP preview_screenshot/read_app_logs/forge
   auth/**  omp login flow via RPC; `unsupported` unless omp
+  auth/primary/[provider]/route.ts  PUT make one signed-in account Primary (admin)
   cwd/validate/route.ts  POST validate cwd
   cwd/browse/route.ts  GET list subdirectories
   cwd/mkdir/route.ts  POST create folder
@@ -176,6 +177,7 @@ app/api/
   machines/stream/route.ts  GET SSE machine status
   machines/test/route.ts  POST ssh sample (admin)
   machines/worker-check/route.ts  POST read a worker's /etc/cody-worker.json over ssh (admin)
+  machines/storage/route.ts  GET the workers' disks; POST clear what finished jobs left on one (admin or open instance)
   machines/memory/route.ts  GET the week's memory events + jobs per machine in 24 h (any signed-in person)
   internal/approvals/route.ts  POST the guard's one-tap question (force-push): long-poll, approval-token auth, chat from the token
   agent/[id]/approval/route.ts  POST the person's tap on that card
@@ -183,6 +185,8 @@ app/api/
   statistics/route.ts  GET usage stats / ?session=
   ../statistics/page.tsx  Statistics page
   disk/route.ts  GET disk meters; POST clean, PUT (admin)
+  disk/storage/route.ts  Settings › Storage: GET the overview; POST scan / free / removePreview / remove (admin or open instance)
+  disk/chats/route.ts  GET biggest and longest-untouched chats (admin)
   trash/route.ts  GET the delete guard's trash; POST restore one entry, never overwriting (admin)
   backup/status/route.ts  GET backup status for Natekup: last writes, the exclude manifest, snapshot health (`readable`), trash (admin or open instance)
   snapshots/route.ts  GET snapshot health (`admin` flag) / ?path= earlier versions; POST restore (confined; admin or open instance anywhere on a snapshotted disk)
@@ -201,6 +205,7 @@ lib/
   device-time-zone.ts  browser: deviceTimeZoneField()
   daily-limit/  daily time limit; pure: active-time.ts, ledger.ts, state.ts, view.ts; store.ts server only
   draft-store.ts  composer drafts: memory plus sessionStorage text
+  start-chat.ts  open a new chat with its first message typed, not sent (AppShell listens)
   homelabber-approval.ts  pure half of HomeLabber approvals in chat
   tool-preview.ts  pure: the one-line tool-card preview (relayed MCP calls as server · tool)
   tool-command.ts  pure: a tool run as a bash command (omp 19.1 `details.toolCommands`) for cards and approvals
@@ -225,7 +230,7 @@ lib/
     config.ts  cody-forge.json: hosts, tokens, update source
     client.ts  fetch-based client over both hosts
     tool.ts  `forge` host tool (omp via lib/rpc-manager.ts; ACP engines via lib/server-host-tools.ts)
-  disk/  disk hygiene: scratch.ts, janitor.ts, sweep.ts, walk.ts, transcripts.ts, mentions.ts, gate.ts, status.ts, settings.ts; no `@/`
+  disk/  disk hygiene: scratch.ts, janitor.ts, sweep.ts, walk.ts, transcripts.ts, mentions.ts, gate.ts, status.ts, settings.ts; Settings › Storage: storage-types.ts (contract), storage.ts, usage*.ts, projects.ts, free-run.ts, remove-own.ts, tidy.ts, engine-sweeps.ts, uv.ts, live-sessions.ts, archive.ts (folders moved by bin/cody-archive.mjs); no `@/`
   guard/  delete guard's Node half: trash.ts (list/restore/prune/`moveToTrash`), audit.ts (log pruning); no `@/`. The wrappers and rules are `docker/guard/` (cody_guard.py, rm/find/rsync/git wrappers, sitecustomize_cody.py, cody-trash, smoke-test.sh)
   backup/  backups for Natekup (docs/backups.md): cachedir.ts (CACHEDIR.TAG writer), manifest.ts (what to keep / exclude; refreshBackupMetadata hourly), status.ts (getBackupStatus); no `@/`
   snapshots/  ZFS "Earlier versions": roots.ts (discovery of snapshot dirs, `CODY_SNAPSHOT_ROOTS`), index.ts (listVersions, restore, getSnapshotHealth), access.ts (who may restore where), tool.ts (`restore_from_snapshot` host tool); relative imports, no `@/`
@@ -259,6 +264,7 @@ lib/
     claude-login.ts  `claude auth` login/status/logout
     codex-login.ts  `codex login` device auth/status/logout
     omp-credentials.ts  omp credentials via bin/cody-omp-credentials.mjs; lib/omp/provider-login.ts
+    account-order.ts  which signed-in account is Primary, Secondary, … (`cody-account-order.json`)
     omp-claude-credits.ts  Claude API keys in omp store; bin/cody-omp-claude-credits.mjs
     pi-login.ts  pi OAuth flows via bin/cody-pi-login.mjs
     login-channel.ts  FIFO channel for pasted sign-in values
@@ -451,11 +457,10 @@ components/
     providers/  Providers hub: ProviderDetail, ClaudeCreditsSection
     models/  Models hub: ModelCatalog, DistillAssignment, HelperAgents (per-agent model + memory limit)
     engine/  Behavior hub: RecommendedSettings, SchemaSettingsList
-    DiskSection.tsx  System Disk card (/api/disk)
+    panels/StoragePanel.tsx, storage/  Settings › Storage: meter, tabs Free up / Projects / Machines (selection.ts ticks, useStorage.ts data)
     BackupsSection.tsx  System "Backups & undo" card: snapshot health + Recently deleted (/api/snapshots, /api/trash)
     MachinesSection.tsx  System Machines card (/api/machines); "Use as worker" switch + Check worker
     ServicesSection.tsx  System Services card (omp ps background processes; after an engine update, a "Stop old services" notice for omp ≤ 18 managers)
-    ReplayDataRow.tsx  System Disk "Old chat data" row (omp gc --strip)
     engine/list-draft.ts  list-setting text box to saved list, no React
   machines/  top-bar meters: MachineMeters.tsx, MachinesPanel.tsx (running jobs per worker); machineDisplayName (lib/machines/present.ts)
   statistics/  Statistics page parts: StatisticsPage, ControlsBar, ChartSection, Sunburst, Timeline, Summary, Insights, DeepDive, NodeDetail, StatsTable, Breadcrumb, BottomSheet, Segmented, StatisticsStates, parts.tsx, statistics-css.ts, statistics-query.ts, useStatisticsData.ts
@@ -512,6 +517,7 @@ bin/
   cody-omp-auth-api.mjs  AuthStorage surface for omp Bun helpers
   cody-omp-claude-credits.mjs  list/add Claude API keys (stdin key)
   cody-session-tail.js  read-only session view; lib/terminal-manager.ts
+  cody-archive.mjs  move a folder to the archive disk and back (compares every file, leaves a link)
   cody-omp-reset-cli.mjs  spends a saved reset via `omp usage reset`
 ```
 
@@ -544,9 +550,9 @@ Details: docs/agents/engines.md
 - A chat's engine is `engineForSession(id)`; without a per-chat row it MUST equal `getHarness()`. Never add `getHarness()` to a per-session path.
 - Google's terms (consumer login): only a person typing in an interactive client may drive `agy acp`. argv is exactly `agy acp`, no `_meta`/system prompt, never read agy's token file, never use omp's `antigravity-cli` provider.
 - No server-originated prompt (scheduled, send_to_chat, recovery, burn guard, plan keeper, session-acquire, model-switch) into an interactive-only chat: `lib/interactive-only.ts`, 409 `interactive_only`.
-- Antigravity gets the same tools and skills as an omp chat through ONE neutral path (`lib/harness/engine-mcp.ts` builds ACP `mcpServers`: bridge, `cody_extras`, user `mcp.json`; skills via `nativeSkillRoots`); no tool is withheld, the service that acts refuses any prompt into the chat. Rules in engines.md. An outbox row is never auto-resent; slash text is literal.
+- Every ACP engine gets the same tools and skills as an omp chat through ONE neutral path (`lib/harness/engine-mcp.ts` builds ACP `mcpServers`: bridge, `cody_extras`, user `mcp.json`; skills via `nativeSkillRoots`); no tool is withheld, the service that acts refuses any prompt into the chat. Rules in engines.md. An outbox row is never auto-resent; slash text is literal.
 - Not installed or `CODY_SECONDARY_ENGINES=0` means zero per-request work. Tests use the stub (`CODY_AGY_BIN`), never the real `agy` on nphil's login.
-- Claude Code and Codex are per-chat engines too (`perChat.appWide: true`, `interactiveOnly: false`, full bridge tools, npm install/Remove via `per-chat-npm.ts`, models cached by `per-chat-models.ts`). They can still be the app-wide engine (existing installs, `CODY_HARNESS`; `canBeAppWide`), but the app-wide picker (`appWideChoices`) offers only omp and pi, plus the active one. Only `appWide: false` engines (Antigravity) are refused app-wide. Picker: each per-chat engine is ONE collapsed row.
+- Claude Code and Codex are per-chat engines too (`perChat.appWide: true`, `interactiveOnly: false`, npm install/Remove via `per-chat-npm.ts`, models cached by `per-chat-models.ts`). They can still be the app-wide engine (existing installs, `CODY_HARNESS`; `canBeAppWide`), but the app-wide picker (`appWideChoices`) offers only omp and pi, plus the active one. Only `appWide: false` engines (Antigravity) are refused app-wide. Picker: each per-chat engine is ONE collapsed row.
 - Antigravity replays its whole history on `session/load`: `replaysHistory` keeps it as chat history (`acp-replay.ts`, never a run), saves it in `cody-engine-transcripts/`, and `readEngineMessages(id, { coldStart: true })` (session detail + context routes) starts an ended chat to read it. Details in engines.md.
 - Tool-result pictures on ACP chats go through the media route's `entryId=sha256(toolCallId)[:16]` path and omp's `omitToolResultBase64Images`, never inline in history; edits carry a generated patch in `details.diff`; export is `app/api/sessions/[id]/export/route.ts` (Markdown, from `readEngineMessagesNoStart`). Details in engines.md.
 - Antigravity modes come from agy's `mode` option and are never forced; only a person's pick is remembered. The Approvals setting writes only `agentMode`/`toolPermission`. Its quota is display only (never in `usageProviderFor`). ACP frame-shape tracing is on by default for Antigravity only (`CODY_ACP_TRACE=0` off; `=1` for other ACP engines; see engines.md).
@@ -614,7 +620,9 @@ Details: docs/agents/session-runtime.md
 - omp 19.4.2 / 19.4.3 / 19.4.4 (three patches), audited on the real 19.4.4 binary beside 19.4.1 (docs/agents/session-runtime.md "omp 19.4.4", settings.md "Settings in omp 19.4.4"; `verifiedVersion` is now 19.4.4): +929 bytes (about +232 tokens) on the main chat and +1,239 bytes (about +310 tokens) on a `task` helper, all static text. Loader unchanged (501 keys, +15 / -1). `images.autoResize` became `images.noAutoResize` (Cody never wrote it; only the 18.19 floor fixture keeps the old key); `secrets.enabled` is now an enum (`auto`/`on`/`off`) and `coerce()` in `lib/omp/settings-values.ts` reads a leftover boolean as `on`/`off` like omp's migration. Terminal-only now: `input.confirmExit/Clear/Interrupt`, `tools.approvalKeys`, `live.sleepPrevention`; `providers.anthropic.cacheKeepalive` has a note (omp's own 30-second renewal call, separate from `providers.cacheWarming`). RPC `switch_session` still takes `sessionPath` on 19.4.4 (and `sessionId`; sending BOTH is an error), 19.4.1 only reads the path: Cody has no sender, so nothing was changed and a future sender must send the path. Parallel tool calls interleave `tool_execution_start/end` frames; Cody keys running tools by `toolCallId` everywhere, so it is unaffected. No new session entry or custom type.
 - omp 19.4.5 (one patch), audited on the real 19.4.5 binary beside 19.4.4 (docs/agents/session-runtime.md "omp 19.4.5", settings.md "Settings in omp 19.4.5"; `verifiedVersion` is now 19.4.5): **no per-request token change** (main chat 44,284 bytes on both; a `task` helper 34,983 to 34,979 bytes). No RPC change (`modes/rpc` is byte-identical). Loader unchanged: +2 keys (`usage.refreshInterval`, `autolearn.maxTurns`) and `treeFilterMode` (already terminal-only) gained a `branches` choice and default. No Cody code change.
 - omp 19.4.9 (four patches, 19.4.6 to 19.4.9), audited on the real 19.4.9 binary beside 19.4.5 (docs/agents/session-runtime.md "omp 19.4.9", settings.md "Settings in omp 19.4.9"; `verifiedVersion` is now 19.4.9): per-request cost **main chat +130 bytes (about +33 tokens), `task` helper +270 bytes (about +68 tokens)**, all prompt wording. One Cody fix: omp now writes a taken-back queued prompt's own `prompt_result` (`aborted`) BEFORE it answers `remove_queued_message`, so `withdrawQueued` marks the row in `withdrawing` and the frame no longer fails it (the answer decides `withdrawn`). RPC otherwise additive: `get_state.continueShortcuts`, `prompt_result` for drops/queued edits, `session_settled` holds, JSON-line escaping of U+2028/2029. Settings +5 (`input.continueShortcuts` terminal-only, `relocateForeignReasoning`, `task.pendingJobs`, `task.agentMcp`, `exa.searchMode`), -1 (`encourageEdits`, now always on). New `custom` session entry `job_result` (not a message, nothing to hide).
-- omp 19.8.9 (from 19.8.2), audited on the real binary (docs/agents/session-runtime.md "omp 19.8.9", settings.md "Settings in omp 19.8.9"; `verifiedVersion` is now 19.8.9): about +30 tokens per request (main and `task` helper). Host tool names must not start `mcp__`; omp 19.8.5+ caps a helper's thinking at the chat's level unless `task.capEffortAtParent: false`.
+- Every omp update goes through the skill `cody-omp-update` (audit command: `scripts/omp-audit.mjs`).
+- omp 19.8.10, audited on the real binary (docs/agents/session-runtime.md "omp 19.8.10"; `verifiedVersion` is now 19.8.10): 0 extra bytes per request, RPC and settings identical; `omp usage reset` now names the exact saved reset, read from the engine's help text (`usageHelpResetSupport`), never from its version.
+- omp 19.8.9 (from 19.8.2), audited on the real binary (docs/agents/session-runtime.md "omp 19.8.9", settings.md "Settings in omp 19.8.9"): about +30 tokens per request (main and `task` helper). Host tool names must not start `mcp__`; omp 19.8.5+ caps a helper's thinking at the chat's level unless `task.capEffortAtParent: false`.
 - omp 19.8.2 (three releases, 19.8.0 to 19.8.2), audited on the real 19.8.2 binary beside 19.7.1 (docs/agents/session-runtime.md "omp 19.8.2", settings.md "Settings in omp 19.8.2"; `verifiedVersion` is now 19.8.2): per-request cost **main chat +0 bytes, `task` helper +3 bytes (about +1 token)**, and an MCP server over 12 tools now costs far less (85 tools: -8,878 bytes, about -2,220 tokens). One real change: omp folds an MCP server with more than `mcp.namespaceThreshold` (12) tools into ONE bash command `mcp-<server> <group> <command>`, and the engine's record then names the registry tool (`mcp__<server>_<tool>`), not the command. `lib/tool-command.ts` accepts that form on a record (so HomeLabber approval cards keep working; a still-running call shows as plain bash), and the on-demand `load_tools` result words it for 19.8+ (`foldsLargeServers`). `steeringTarget` is terminal-only; a `btw-inject` message shows as "btw → main"; the model editor knew neither new runner api (`xiaomi-tts` 19.7.1, `stencil-systemone` 19.8.0), now both in `lib/model-kinds.ts`. RPC is byte-identical to 19.7.1.
 - omp 19.7.1 (one patch), audited on the real 19.7.1 binary beside 19.7.0 (docs/agents/session-runtime.md "omp 19.7.1", settings.md "Settings in omp 19.7.1"; `verifiedVersion` is now 19.7.1): per-request cost **main chat +257 bytes (about +64 tokens, +0.6%), `task` helper +163 bytes (about +41 tokens)**. No Cody code change: RPC additive only (a tool approval `select` carries `toolCallId` and, for eval/bash-tool calls, `parentToolCallId`; Cody forwards the event whole and draws the approval in the dock, not on the tool card), one config-only setting, no new session entry type, `/refresh` is now `/reload` (`/reload-plugins` is `/reload keep`; Cody sends neither). The 63 real-binary tests (memory, run_on_worker, shared browser, restart prefix, ask forms, on-demand MCP, model controls) pass on it.
 - omp 19.7.0 (seven releases, 19.4.10 to 19.7.0), audited on the real 19.7.0 binary beside 19.4.9 (docs/agents/session-runtime.md "omp 19.7.0", settings.md "Settings in omp 19.7.0", memory.md; `verifiedVersion` is now 19.7.0): per-request cost **main chat +351 bytes (about +88 tokens, +0.8%), `task` helper +94 bytes (about +24 tokens)**. RPC additive only (`select.approval`, `advisor_catchup_*`, compaction actions `spotlight`/`smolscan`, `persistent` effort). Settings 692 to 707 (+26, -11): `compaction.methodOrder` now has 7 methods, so Cody's list is ONE shared module `lib/omp/compaction-methods.ts` (three hand copies had dropped `spotlight`/`smolscan`); `live.*`, `composer.bar` and `composer.predictionTimeoutMs` are terminal-only; removed keys (`async.enabled`, `bash.autoBackground.*`, `bash.reapBackground`, `out.enabled`, `provider.appendOnlyContext`, `display.showTokenUsage/showTurnTime`) keep version-gated test notes. New hidden notice `image-description-notice`; new metadata entry `model_preset`; `committed-head` custom entries make session files grow. The shared memory worker passes `lib/memory/real-omp.test.mjs` on 19.7.0 and now passes `mnemopi.denseMinCosine` through. `rpc-lab.mjs` stops omp's detached `__omp_worker_daemon` of its own HOME before removing it (it leaked a process per lab and made teardown fail with ENOTEMPTY). Mid-chat `load_tools` mounts still run at once under the new `context.applyToolChangesImmediately=false` default. New omp defaults to know: idle compaction and Anthropic cache keepalive on, edit mode `sloppy`.
@@ -694,11 +702,12 @@ Details: docs/agents/usage-monitoring.md
 - Only the exit marker proves a command ended. No start marker = never ran (next worker); start but no exit = dropped: rerun ONCE elsewhere or here, second loss = error. Never report a half result as success.
 - Results come back through Cody's own tar reader (`tarball.ts`): regular files/dirs under the named `results` paths only; never `..`, absolute, `.git` or a link out.
 - One FIFO queue per server (`globalThis.__codyWorkerScheduler`); busy + `fallbackLocal` (default true) runs here and says so. Local runs are budgeted: at most 2 at once (`LOCAL_JOBS_MAX`), and under pressure (`psi.ts`) a job waits up to 5 min for a worker or calm, then runs here ONE at a time. No `@/` under `lib/workers/`.
-- Memory never refuses a job, it only reorders: need = biggest of the last 3 runs × 1.2; a worker that ran out of memory goes last for 5 min; a job killed for memory reruns only on a machine with MORE memory. A worker on Cody's own machine (`sameHost`, same boot id) ranks 2 cores lower.
+- Memory never refuses a job, it only reorders: need = biggest of the last 3 runs × 1.2; a worker that ran out of memory goes last for 5 min; a job killed for memory reruns only on a machine with MORE memory. A worker on Cody's own machine (`sameHost`, same boot id) ranks 2 cores lower. A worker with under 3 GB free disk (plus the copy) takes no job.
+- A change to the machine list names the machine it changes (`add` / `change {id}` / `remove`): never send or apply a whole list (a stale page deleted a worker that way).
 - Sibling Cargo path dependencies outside the repository are copied too: each sibling git repository whole, or only its crates when the whole would pass the 1 GiB / 100,000-file limit.
 - A worker beside Cody = Cody's image with entrypoint `docker/worker/cody-worker` (+ `listen.py`, template `docker/unraid-worker-template.xml`): Cody's home read-only, caches in its OWN list writable, sshd on a Unix socket. A remote worker's toolchains: `scripts/sync-worker-mirror.sh` (needs rsync both ends).
 Details: docs/agents/workers.md
-- `run_on_worker` with no `command` lists the workers (cores, memory, state, `tools`) from cached facts, no ssh (`lib/workers/list.ts`). omp only: `lib/workers/nudge.ts` + `cody-run-on-worker.ts` add ONE line (as `additionalContext`) to a heavy local `bash`/`eval` command when load > cores or the kernel reports pressure (`psi.ts`), or ALWAYS for a whole build/test suite (cargo, gradle, `npm test`, `next build`: `isWholeBuild`) while a worker is on; once per agent per 10 min. The `tool_result` handler is lazy because omp cannot remove one (it vetoes `task.speculativeLaunch`): added when a turn starts on a struggling server, or by a `tool_execution_start` observer (does not veto) at the first whole build with a worker on. `before_subagent_spawn` (also no veto) holds a new helper up to 20 s while under pressure: omp awaits it but cuts an extension handler off at 30 s.
+- `run_on_worker` with no `command` lists the workers (cores, memory, state, `tools`) from cached facts, no ssh (`lib/workers/list.ts`). omp only: on a struggling server a lazy `tool_call` gate refuses a whole build or suite (`commands.ts`; escape `CODY_RUN_HERE=1`), and `lib/workers/nudge.ts` + `cody-run-on-worker.ts` add ONE line (as `additionalContext`) to a heavy local `bash`/`eval` command when load > cores or the kernel reports pressure (`psi.ts`), or ALWAYS for a whole build/test suite (cargo, gradle, `npm test`, `next build`: `isWholeBuild`) while a worker is on; once per agent per 10 min. The `tool_result` handler is lazy because omp cannot remove one (it vetoes `task.speculativeLaunch`): added when a turn starts on a struggling server, or by a `tool_execution_start` observer (does not veto) at the first whole build with a worker on. `before_subagent_spawn` (also no veto) holds a new helper up to 20 s while under pressure: omp awaits it but cuts an extension handler off at 30 s.
 - Engines with a tool-call time limit (agy: 3 min) get `wait_for_worker_job`: the bridge hands a long job back after limit − 30 s and the job keeps running (`lib/workers/jobs.ts`). Details: docs/agents/workers.md.
 
 ### Statistics page (`lib/statistics/`, `components/statistics/`, `app/statistics/`)
@@ -751,7 +760,8 @@ Details: docs/agents/disk.md
 - Gate (`gate.ts`, `status.ts`): below 5 % free, new work gets 507 `disk_full`; steer/abort still pass so agents can be told to clean up.
 - Trap: in omp any extension `tool_call`/`tool_result` handler vetoes `task.speculativeLaunch`; `cody-disk-budget.ts` registers `tool_result` lazily.
 - Trap: an extension's `before_agent_start` must NEVER return `systemPrompt` (omp then re-announces the whole tool catalog (xd:// or tool commands) as a user message, ~6.6k tokens, every time): return ONE hidden `message`, only when `noteIsLive` says the note is gone (gate, disk rule, context budget, on-demand restore); a new type goes in `HIDDEN_CUSTOM_TYPES` AND `isModelOnlyNote` (`lib/message-display.ts`).
-- "What is using space" (Settings › System › Disk space): `bin/cody-disk-usage.mjs` scans in a SEPARATE low-priority process (lstat only, never follows links or crosses devices) and `lib/disk/usage.ts` labels at READ time; clearing re-labels against the live disk and never trusts a cached label. Only a folder next to its project file (`target`/Cargo.toml, `node_modules`/package.json, `.next`, `build`, …) or a known cache is deletable; refused if changed in the last 15 min (ctime counts), in use, or touching `agent.db`/the agent dir. Chat transcripts go through `DELETE /api/sessions/<id>`, never by path. Fixtures for tests must be random bytes on tmpfs (ZFS compresses and reports size late).
+- Settings › Storage: `bin/cody-disk-usage.mjs` scans in a SEPARATE low-priority process (lstat only, synchronous on purpose, never follows links or crosses devices); every delete re-checks the live disk (`lib/disk/usage.ts`) and never trusts the scan. Only a folder next to its project file (`target`/Cargo.toml, `node_modules`/package.json, `.next`, `build`, …) or a cache named in `usage-rules.ts` is clearable; refused if just changed (ctime counts), in use, or touching `agent.db`/the agent dir. A person's own folder only ever goes to the trash (`remove-own.ts`). Chat transcripts go through `DELETE /api/sessions/<id>`, never by path. Fixtures for tests must be random bytes on tmpfs (ZFS compresses and reports size late).
+- The janitor also clears package caches idle 30 days and compiled build output of projects idle 21 days (`tidy.ts`; 0 = never). Cold folders move to `/archive` with `bin/cody-archive.mjs` (compared file by file, a link stays); caches may sit on a disk of their own, one mount per folder, never a link.
 Details: docs/agents/disk.md
 
 ### Disk exhaustion is a first-class failure (`lib/disk-space.ts`)
@@ -895,10 +905,10 @@ Details: docs/agents/turn-flow.md
 - History read never spawns a cold chat (`lib/btw-history.ts`).
 Details: docs/agents/sidebar-chat.md
 
-### Composer context gauge
-- Ring prefers authoritative live usage with a percentage; idle falls back to `derivePersistedContextUsage()` using `contextWindow` from `/api/models`.
-- Clear live usage on session switch so no stale gauge leaks; unknown usage keeps an empty ring mounted.
-Details: docs/agents/composer.md
+### Context figure (top bar) and page freshness
+- The context figure prefers the engine's live answer; idle falls back to `derivePersistedContextUsage()`. After a compaction it shows `?` until the engine answers, never the old number.
+- Nothing on the chat page may need a reload: a change the open page cannot hear through its own stream needs a re-read trigger (list routes call `announceSessionListChange()`, outside runs reach a chat through `lib/session-run-watch.ts`, `usePageWake` covers sleep). Order concurrent answers with `lib/read-order.ts`.
+Details: docs/agents/composer.md, docs/agents/session-runtime.md
 
 ### Daily time limit: active time only, one union across devices (`lib/daily-limit/`, `hooks/useDailyLimit.ts`)
 - Counts only visible+focused+input in last 60 s; `scroll` is NOT input (agent auto-scroll would count forever). Never blocks a send or run.

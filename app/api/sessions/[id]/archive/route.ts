@@ -3,14 +3,13 @@ import { requireEngine } from "@/lib/engine-guard";
 import { archiveSessionFileWithArtifacts } from "@/lib/omp/session-files";
 import {
   collapseContinuedSessions,
-  invalidateSessionListCache,
   invalidateSessionPathCache,
   listAllSessions,
   listSupersededCopies,
   resolveSessionPath,
 } from "@/lib/session-reader";
 import { resolveSessionPathOr404 } from "@/lib/api-utils";
-import { getRpcSession } from "@/lib/rpc-manager";
+import { announceSessionListChange, getRpcSession } from "@/lib/rpc-manager";
 import { getEngineSession } from "@/lib/harness/engine-sessions";
 import { perChatEngines } from "@/lib/harness/session-engine";
 import { removeThread, threadSessionIds } from "@/lib/threads/store";
@@ -77,7 +76,7 @@ export async function POST(
     const archivedPath = archiveSessionFileWithArtifacts(filePath);
     removeThread(id);
     invalidateSessionPathCache(id);
-    invalidateSessionListCache();
+    announceSessionListChange();
     return NextResponse.json({ ok: true, archived: true, archivedPath });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

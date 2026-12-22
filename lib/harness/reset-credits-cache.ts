@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, rename, writeFile } from "fs/promises";
 import path from "path";
 import { getAgentDir } from "../omp/paths";
+import { listOmpCredentialsKeepingLast, type OmpCredentialRow } from "./omp-credentials";
 import { listResetCredits, type ResetCreditAccount, type ResetCreditBridgeDeps, type ResetCreditsSnapshot } from "./reset-credits";
 
 /**
@@ -64,9 +65,9 @@ export function mergeResetCredits(
       const previous = confirmed.get(account.id);
       if (previous) {
         next.set(account.id, previous);
-        // Keep today's label and position: they come from the credential
+        // Keep today's label and row id: they come from the credential
         // store, not from the failed provider call.
-        return { ...previous.account, label: account.label, ...(account.position !== undefined ? { position: account.position } : {}), checkedAt: previous.checkedAt, stale: true };
+        return { ...previous.account, label: account.label, ...(account.credentialId !== undefined ? { credentialId: account.credentialId } : {}), checkedAt: previous.checkedAt, stale: true };
       }
       return { ...account, retrying: true };
     }
@@ -88,6 +89,17 @@ export function mergeResetCredits(
   }
   const { failedProviders: _failedProviders, ...rest } = live;
   return { snapshot: { ...rest, accounts, fetchedAt: checkedAt }, confirmed: next, failed };
+}
+
+/** Number each account the way every other surface does: its place among its provider's credential rows. Pure. */
+export function withAccountPositions(snapshot: ResetCreditsSnapshot, rows: readonly OmpCredentialRow[]): ResetCreditsSnapshot {
+  return {
+    ...snapshot,
+    accounts: snapshot.accounts.map(({ position: _position, ...account }) => {
+      const place = rows.filter((row) => row.provider === account.provider).findIndex((row) => row.id === account.credentialId);
+      return place < 0 ? account : { ...account, position: place };
+    }),
+  };
 }
 
 interface ResetCreditsCacheState {
@@ -152,6 +164,8 @@ export interface GetResetCreditsOptions {
   force?: boolean;
   deps?: ResetCreditBridgeDeps;
   now?: () => number;
+  /** The credential rows in the owner's order. */
+  listRows?: () => Promise<readonly OmpCredentialRow[]>;
 }
 
 /** Saved-reset balances for every account, served from the shared cache
@@ -167,7 +181,8 @@ export function getResetCredits(options: GetResetCreditsOptions = {}): Promise<R
   }
   const agentDir = options.deps?.agentDir?.() ?? getAgentDir();
   const run = (async () => {
-    const live = await listResetCredits(options.deps);
+    const listRows = options.listRows ?? (async () => (await listOmpCredentialsKeepingLast(options.deps)).credentials);
+    const [live, rows] = await Promise.all([listResetCredits(options.deps), listRows()]);
     cache.confirmed ??= await loadConfirmed(agentDir);
     const merged = mergeResetCredits(live, cache.confirmed, new Date(now));
     cache.confirmed = merged.confirmed;
@@ -177,8 +192,8 @@ export function getResetCredits(options: GetResetCreditsOptions = {}): Promise<R
     cache.nextLiveAt = now + (merged.failed
       ? Math.min(RESET_CREDITS_RETRY_MAX_MS, RESET_CREDITS_RETRY_BASE_MS * 2 ** (cache.failures - 1))
       : RESET_CREDITS_TTL_MS);
-    cache.snapshot = merged.snapshot;
-    return merged.snapshot;
+    cache.snapshot = withAccountPositions(merged.snapshot, rows);
+    return cache.snapshot;
   })().catch((error: unknown) => {
     // listResetCredits fails soft; this only guards the merge/store plumbing.
     // The last good reading stays served, and the retry backs off like any failed check.

@@ -32,6 +32,7 @@ export const RUNNER_API_KINDS: Record<string, string> = {
   "nace-systemone": "judge",
   "stencil-systemone": "judge",
   "subq-systemone": "judge",
+  "ollama-systemone": "judge",
   "openai-images": "image",
   "openrouter-images": "image",
   "xai-tts": "tts",
@@ -58,6 +59,7 @@ export const RUNNER_API_SINCE: Record<string, string> = {
   "xiaomi-tts": "19.7.1",
   "stencil-systemone": "19.8.0",
   "subq-systemone": "19.8.3",
+  "ollama-systemone": "19.8.10",
 };
 
 /** The chat apis models.yml's closed `api` enum lists (omp config/models-config-schema.ts),

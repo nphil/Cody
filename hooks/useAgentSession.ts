@@ -24,7 +24,10 @@ import type { RefusalDecision } from "@/lib/pending-input";
 import type { ExtensionDialogRequest, ExtensionDialogResponse, PendingInput, PendingInputResponse, RewoundDraft } from "@/lib/pending-input";
 import { askCallPending, createAskWalkTracker, dialogBelongsToAsk, isAskToolCall } from "@/lib/ask-walk";
 import { extractLoopbackUrls, normalizePreviewUrl } from "@/lib/preview-url";
-import { derivePersistedContextUsage, type ContextUsageValue } from "@/lib/context-usage";
+import { derivePersistedContextUsage, readLiveContextUsage, unknownContextUsage, type ContextUsageValue } from "@/lib/context-usage";
+import { createTrailingRunner } from "@/lib/trailing-run";
+import { watchSessionRun } from "@/lib/session-run-watch";
+import { ReadOrder } from "@/lib/read-order";
 import type { ThinkingModelMeta } from "@/lib/thinking-levels";
 import { AgentCommandError, answerApproval, getPromptDeliveryLedger, recoverSessionModel, sendAgentCommand, sendPromptDelivery, type PromptDeliveryResponse } from "@/lib/agent-client";
 import { deviceTimeZoneField } from "@/lib/device-time-zone";
@@ -129,7 +132,7 @@ import {
 import { isClaudeCreditsSelector } from "@/lib/claude-credits";
 import { toast } from "@/components/ui/toast";
 import { forkChatWithFeedback } from "@/hooks/useForkChat";
-import { compactionStatusReducer, type CompactionStatus } from "@/lib/compaction-status";
+import { compactionRewroteContext, compactionStatusReducer, type CompactionStatus } from "@/lib/compaction-status";
 import { expandWebSlashCommand } from "@/lib/web-slash-commands";
 import { createActiveGoal, parseActiveGoal, type ActiveGoal, type ActivePlan } from "@/lib/web-mode-state";
 import { adoptGoal, goalErrorKey, parseGoalCommand, parseGoalModeState, readGoalUpdate, type GoalModeState, type GoalView } from "@/lib/goal-state";
@@ -174,6 +177,8 @@ export type SessionData = CachedSessionData;
 /** Pacing of the live-only backlog's tail re-read (thresholds: `liveOnlyUnderPressure`). */
 const LIVE_ONLY_REHYDRATE_MIN_GAP_MS = 2_000;
 const LIVE_ONLY_REHYDRATE_BACKOFF_MS = 15_000;
+/** The context fill is a cached answer on the server; a read longer than this is a dead socket. */
+const CONTEXT_READ_TIMEOUT_MS = 20_000;
 
 const NO_MESSAGES: AgentMessage[] = [];
 const NO_ENTRY_IDS: string[] = [];
@@ -282,12 +287,6 @@ function pruneSubagentIdMap<T>(map: Record<string, T>): Record<string, T> {
 }
 
 
-interface CompactCommandResult {
-  summary?: string;
-  tokensBefore?: number;
-  estimatedTokensAfter?: number;
-}
-
 interface LastAssistantTextResponse {
   text?: string;
 }
@@ -302,6 +301,8 @@ type AgentStateResponse = {
   // omp 19.1+: the chosen selector (Auto, or the level) and the model's ladder.
   configuredThinkingLevel?: string;
   thinkingLevels?: string[];
+  // ACP: a level picked during a turn that the agent takes when the turn ends.
+  pendingThinkingLevel?: string;
   fastModeEnabled?: boolean;
   fastModeActive?: boolean;
   slowModeSupported?: boolean;
@@ -482,25 +483,6 @@ export type SessionPromptCapabilities = { imageSupported: boolean };
 
 
 
-function readLiveContextUsage(value: unknown): ContextUsageValue | null {
-  if (!isRecord(value)) return null;
-  const { percent, contextWindow, tokens } = value;
-  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
-    return null;
-  }
-  if (percent !== null && (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0)) {
-    return null;
-  }
-  if (tokens !== null && (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0)) {
-    return null;
-  }
-  if (percent === null && tokens === null) return null;
-  return {
-    percent: typeof percent === "number" ? percent : (tokens as number) / contextWindow * 100,
-    contextWindow,
-    tokens: typeof tokens === "number" ? tokens : null,
-  };
-}
 
 const SMART_MODEL_STORAGE_PREFIX = SESSION_STORAGE_PREFIXES.smartModel;
 
@@ -874,10 +856,12 @@ export interface ModelRecovery {
   error?: string;
 }
 
+/** A finished compaction, for the composer's banner. */
 export interface CompactResultInfo {
-  reason: "manual" | "threshold" | "overflow" | "auto" | string;
-  tokensBefore: number;
-  estimatedTokensAfter: number;
+  reason: "manual" | "auto";
+  /** The context figure before it and the engine's first answer after it; null where that is not known. */
+  tokensBefore: number | null;
+  tokensAfter: number | null;
 }
 
 export interface SlashCommandInfo {
@@ -1174,12 +1158,6 @@ function userMessageKey(message: Partial<AgentMessage>): string {
   });
 }
 
-function readCompactResult(result: unknown, reason: string): CompactResultInfo | null {
-  if (!result || typeof result !== "object" || !("tokensBefore" in result) || typeof result.tokensBefore !== "number") return null;
-  const estimatedTokensAfter = "estimatedTokensAfter" in result && typeof result.estimatedTokensAfter === "number" ? result.estimatedTokensAfter : 0;
-  return { reason, tokensBefore: result.tokensBefore, estimatedTokensAfter };
-}
-
 function readCompactOutcome(result: unknown): "completed" | "noop" {
   if (!result || typeof result !== "object" || !("summary" in result) || typeof result.summary !== "string") return "completed";
   return /nothing\s+to\s+compact/i.test(result.summary) ? "noop" : "completed";
@@ -1332,6 +1310,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // What the stream delivered between a switch's fast attach and its
   // transcript landing (keys, lib/attach-replay.ts): that landing keeps it.
   const fastTailRef = useRef<{ sid: string; delivered: Set<string> } | null>(null);
+  // The open chat's first read is still out: it attaches to whatever is running by itself.
+  const mountPendingRef = useRef(false);
   const [olderStatus, setOlderStatus] = useState<HistoryLoadStatus>("idle");
   const [newerStatus, setNewerStatus] = useState<HistoryLoadStatus>("idle");
   const olderInFlightRef = useRef(false);
@@ -1388,13 +1368,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevelOption>("auto");
   const [thinkingLevelPending, setThinkingLevelPending] = useState(false);
   const [thinkingLevelTarget, setThinkingLevelTarget] = useState<string | null>(null);
+  const [thinkingLevelDeferred, setThinkingLevelDeferred] = useState<string | null>(null);
   // The configured selector must be remembered between engine reports; the
   // rule and its reasons live in resolveThinkingSelector.
   const thinkingConfiguredAutoRef = useRef(false);
-  const adoptThinkingLevel = useCallback((effective: string | undefined, configured?: string) => {
+  const adoptThinkingLevel = useCallback((effective: string | undefined, configured?: string, deferred?: string) => {
     const next = resolveThinkingSelector(effective, configured, thinkingConfiguredAutoRef.current);
     thinkingConfiguredAutoRef.current = next.rememberedAuto;
     setThinkingLevel(next.display);
+    setThinkingLevelDeferred(deferred ?? null);
   }, []);
   const [fastModeEnabled, setFastModeEnabled] = useState(false);
   const [fastModeActive, setFastModeActive] = useState<boolean | undefined>(undefined);
@@ -1476,7 +1458,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const lastAuthoritativeModelRef = useRef<{ provider: string; modelId: string } | null>(null);
   const [isCompacting, setIsCompacting] = useState(false);
   const [compactError, setCompactError] = useState<string | null>(null);
-  const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
+  // How the last compaction came about, once it completed, and what it did to the context figure.
+  const [compactReason, setCompactReason] = useState<CompactResultInfo["reason"] | null>(null);
+  const [contextRewrite, setContextRewrite] = useState<{ before: number | null; after: number | null } | null>(null);
+  const compactResult = useMemo<CompactResultInfo | null>(
+    () => compactReason && { reason: compactReason, tokensBefore: contextRewrite?.before ?? null, tokensAfter: contextRewrite?.after ?? null },
+    [compactReason, contextRewrite],
+  );
+  const clearCompactResult = useCallback(() => {
+    setCompactReason(null);
+    setContextRewrite(null);
+  }, []);
   const initialCompactionStatus: CompactionStatus = { status: "idle", sessionId: session?.id ?? null };
   const [compactionStatus, dispatchCompactionStatus] = useReducer(compactionStatusReducer, initialCompactionStatus);
   useEffect(() => {
@@ -1800,11 +1792,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         ? null
         : { provider: displayModelProvider, modelId: displayModelId },
       modelList,
-      data?.historyStats?.latestAssistant?.usage,
+      data?.historyStats?.latestAssistant,
     ),
-    [messages, historyMeta.newerCursor, displayModelProvider, displayModelId, modelList, data?.historyStats?.latestAssistant?.usage],
+    [messages, historyMeta.newerCursor, displayModelProvider, displayModelId, modelList, data?.historyStats?.latestAssistant],
   );
   const contextUsage = liveContextUsage ?? persistedContextUsage;
+  const contextUsageRef = useRef(contextUsage);
+  contextUsageRef.current = contextUsage;
 
   const sessionStats = useMemo(() => {
     // Usage that is real but absent from `messages`: every subagent's own
@@ -2090,6 +2084,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       thinkingLevelPendingRequestRef.current += 1;
       setThinkingLevelPending(false);
       setThinkingLevelTarget(null);
+      setThinkingLevelDeferred(null);
     }
     return next;
   }, [writeModelSwitchPending]);
@@ -2233,14 +2228,57 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, []);
 
 
+  // The context figure's live value is the engine's newest answer, whichever
+  // read brought it: every read takes a ticket first, so an older answer that
+  // arrives late changes nothing.
+  const [contextUsageOrder] = useState(() => new ReadOrder());
+  const adoptContextUsage = useCallback((
+    answer: { running?: boolean; state?: { contextUsage?: unknown } | null } | null | undefined,
+    ticket: number,
+  ) => {
+    if (!answer) return;
+    const value = answer.state?.contextUsage;
+    // No engine for this session: its file is the account again.
+    if (value === undefined && answer.running !== false) return;
+    if (!contextUsageOrder.accept(ticket)) return;
+    const usage = value === undefined ? null : readLiveContextUsage(value);
+    setLiveContextUsage(usage);
+    const after = usage?.tokens ?? null;
+    if (after !== null) setContextRewrite((rewrite) => (rewrite && rewrite.after === null ? { ...rewrite, after } : rewrite));
+  }, [contextUsageOrder]);
+  // Read it again when something moved it and no other read is coming: at most
+  // one request out and one waiting, however many events asked.
+  const [refreshContextUsage] = useState(() => createTrailingRunner(async (sid) => {
+    const ticket = contextUsageOrder.ask();
+    try {
+      // A read that never answers (the device slept with it out) must not hold the next one up.
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, { signal: AbortSignal.timeout(CONTEXT_READ_TIMEOUT_MS) });
+      if (!res.ok) return;
+      const answer = await res.json() as LiveAgentState;
+      if (sessionIdRef.current === sid) adoptContextUsage(answer, ticket);
+    } catch {
+      // The next event or page wake reads it again.
+    }
+  }));
+  // A compaction rewrote the engine's context: the figure held, and every read
+  // already out, describe one that no longer exists.
+  const contextRewritten = useCallback((sid: string) => {
+    setContextRewrite({ before: contextUsageRef.current?.tokens ?? null, after: null });
+    contextUsageOrder.supersede();
+    setLiveContextUsage((live) => live && unknownContextUsage(live.contextWindow));
+    void refreshContextUsage(sid);
+  }, [contextUsageOrder, refreshContextUsage]);
+
   const refreshLiveModelState = useCallback(async (sid: string): Promise<boolean> => {
     const token = beginAuthoritativeModelSync();
     const modeSeq = modeSyncSeqRef.current;
+    const contextTicket = contextUsageOrder.ask();
     try {
       const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/state");
       if (!res.ok) return false;
       const agentState = await res.json() as { running: boolean; state?: AgentStateResponse };
       if (sessionIdRef.current !== sid) return false;
+      adoptContextUsage(agentState, contextTicket);
       adoptSessionModels(agentState.state);
       adoptSessionModes(agentState.state, sid, modeSeq);
       adoptSessionPromptCapabilities(agentState.state, sid);
@@ -2248,7 +2286,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!applied) return false; // stale snapshot — drop its derived state too
       if (agentState.state) setPendingRefusalDecision(readRefusalDecision(agentState.state.pendingRefusalDecision));
       if (agentState.state?.thinkingLevel !== undefined) {
-        adoptThinkingLevel(agentState.state.thinkingLevel, agentState.state.configuredThinkingLevel);
+        adoptThinkingLevel(agentState.state.thinkingLevel, agentState.state.configuredThinkingLevel, agentState.state.pendingThinkingLevel);
       }
       adoptFastModeState(agentState.state, sid);
       if (agentState.state?.autoRetryEnabled !== undefined) setAutoRetryEnabled(agentState.state.autoRetryEnabled);
@@ -2261,7 +2299,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Best effort; the next loadSession/reconcile re-syncs.
       return false;
     }
-  }, [adoptFastModeState, adoptThinkingLevel, applyAuthoritativeModel, beginAuthoritativeModelSync, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities]);
+  }, [adoptContextUsage, contextUsageOrder, adoptFastModeState, adoptThinkingLevel, applyAuthoritativeModel, beginAuthoritativeModelSync, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities]);
 
   /**
    * Adopt a `get_state.pendingPermissions` snapshot.
@@ -2316,7 +2354,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
    * structural change such as a fork or compaction) take the fresh tail.
    */
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number, signal?: AbortSignal, forceWindow = false) => {
-    if (sessionIdRef.current === sid) setLiveContextUsage(null);
     if (showLoading) setLoading(true);
     const params = new URLSearchParams({ deferMedia: "1" });
     // Window the transcript: the server answers with the newest page and the
@@ -2335,6 +2372,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // slow (or, before the server bounded it, unbounded) get_state must
     // never delay the transcript's own paint — see the loading release below.
     const transcriptFetch = fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, signal ? { signal } : undefined);
+    const contextTicket = includeState ? contextUsageOrder.ask() : 0;
     const stateFetch = includeState
       ? fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, signal ? { signal } : undefined)
       : null;
@@ -2447,6 +2485,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (fenceRunId !== undefined && promptRunIdRef.current !== fenceRunId) return null;
 
       const liveState = agentState.state;
+      adoptContextUsage(agentState, contextTicket);
       dispatchCompactionStatus({ type: "reconcile", sessionId: sid, active: liveState?.isCompacting === true, now: Date.now() });
       adoptSessionModels(liveState);
       adoptSessionModes(liveState, sid, modeSeq);
@@ -2454,9 +2493,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const modelApplied = applyAuthoritativeModel(toThinkingModelMeta(liveState?.model, liveState?.thinkingLevels), token);
       if (liveState) {
         setPendingRefusalDecision(readRefusalDecision(liveState.pendingRefusalDecision));
-        if (liveState.contextUsage !== undefined) setLiveContextUsage(readLiveContextUsage(liveState.contextUsage));
         if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt || null);
-        if (modelApplied && liveState.thinkingLevel !== undefined) adoptThinkingLevel(liveState.thinkingLevel, liveState.configuredThinkingLevel);
+        if (modelApplied && liveState.thinkingLevel !== undefined) adoptThinkingLevel(liveState.thinkingLevel, liveState.configuredThinkingLevel, liveState.pendingThinkingLevel);
         if (modelApplied) adoptFastModeState(liveState, sid);
         if (liveState.autoRetryEnabled !== undefined) setAutoRetryEnabled(liveState.autoRetryEnabled);
         if (liveState.interruptMode !== undefined) setInterruptMode(liveState.interruptMode);
@@ -2495,7 +2533,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Failed to load agent state:", e);
       return null;
     }
-  }, [sessionKind, refreshSubagentUsage, adoptFastModeState, adoptGoalState, adoptThinkingLevel, applyAuthoritativeModel, beginAuthoritativeModelSync, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities]);
+  }, [adoptContextUsage, contextUsageOrder, sessionKind, refreshSubagentUsage, adoptFastModeState, adoptGoalState, adoptThinkingLevel, applyAuthoritativeModel, beginAuthoritativeModelSync, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities]);
 
   /** Load another branch's newest page and make it the window. Resolves true once it is in place. */
   const loadContext = useCallback(async (sid: string, leafId: string | null): Promise<boolean> => {
@@ -3814,6 +3852,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const reconcileAgentState = useCallback(async (sid: string) => {
     if (!agentRunningRef.current) return;
     const runId = promptRunIdRef.current;
+    const contextTicket = contextUsageOrder.ask();
     try {
       const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
       if (!res.ok) return;
@@ -3832,6 +3871,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // cache, even when `stale` is set.
       if (data.stale && !data.state) return;
       const state = data.state;
+      // Mid-run too: a turn end is how the context figure grows during a run.
+      adoptContextUsage(data, contextTicket);
       if (state) setPendingRefusalDecision(readRefusalDecision(state.pendingRefusalDecision));
       else if (data.running === false) setPendingRefusalDecision(null);
       adoptSessionPromptCapabilities(state, sid);
@@ -3861,7 +3902,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         && (state.isStreaming || state.isPromptRunning || state.isCompacting);
       if (busy || !agentRunningRef.current) return;
       if (state) {
-        if (state.contextUsage !== undefined) setLiveContextUsage(readLiveContextUsage(state.contextUsage));
         if (state.systemPrompt !== undefined) setSystemPrompt(state.systemPrompt ?? null);
         if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
@@ -3870,7 +3910,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [finishPromptWithoutStream, refreshSubagentRoster, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionPromptCapabilities, adoptGoalState]);
+  }, [adoptContextUsage, contextUsageOrder, finishPromptWithoutStream, refreshSubagentRoster, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionPromptCapabilities, adoptGoalState]);
 
   // todo_auto_update means "todoPhases (and planOverlay) changed, go
   // refetch" — unlike todo_reminder/todo_auto_clear (omp-native frames that
@@ -4315,12 +4355,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           void loadSession(endedSid, false, false, endedRunId);
           const endToken = beginAuthoritativeModelSync();
           const endModeSeq = modeSyncSeqRef.current;
+          const endContextTicket = contextUsageOrder.ask();
           fetch(`/api/agent/${encodeURIComponent(endedSid)}`)
-            .then((r) => (r.ok ? r.json() as Promise<{ state?: AgentStateResponse }> : null))
+            .then((r) => (r.ok ? r.json() as Promise<{ running?: boolean; state?: AgentStateResponse }> : null))
             .then((d) => {
               // The engine clears a finished goal's state at the end of the turn
               // without an event; adoptGoal keeps the "complete" card through it.
               adoptGoalState(d?.state, endedSid);
+              // Not behind the model check below: an engine may offer no model.
+              if (sessionIdRef.current === endedSid) adoptContextUsage(d, endContextTicket);
               if (!d?.state?.model) return;
               // Stale terminal snapshot: the user switched sessions or started
               // the next run while this request was in flight — drop it.
@@ -4330,7 +4373,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               adoptSessionPromptCapabilities(d.state, endedSid);
               const applied = applyAuthoritativeModel(toThinkingModelMeta(d.state.model, d.state.thinkingLevels), endToken);
               if (!applied) return; // stale snapshot — drop everything derived from it
-              if (d.state?.contextUsage !== undefined) setLiveContextUsage(readLiveContextUsage(d.state.contextUsage));
               if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt || null);
               // A terminal model snapshot may carry a newly learned Fast state.
               adoptFastModeState(d.state, endedSid);
@@ -4518,11 +4560,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const sid = sessionIdRef.current;
         if (!sid) break;
         const token = beginAuthoritativeModelSync();
+        const contextTicket = contextUsageOrder.ask();
         void fetch(`/api/agent/${encodeURIComponent(sid)}`)
-          .then((r) => (r.ok ? r.json() as Promise<{ state?: AgentStateResponse }> : null))
+          .then((r) => (r.ok ? r.json() as Promise<{ running?: boolean; state?: AgentStateResponse }> : null))
           .then((d) => {
-            if (!d?.state?.model) return;
             if (sessionIdRef.current !== sid) return;
+            // The window the fill is measured against is the new model's.
+            adoptContextUsage(d, contextTicket);
+            if (!d?.state?.model) return;
             const previous = lastAuthoritativeModelRef.current;
             const applied = applyAuthoritativeModel(toThinkingModelMeta(d.state.model, d.state.thinkingLevels), token);
             if (!applied) return; // stale snapshot — drop its thinking level too
@@ -4554,7 +4599,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
                 current && current.provider === next.provider && current.modelId === next.modelId ? current : null
               ));
             }
-            if (d.state.thinkingLevel !== undefined) adoptThinkingLevel(d.state.thinkingLevel, d.state.configuredThinkingLevel);
+            if (d.state.thinkingLevel !== undefined) adoptThinkingLevel(d.state.thinkingLevel, d.state.configuredThinkingLevel, d.state.pendingThinkingLevel);
             adoptFastModeState(d.state, sid);
             if (d.state.autoRetryEnabled !== undefined) setAutoRetryEnabled(d.state.autoRetryEnabled);
             if (d.state.interruptMode !== undefined) setInterruptMode(d.state.interruptMode);
@@ -4571,8 +4616,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const model = event.model as { provider?: string; id?: string; name?: string; reasoning?: boolean; thinking?: { efforts?: string[]; unverified?: boolean } } | undefined;
         if (model) applyAuthoritativeModel(toThinkingModelMeta(model));
         if (event.thinkingLevel !== undefined) adoptThinkingLevel(event.thinkingLevel as string | undefined);
+        if (model && sessionIdRef.current) void refreshContextUsage(sessionIdRef.current);
         break;
       }
+      case "context_usage":
+        // An ACP agent pushes its figure (`usage_update`); no read needed.
+        adoptContextUsage({ state: { contextUsage: event.contextUsage } }, contextUsageOrder.ask());
+        break;
       case "available_commands_update": {
         const commands = (event.commands as RpcAvailableSlashCommand[] | undefined) ?? [];
         setSlashCommands(commands.map(toSlashCommandInfo).filter((c): c is SlashCommandInfo => c !== null));
@@ -4857,7 +4907,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         isCompactingRef.current = true;
         setIsCompacting(true);
         setCompactError(null);
-        setCompactResult(null);
+        clearCompactResult();
         const compactionGeneration = ++compactionGenerationRef.current;
         dispatchCompactionStatus({ type: "running", sessionId: sid, source: "automatic", now: Date.now(), generation: compactionGeneration });
         break;
@@ -4873,13 +4923,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome: "cancelled", source: "automatic", now: Date.now() });
         } else if (typeof event.errorMessage === "string" && event.errorMessage.length > 0) {
           setCompactError(event.errorMessage);
-          setCompactResult(null);
           dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome: "failed", source: "automatic", now: Date.now(), message: event.errorMessage });
         } else {
-          setCompactResult(readCompactResult(event.result, "auto"));
+          setCompactReason("auto");
           dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome: "completed", source: "automatic", now: Date.now() });
           void loadSession(sid);
         }
+        if (compactionRewroteContext(event)) contextRewritten(sid);
+        else void refreshContextUsage(sid);
         break;
       }
       case "manual_compaction_start": {
@@ -4893,7 +4944,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const own = compactRpcInFlightRef.current > 0;
         if (!own) {
           setCompactError(null);
-          setCompactResult(null);
+          clearCompactResult();
         }
         const compactionGeneration = own ? compactionGenerationRef.current : ++compactionGenerationRef.current;
         dispatchCompactionStatus({ type: "running", sessionId: sid, source: "manual", now: Date.now(), generation: compactionGeneration, phase: typeof event.mode === "string" && event.mode ? event.mode : undefined });
@@ -4902,6 +4953,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "manual_compaction_end": {
         const sid = sessionIdRef.current;
         if (!sid) break;
+        if (compactionRewroteContext(event)) contextRewritten(sid);
+        else void refreshContextUsage(sid);
         // This page's own request settles from the response to its `compact`
         // command, which carries the same outcome. Only a compaction nobody
         // here asked for is settled from the frame.
@@ -4914,10 +4967,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome: "cancelled", source: "manual", now: Date.now() });
         } else if (typeof event.errorMessage === "string" && event.errorMessage.length > 0) {
           setCompactError(event.errorMessage);
-          setCompactResult(null);
           dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome: "failed", source: "manual", now: Date.now(), message: event.errorMessage });
         } else {
-          setCompactResult(readCompactResult(event.result, "manual"));
+          setCompactReason("manual");
           dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome: "completed", source: "manual", now: Date.now() });
           void loadSession(sid);
         }
@@ -5076,7 +5128,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         handleExtensionUiRequest(event as unknown as IncomingExtensionUiRequest);
         break;
     }
-  }, [addNotice, liveToolOutput, addEngineErrorNotice, announceClaudeCreditsReturn, announceFallbackApplied, announceFallbackSucceeded, applyAuthoritativeModel, adoptFastModeState, adoptGoalState, adoptThinkingLevel, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities, applyOutboxDelivery, beginAuthoritativeModelSync, cancelHeldPlanLimitNotice, dispatchPendingModelSwitch, dropRetryBanner, finishPromptWithoutStream, handleExtensionUiRequest, handleHostToolCall, handleHostUriRequest, holdPlanLimitNotice, holdRetryBanner, holdTailForReader, loadSession, maybeAutoNameSession, mergeSubagents, noteModelUnrestorable, onAgentEnd, onPreviewUrlsSeen, onSessionForked, opts.chatInputRef, publishRewoundDraft, reconcileAgentState, refreshTodoState, resetSubagentActivityState, setMessages, settleAgentModelSwitch]);
+  }, [adoptContextUsage, clearCompactResult, contextRewritten, contextUsageOrder, refreshContextUsage, addNotice, liveToolOutput, addEngineErrorNotice, announceClaudeCreditsReturn, announceFallbackApplied, announceFallbackSucceeded, applyAuthoritativeModel, adoptFastModeState, adoptGoalState, adoptThinkingLevel, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities, applyOutboxDelivery, beginAuthoritativeModelSync, cancelHeldPlanLimitNotice, dispatchPendingModelSwitch, dropRetryBanner, finishPromptWithoutStream, handleExtensionUiRequest, handleHostToolCall, handleHostUriRequest, holdPlanLimitNotice, holdRetryBanner, holdTailForReader, loadSession, maybeAutoNameSession, mergeSubagents, noteModelUnrestorable, onAgentEnd, onPreviewUrlsSeen, onSessionForked, opts.chatInputRef, publishRewoundDraft, reconcileAgentState, refreshTodoState, resetSubagentActivityState, setMessages, settleAgentModelSwitch]);
   handleAgentEventRef.current = handleAgentEvent;
 
   /** Shared recovery for a send that never actually started a run: undo the
@@ -5262,18 +5314,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       await executeBashRef.current?.(bashCmd, isExcluded);
       return true;
     }
-    // An interactive-only engine (Antigravity) has no follow-up queue: a message sent mid-turn is always a steer.
     // A pick to move the chat to another engine (model menu) decides it: the message goes to THAT engine.
     const pendingSwitch = getPendingSwitch(session?.id);
     const interactiveOnly = pendingSwitch
       ? pendingSwitch.interactiveOnly
       : await isInteractiveOnlyChat(sessionIdRef.current ?? session?.id, newSessionModel?.provider, session?.engine);
+    // Only the engine with omp's composer extras has a follow-up queue. Elsewhere a message sent mid-turn is a steer whatever the submit preference says: a follow-up would be refused.
+    const queues = !interactiveOnly && await engineFlagFor(sessionIdRef.current ?? session?.id, newSessionModel?.provider, session?.engine, "chatExtras");
     // Take a place in the send line NOW, in Enter order: a new chat's first
     // message is slow (it creates the chat), and a quick follow-up must not
     // overtake it. Every path below either hands the slot to its delivery
     // or releases it.
     const slot = takeSendSlot();
-    const behavior: OutboxEntry["behavior"] = !interactiveOnly ? (behaviorOverride ?? (getSubmitDuringRunBehavior() === "queue" ? "followUp" : "steer")) : "steer";
+    const behavior: OutboxEntry["behavior"] = queues ? (behaviorOverride ?? (getSubmitDuringRunBehavior() === "queue" ? "followUp" : "steer")) : "steer";
     const outboxImages = images?.map((img) => ({ data: img.data, mimeType: img.mimeType, ...(img.name ? { name: img.name } : {}) })) ?? [];
 
     // A brand-new (unspawned) chat spawns through /api/agent/new — unrelated
@@ -5507,6 +5560,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         excludeFromContext,
       });
       await loadSession(sid);
+      void refreshContextUsage(sid);
       promoteNewSession(1, inputText);
     } catch (e) {
       console.error("Failed to execute shell command:", e);
@@ -5517,7 +5571,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setPendingBash(null);
       setBashRunning(false);
     }
-  }, [addNotice, ensureNewSession, loadSession, opts.chatInputRef, promoteNewSession, session]);
+  }, [addNotice, ensureNewSession, loadSession, opts.chatInputRef, promoteNewSession, refreshContextUsage, session]);
   executeBashRef.current = executeBash;
 
   const handleAbort = useCallback(async () => {
@@ -5544,7 +5598,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Failed to abort:", e);
     }
     if (sessionIdRef.current === sid && promptRunIdRef.current === stoppedRunId) void loadSession(sid, false, false, stoppedRunId);
-  }, [loadSession]);
+    // The read the click made ran before the engine had stopped.
+    void refreshContextUsage(sid);
+  }, [loadSession, refreshContextUsage]);
 
   const handleFork = useCallback(async (entryId: string) => {
     if (bashRunningRef.current) return;
@@ -5932,15 +5988,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     isCompactingRef.current = true;
     setIsCompacting(true);
     setCompactError(null);
-    setCompactResult(null);
+    clearCompactResult();
     const compactionGeneration = ++compactionGenerationRef.current;
     dispatchCompactionStatus({ type: "request", sessionId: sid, source: "manual", now: Date.now(), generation: compactionGeneration });
     compactRpcInFlightRef.current += 1;
     try {
-      const result = await sendAgentCommand<CompactCommandResult>(sid, { type: "compact" });
+      const result = await sendAgentCommand<unknown>(sid, { type: "compact" });
       if (sessionIdRef.current !== sid) return;
       const outcome = readCompactOutcome(result);
-      setCompactResult(outcome === "completed" ? readCompactResult(result, "manual") : null);
+      if (outcome === "completed") setCompactReason("manual");
       dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome, now: Date.now() });
       await loadSession(sid, true);
       void refreshLiveModelState(sid);
@@ -5948,7 +6004,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sessionIdRef.current !== sid) return;
       const outcome = compactionErrorOutcome(error);
       if (outcome === "failed") setCompactError(error instanceof Error ? error.message : String(error));
-      setCompactResult(null);
       dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome, now: Date.now(), message: outcome === "failed" ? (error instanceof Error ? error.message : String(error)) : undefined });
     } finally {
       compactRpcInFlightRef.current -= 1;
@@ -5957,10 +6012,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setIsCompacting(false);
       }
     }
-  }, [isCompacting, loadSession, refreshLiveModelState]);
+  }, [clearCompactResult, isCompacting, loadSession, refreshLiveModelState]);
 
-  const loadModels = useCallback(async (signal?: AbortSignal) => {
-    setModelsLoading(true);
+  // `background`: the list on screen stays usable and a failed read keeps it, for a re-read nobody asked for.
+  const loadModels = useCallback(async (signal?: AbortSignal, background = false) => {
+    if (!background) setModelsLoading(true);
     try {
       const modelCwd = newSessionCwd ?? session?.cwd ?? "";
       const modelsUrl = modelCwd ? `/api/models?cwd=${encodeURIComponent(modelCwd)}` : "/api/models";
@@ -5988,9 +6044,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (e) {
       // Surface fetch/parse failures instead of silently rendering an empty
       // model list with no error state.
-      if (!signal?.aborted) setModelError(e instanceof Error ? e.message : String(e));
+      if (!signal?.aborted && !background) setModelError(e instanceof Error ? e.message : String(e));
     } finally {
-      setModelsLoading(false);
+      if (!background) setModelsLoading(false);
     }
   }, [isNew, newSessionCwd, session?.cwd]);
 
@@ -6022,20 +6078,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           isCompactingRef.current = true;
           setIsCompacting(true);
           setCompactError(null);
-          setCompactResult(null);
+          clearCompactResult();
           const compactionGeneration = ++compactionGenerationRef.current;
           dispatchCompactionStatus({ type: "request", sessionId: sid, source: "manual", now: Date.now(), generation: compactionGeneration });
           compactRpcInFlightRef.current += 1;
           try {
-            const result = await sendAgentCommand<CompactCommandResult>(sid, {
+            const result = await sendAgentCommand<unknown>(sid, {
               type: "compact",
               ...(args ? { customInstructions: args } : {}),
             });
             if (sessionIdRef.current !== sid) return { handled: true };
             const outcome = readCompactOutcome(result);
-            setCompactResult(outcome === "completed" ? readCompactResult(result, "manual") : null);
+            if (outcome === "completed") setCompactReason("manual");
             dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome, now: Date.now() });
             await loadSession(sid, true);
+            void refreshContextUsage(sid);
             promoteNewSession();
             return complete({ handled: true, message: outcome === "noop" ? translate("compaction.nothingToCompact") : translate("agentSession.compactedContext") });
           } catch (error) {
@@ -6043,7 +6100,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             const outcome = compactionErrorOutcome(error);
             const message = error instanceof Error ? error.message : String(error);
             if (outcome === "failed") setCompactError(message);
-            setCompactResult(null);
             dispatchCompactionStatus({ type: "settle", sessionId: sid, outcome, now: Date.now(), message: outcome === "failed" ? message : undefined });
             return outcome === "failed" ? complete({ handled: true, error: message }) : complete({ handled: true, message: outcome === "noop" ? translate("compaction.nothingToCompact") : undefined });
           } finally {
@@ -6179,7 +6235,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setIsCompacting(false);
       }
     }
-  }, [addNotice, ensureNewSession, newSessionModel?.provider, session?.engine, session?.id, handleSend, isCompacting, loadModels, loadSession, loadSlashCommands, promoteNewSession, onSessionStatsPanelOpen]);
+  }, [addNotice, clearCompactResult, ensureNewSession, newSessionModel?.provider, session?.engine, session?.id, handleSend, isCompacting, loadModels, loadSession, loadSlashCommands, promoteNewSession, onSessionStatsPanelOpen, refreshContextUsage]);
 
   /** Pause, resume or drop the engine's goal. The answer is the engine's own new
    *  state; the `goal_updated` frame that precedes it says the same, and both
@@ -6382,7 +6438,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const previousConfiguredAuto = thinkingConfiguredAutoRef.current;
     thinkingConfiguredAutoRef.current = level === "auto";
     try {
-      await sendAgentCommand(sid, { type: "set_thinking_level", level });
+      const applied = await sendAgentCommand<{ deferred?: boolean } | null>(sid, { type: "set_thinking_level", level });
       if (thinkingLevelPendingRequestRef.current !== request || !sameSessionControlScope(thinkingLevelScopeRef.current, scope)) return;
       // "If I change the reasoning level or model then it's no longer smart
       // mode" — but only a MANUAL pick means that; a preset's own default
@@ -6391,7 +6447,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       clearSmartModelForThinkingLevel(sid, source, true);
       await refreshLiveModelState(sid);
       if (thinkingLevelPendingRequestRef.current !== request || !sameSessionControlScope(thinkingLevelScopeRef.current, scope)) return;
-      addNotice({ type: "info", message: translate("agentSession.thinkingLevelApplied", { level: thinkingLevelLabel(level, translate) }) });
+      // A level the agent takes only after the turn stays on the control as pending; it has not been applied.
+      if (!applied?.deferred) addNotice({ type: "info", message: translate("agentSession.thinkingLevelApplied", { level: thinkingLevelLabel(level, translate) }) });
     } catch (error) {
       if (thinkingLevelPendingRequestRef.current !== request || !sameSessionControlScope(thinkingLevelScopeRef.current, scope)) return;
       thinkingConfiguredAutoRef.current = previousConfiguredAuto;
@@ -6613,7 +6670,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setIsCompacting(agentState.state.isCompacting);
         dispatchCompactionStatus({ type: "reconcile", sessionId: sid, active: agentState.state.isCompacting, now: Date.now() });
       }
-      if (agentState.state.contextUsage !== undefined) setLiveContextUsage(readLiveContextUsage(agentState.state.contextUsage));
       if (agentState.state.systemPrompt !== undefined) setSystemPrompt(agentState.state.systemPrompt || null);
       if (agentState.state.extensionStatuses !== undefined) setExtensionStatuses(agentState.state.extensionStatuses ?? []);
       if (agentState.state.extensionWidgets !== undefined) setExtensionWidgets(agentState.state.extensionWidgets ?? []);
@@ -6641,6 +6697,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       controller = new AbortController();
       const sid = session.id;
       const signal = controller.signal;
+      mountPendingRef.current = true;
       // Live picture first. `/state?fast=1` answers from the run phase this
       // server already holds (no get_state round trip), so a running chat is
       // attached (stream, replayed helper roster, run state) while the
@@ -6668,6 +6725,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (fastTail !== null && fastTailRef.current === fastTail) fastTailRef.current = null;
         const reuse = fastStream !== null && eventSourceRef.current === fastStream && fastStream.readyState !== EventSource.CLOSED;
         adoptLiveEngine(sid, agentState, reuse, reuse);
+        if (!signal.aborted) mountPendingRef.current = false;
       });
     } else {
       updateSessionControlScope(null, null);
@@ -6735,7 +6793,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   };
   usePageWake(() => {
     void refreshChatAfterWake();
+    // Models added, removed or re-signed in (in Settings, on another device) while this page was away.
+    void loadModels(undefined, true);
   });
+
+  // A run that started elsewhere (another device, a schedule, another chat) reaches an open page only through the
+  // sidebar's running set: a chat with no live engine has no event stream of its own. Read it as a wake does.
+  const catchUpRef = useRef(refreshChatAfterWake);
+  catchUpRef.current = refreshChatAfterWake;
+  useEffect(() => {
+    const sid = session?.id;
+    if (!sid) return;
+    return watchSessionRun(sid, () => {
+      const stream = eventSourceRef.current;
+      // A live stream carries the run's own events.
+      if (mountPendingRef.current || (stream && stream.readyState !== EventSource.CLOSED)) return;
+      void catchUpRef.current();
+    });
+  }, [session?.id]);
 
   // The server ledger is authoritative after a reload or session switch.
   // Transcript matching is reserved for IDs the ledger does not know.
@@ -7017,9 +7092,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   useEffect(() => {
     if (!compactResult) return;
-    const t = setTimeout(() => setCompactResult(null), 6000);
+    const t = setTimeout(clearCompactResult, 6000);
     return () => clearTimeout(t);
-  }, [compactResult]);
+  }, [compactResult, clearCompactResult]);
 
   useEffect(() => {
     if (noticeState.visible.length === 0) return;
@@ -7061,7 +7136,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, activeLeafId, messages, entryIds, streamState,
-    agentRunning, modelNames: effectiveModelNames, modelList: effectiveModelList, modelSelectable, modelsLoading, modelError, modelErrorCode, modelThinkingLevels, newSessionModel, toolPreset, thinkingLevel, thinkingLevelPending, thinkingLevelTarget, fastModeEnabled, fastModeActive, fastModePending, fastModeUnavailable, promptCapabilities, steeringSupported, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
+    agentRunning, modelNames: effectiveModelNames, modelList: effectiveModelList, modelSelectable, modelsLoading, modelError, modelErrorCode, modelThinkingLevels, newSessionModel, toolPreset, thinkingLevel, thinkingLevelPending, thinkingLevelTarget: thinkingLevelTarget ?? thinkingLevelDeferred, fastModeEnabled, fastModeActive, fastModePending, fastModeUnavailable, promptCapabilities, steeringSupported, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
     liveModelMeta,
     slowMode, slowModePending, usageLimit,
     // Keep provenance session-scoped at the public boundary too: consumers

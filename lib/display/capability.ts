@@ -7,7 +7,13 @@ interface DisplayCapabilityPayload {
   nonce: string;
 }
 
-const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
+/**
+ * Longer than any engine process lives: the token sits in the environment of a
+ * child that cannot be handed a new one, so one that ran out took every Cody
+ * tool from the rest of that chat. What really ends a token is the secret (new
+ * at every server start) and the session it names (each route looks it up).
+ */
+const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 function secret(): Buffer {
   const value = process.env.CODY_INTERNAL_DISPLAY_SECRET;
@@ -19,7 +25,7 @@ function sign(encoded: string): string {
   return createHmac("sha256", secret()).update(encoded).digest("base64url");
 }
 
-export function issueDisplayCapability(sessionId: string, ttlMs = DEFAULT_TTL_MS): string {
+export function issueDisplayCapability(sessionId: string, ttlMs = TOKEN_TTL_MS): string {
   if (!sessionId) throw new Error("Display session is required");
   const payload: DisplayCapabilityPayload = { v: 1, sid: sessionId, exp: Date.now() + ttlMs, nonce: randomBytes(12).toString("base64url") };
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");

@@ -94,7 +94,7 @@ export interface HistoryStats {
   /** Per provider/model assistant turns and tokens, in first-seen order. */
   modelTurns: HistoryModelTurns[];
   /** The newest assistant message's usage and model, for the context meter when the window holds none. */
-  latestAssistant: { provider: string; model: string; usage?: AssistantMessage["usage"] } | null;
+  latestAssistant: ({ provider: string; model: string } & Pick<AssistantMessage, "usage" | "contextSnapshot" | "precedesCompaction">) | null;
 }
 
 export interface HistoryModelTurns {
@@ -153,7 +153,9 @@ export function computeHistoryStats(messages: readonly AgentMessage[]): HistoryS
     usage: messages.length === 0 ? emptyUsageTotals() : aggregateMessageUsage(messages),
     editRejections: countEditRejections(messages),
     modelTurns: [...byModel.values()],
-    latestAssistant: latest ? { provider: latest.provider, model: latest.model, usage: latest.usage } : null,
+    latestAssistant: latest
+      ? { provider: latest.provider, model: latest.model, usage: latest.usage, contextSnapshot: latest.contextSnapshot, precedesCompaction: latest.precedesCompaction }
+      : null,
   };
 }
 

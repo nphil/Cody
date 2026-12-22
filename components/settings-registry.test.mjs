@@ -27,18 +27,18 @@ const { ALL_CAPABILITIES } = await jiti.import("./SettingsTabs.tsx");
 const { SettingsSidebar } = await jiti.import("./settings/SettingsSidebar.tsx");
 const { getHarnessById } = await jiti.import("../lib/harness/index.ts");
 
-test("the nine hubs sit in the spec's order under You / engine / Server", () => {
+test("the ten hubs sit in the spec's order under You / engine / Server", () => {
   assert.deepEqual(
     SETTINGS_SECTIONS.map((section) => section.id),
-    ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "system"],
+    ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "storage", "system"],
   );
   assert.deepEqual(
     SETTINGS_SECTIONS.map((section) => section.label),
-    ["Account", "Preferences", "Notifications", "Code hosts", "Providers", "Models", "Behavior", "Extensions", "System"],
+    ["Account", "Preferences", "Notifications", "Code hosts", "Providers", "Models", "Behavior", "Extensions", "Storage", "System"],
   );
   assert.deepEqual(
     SETTINGS_SECTIONS.map((section) => section.group),
-    ["you", "you", "you", "you", "engine", "engine", "engine", "engine", "server"],
+    ["you", "you", "you", "you", "engine", "engine", "engine", "engine", "server", "server"],
   );
   assert.equal(new Set(SETTINGS_SECTIONS.map((section) => section.id)).size, SETTINGS_SECTIONS.length, "ids are unique");
   assert.equal(new Set(SETTINGS_SECTIONS.map((section) => section.phoneOrder)).size, SETTINGS_SECTIONS.length, "phone order is a total order");
@@ -56,15 +56,15 @@ test("rows per engine follow each adapter's real capability set", () => {
   // Code hosts and Notifications have no capability gate: every engine's
   // sessions reach the same GitHub/Gitea configuration, and the push settings
   // belong to the account, not to an engine.
-  assert.deepEqual(rows("omp"), ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "system"], "omp: 9 rows");
-  assert.deepEqual(rows("pi"), ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "system"], "pi: 9 rows (schema settings + skills)");
-  assert.deepEqual(rows("claude"), ["accounts", "general", "notifications", "forge", "providers", "models", "system"], "claude: 7 rows");
-  assert.deepEqual(rows("codex"), ["accounts", "general", "notifications", "forge", "providers", "models", "system"], "codex: 7 rows");
+  assert.deepEqual(rows("omp"), ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "storage", "system"], "omp: 10 rows");
+  assert.deepEqual(rows("pi"), ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "storage", "system"], "pi: 10 rows (schema settings + skills)");
+  assert.deepEqual(rows("claude"), ["accounts", "general", "notifications", "forge", "providers", "models", "storage", "system"], "claude: 8 rows");
+  assert.deepEqual(rows("codex"), ["accounts", "general", "notifications", "forge", "providers", "models", "storage", "system"], "codex: 8 rows");
   // The spec's shorthand for pi, pinned as well so a flag flip is noticed.
   const piShorthand = { ...Object.fromEntries(Object.keys(ALL_CAPABILITIES).map((key) => [key, false])), liveSessions: true, skills: true, nativeSettings: true, chatExtras: true, providerLogin: true };
-  assert.equal(getVisibleSections(piShorthand).length, 9);
+  assert.equal(getVisibleSections(piShorthand).length, 10);
   const acpShorthand = { ...Object.fromEntries(Object.keys(ALL_CAPABILITIES).map((key) => [key, false])), liveSessions: true, providerLogin: true };
-  assert.equal(getVisibleSections(acpShorthand).length, 7);
+  assert.equal(getVisibleSections(acpShorthand).length, 8);
 });
 
 test("gates use ANY semantics and sub-views gate individually", () => {
@@ -85,7 +85,7 @@ test("the phone list groups by eyebrow with Preferences first and Code hosts las
   assert.deepEqual(groups.map((group) => group.group), ["you", "engine", "server"]);
   assert.deepEqual(groups[0].sections.map((section) => section.id), ["general", "notifications", "accounts", "forge"]);
   assert.deepEqual(groups[1].sections.map((section) => section.id), ["providers", "models", "engine", "extensions"]);
-  assert.deepEqual(groups[2].sections.map((section) => section.id), ["system"]);
+  assert.deepEqual(groups[2].sections.map((section) => section.id), ["system", "storage"]);
   // Desktop keeps registry order.
   const desktop = groupSections(getVisibleSections(ALL_CAPABILITIES), "desktop");
   assert.deepEqual(desktop[0].sections.map((section) => section.id), ["accounts", "general", "notifications", "forge"]);

@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import path from "path";
+import { projectSkillRoots } from "../engine-extras/skills";
 import { codyAcpMcpServers } from "./engine-mcp";
 import { AcpEngineSession } from "./acp-session";
 import { antigravityHelperSource } from "./antigravity-helpers";
@@ -129,7 +130,6 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
       // wait_for_worker_job (lib/workers/jobs.ts).
       mcpServers: (id) => codyAcpMcpServers(id, { engineLabel: "Antigravity", extras: true, lazyDeviceTools: true, callLimitSeconds: AGY_MCP_CALL_LIMIT_SECONDS }),
       clientName: "Cody",
-      thoughtLevelOption: true,
       planUpdates: true,
       usageUpdates: true,
       titleUpdates: true,
@@ -163,15 +163,7 @@ export function createAntigravitySession(options: EngineSessionOptions): EngineS
  * reaches the chat through the `skill` tool of the cody_extras bridge.
  */
 function agySkillRoots(cwd: string): string[] {
-  const roots = [path.join(homedir(), ".agents", "skills")];
-  let dir = path.resolve(cwd);
-  for (;;) {
-    for (const folder of [".agents", "_agents", ".agent", "_agent"]) roots.push(path.join(dir, folder, "skills"));
-    const parent = path.dirname(dir);
-    if (existsSync(path.join(dir, ".git")) || parent === dir) break;
-    dir = parent;
-  }
-  return roots;
+  return [path.join(homedir(), ".agents", "skills"), ...projectSkillRoots(cwd, [".agents", "_agents", ".agent", "_agent"])];
 }
 
 const perChat: PerChatEngine & PerChatAdmin = {

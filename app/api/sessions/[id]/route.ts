@@ -16,7 +16,6 @@ import {
   resolveSessionIdByPath,
   resolveSessionPath,
   invalidateSessionPathCache,
-  invalidateSessionListCache,
   buildSessionContext,
   listSupersededCopies,
   loadSessionFileCached,
@@ -28,7 +27,7 @@ import {
 } from "@/lib/session-reader";
 import { apiErrorResponse, historyCursorGone, engineInfo, resolveEngineSessionOr404, resolveSessionPathOr404, type SessionEngineInfo } from "@/lib/api-utils";
 import { sessionPathKey } from "@/lib/session-path";
-import { getRpcSession, removeDeletedSessionScratch } from "@/lib/rpc-manager";
+import { announceSessionListChange, getRpcSession, removeDeletedSessionScratch } from "@/lib/rpc-manager";
 import { forgetSession } from "@/lib/auth/session-owners";
 import { forgetWirelessSession } from "@/lib/devices/wireless-service";
 import { engineForSession } from "@/lib/harness/session-engine";
@@ -434,7 +433,7 @@ export async function PATCH(
     }
     // A chat that moved between engines keeps one name across its sessions.
     renameThread(id, name.trim());
-    invalidateSessionListCache();
+    announceSessionListChange();
     return NextResponse.json({ ok: true });
   } catch (error) {
     return apiErrorResponse(error);
@@ -629,7 +628,7 @@ async function deleteSessionAndRelink(id: string, filePath: string): Promise<Arr
   for (const alias of aliases) await forgetWirelessSession(alias);
   deleteSessionFileWithArtifacts(filePath);
   invalidateSessionPathCache(id);
-  invalidateSessionListCache();
+  announceSessionListChange();
   forgetSession(deletedSessionId);
   forgetSessionLocalRouting(deletedSessionId);
   forgetSessionPreset(deletedSessionId);

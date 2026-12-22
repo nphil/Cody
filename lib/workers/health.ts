@@ -1,8 +1,11 @@
 import { recordWorkerCheck } from "../machines/jobs";
+import { gigabytes } from "../machines/memory";
+import { notifyMachineEvent } from "../machines/memory-watch";
 import { notifyMachinesChanged } from "../machines/sampler";
 import { listMachineConfigs, saveWorkerFacts } from "../machines/store";
 import type { WorkerCheckResult } from "../machines/types";
 import { buildWorkerCheckCommand, parseWorkerProbe } from "./facts";
+import { MIN_FREE_DISK_MB } from "./placement";
 import { forgetWorker } from "./scheduler";
 import { describeRemoteFailure, runRemote, sshShell, type RemoteShell } from "./shell";
 import type { ProbeOutcome } from "./types";
@@ -56,20 +59,24 @@ export async function probeMachine(destination: string, options: ProbeOptions = 
 
 /** Write down what a check found: for the Machines list, and the facts for placement. */
 export function recordProbe(
-  machine: { id: string; destination: string },
+  machine: { id: string; destination: string; name?: string },
   outcome: ProbeOutcome,
   startedAt: number,
   at: number,
 ): WorkerCheckResult {
   let result: WorkerCheckResult;
   if (outcome.ok) {
-    recordWorkerCheck(machine.id, { ok: true, at });
+    const free = outcome.load?.diskFreeMB;
+    const low = free !== undefined && free < MIN_FREE_DISK_MB;
+    const disk = free === undefined ? {} : { diskFreeMB: free, ...(low ? { diskLow: true as const } : {}) };
+    if (free !== undefined) tellDiskLow(machine, free, low);
+    recordWorkerCheck(machine.id, { ok: true, at, ...disk });
     try {
       saveWorkerFacts(machine.id, machine.destination, outcome.facts);
     } catch {
       // Settings could not be written; the check itself still answers.
     }
-    result = { ok: true, facts: outcome.facts, ms: at - startedAt, at };
+    result = { ok: true, facts: outcome.facts, ms: at - startedAt, at, ...disk };
   } else {
     recordWorkerCheck(machine.id, { ok: false, reason: outcome.reason, at });
     result = { ok: false, reason: outcome.reason, detail: outcome.detail, at };
@@ -80,11 +87,27 @@ export function recordProbe(
   return result;
 }
 
+/** One push when a worker's disk first gets too full for jobs; again only after it had room. */
+function tellDiskLow(machine: { id: string; name?: string }, freeMB: number, low: boolean): void {
+  const told = health().diskTold;
+  if (!low) {
+    // Cleared only with clear room, so a disk hovering at the floor does not notify over and over.
+    if (freeMB >= MIN_FREE_DISK_MB * 2) told.delete(machine.id);
+    return;
+  }
+  if (told.has(machine.id)) return;
+  told.add(machine.id);
+  const name = machine.name ?? "A build worker";
+  void notifyMachineEvent("workerDiskLow", `${name}: disk nearly full`, `${name} has ${gigabytes(freeMB * 1024 * 1024)} GB free on its work disk, so Cody sends it no new jobs until there is room.`).catch((error: unknown) => {
+    console.warn(`[workers] the disk notification failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
+}
+
 /** Probe a saved machine and record it: what the scheduler does before placing a job. */
-export async function probeAndRecord(machine: { id: string; destination: string }): Promise<ProbeOutcome> {
+export async function probeAndRecord(machine: { id: string; destination: string; label?: string }): Promise<ProbeOutcome> {
   const startedAt = Date.now();
   const outcome = await probeMachine(machine.destination);
-  recordProbe(machine, outcome, startedAt, Date.now());
+  recordProbe({ id: machine.id, destination: machine.destination, name: machine.label }, outcome, startedAt, Date.now());
   return outcome;
 }
 
@@ -104,6 +127,8 @@ export class WorkerCheckBusyError extends Error {
 
 interface HealthState {
   checks: Map<string, Promise<WorkerCheckResult>>;
+  /** Machines whose full disk was already pushed. */
+  diskTold: Set<string>;
   monitor: { users: number; timer: NodeJS.Timeout | undefined; cycling: boolean };
 }
 
@@ -112,7 +137,7 @@ declare global {
 }
 
 function health(): HealthState {
-  globalThis.__codyWorkerHealth ??= { checks: new Map(), monitor: { users: 0, timer: undefined, cycling: false } };
+  globalThis.__codyWorkerHealth ??= { checks: new Map(), diskTold: new Set(), monitor: { users: 0, timer: undefined, cycling: false } };
   return globalThis.__codyWorkerHealth;
 }
 
@@ -130,7 +155,7 @@ export function checkWorkerMachine(machineId: string): Promise<WorkerCheckResult
   const running = checks.get(machine.id);
   if (running) return running;
   if (checks.size >= MAX_CONCURRENT_CHECKS) throw new WorkerCheckBusyError();
-  const target = { id: machine.id, destination: machine.destination };
+  const target = { id: machine.id, destination: machine.destination, name: machine.name };
   const startedAt = Date.now();
   const task = probeMachine(target.destination)
     .then((outcome) => recordProbe(target, outcome, startedAt, Date.now()))

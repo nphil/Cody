@@ -1,7 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { archiveDir, readArchivedFolders } from "../disk/archive";
 import { dataScratchRoot } from "../disk/scratch";
+import type { ArchivedFolder } from "../disk/storage-types";
 import { readEnv } from "../env";
 import { getAgentDir } from "../omp/paths";
 import { CACHEDIR_TAG_NAME, tagCacheDir } from "./cachedir";
@@ -41,7 +43,14 @@ export interface BackupManifest {
     trash: string;
     /** Small folders of /data that belong to neither state nor projects but are NOT rebuildable: the SSH host key and Unraid's Tailscale identity. */
     other: string[];
+    /** The archive disk as mounted here; only when folders were moved to it. */
+    archive?: string;
   };
+  /**
+   * Folders that moved to the archive disk, with a link left at `from`: they did not vanish, and a search for the old
+   * path finds the new one. The files are the only copy unless the archive disk is backed up too.
+   */
+  moved: Array<{ from: string; to: string; files: number; bytes: number; date: string }>;
   exclude: BackupExclude[];
   /** A folder holding a file with one of these names (standard CACHEDIR.TAG signature) is a cache: skip it. */
   excludeMarkers: string[];
@@ -56,6 +65,8 @@ export interface ManifestPlaces {
   dataScratchDir: string;
   /** Folders beside the agent dir and home on the data volume that are kept (`roots.other`). */
   otherKept: string[];
+  archiveDir: string;
+  archived: readonly ArchivedFolder[];
 }
 
 export function currentPlaces(): ManifestPlaces {
@@ -67,6 +78,8 @@ export function currentPlaces(): ManifestPlaces {
     toolsDir: readEnv("TOOLS_DIR")?.trim() || path.join(agentDir, "tools"),
     dataScratchDir: dataScratchRoot(),
     otherKept: ["/data/ssh", "/data/.tailscale_state"],
+    archiveDir: archiveDir(),
+    archived: readArchivedFolders(),
   };
 }
 
@@ -80,7 +93,7 @@ export function agentCacheDirs(agentDir: string): string[] {
 }
 
 export function buildBackupManifest(places: ManifestPlaces = currentPlaces(), now: Date = new Date()): BackupManifest {
-  const { agentDir, home, trashDir, toolsDir, dataScratchDir, otherKept } = places;
+  const { agentDir, home, trashDir, toolsDir, dataScratchDir, otherKept, archived } = places;
   const exclude: BackupExclude[] = [
     { path: dataScratchDir, reason: "Per-chat scratch space on the data disk; deleted with the chat." },
     { path: trashDir, reason: "Cody's recently-deleted folder: kept 3 days, then pruned. Not a place to keep anything." },
@@ -98,11 +111,13 @@ export function buildBackupManifest(places: ManifestPlaces = currentPlaces(), no
     { path: path.join(home, "**", ".next"), reason: "Next.js build output." },
     { path: path.join(home, "**", "__pycache__"), reason: "Python bytecode." },
     { path: path.join(home, "**", "target"), requiresSibling: "Cargo.toml", reason: "Rust build output (only where a Cargo.toml sits beside it)." },
+    ...(archived.length > 0 ? [{ path: path.join(places.archiveDir, ".incoming"), reason: "Folders on their way to the archive; the originals are still in their old place." }] : []),
   ];
   return {
     v: 1,
     generatedAt: now.toISOString(),
-    roots: { state: agentDir, projects: home, trash: trashDir, other: otherKept },
+    roots: { state: agentDir, projects: home, trash: trashDir, other: otherKept, ...(archived.length > 0 ? { archive: places.archiveDir } : {}) },
+    moved: archived.map(({ from, to, files, bytes, movedAt }) => ({ from, to, files, bytes, date: new Date(movedAt).toISOString() })),
     exclude,
     excludeMarkers: [CACHEDIR_TAG_NAME],
     notes: [

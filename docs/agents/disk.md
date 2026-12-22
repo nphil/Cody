@@ -49,8 +49,8 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   (`listOrphanDataScratch`) that the janitor removes after `scratchIdleDays`
   (never a live chat's, never one a process uses, only with a readable process
   table). A chat whose tmp dir a reboot emptied keeps its data twin until its
-  index entry is forgotten (30 days). The Settings disk card's per-chat size is
-  tmp + data bytes; the janitor's disk budget pass now looks at both disks and
+  index entry is forgotten (30 days). The janitor counts a chat's size as
+  tmp + data bytes; its disk budget pass looks at both disks and
   only removes a chat's scratch if it holds something on a disk that is over
   budget. Tests that start real sessions must point `CODY_SCRATCH_ROOT` inside
   their private root. `lib/bash-output.ts` also accepts
@@ -75,7 +75,11 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   entry goes only when ALL hold: nothing inside changed (mtime AND ctime) in the
   window, no process references it (one /proc scan per run: cwd, exe, root, fds,
   maps, cmdline, environ, bound unix sockets — environ matters because a venv's
-  python resolves to /usr/bin), no chat file changed in 72 h names it in its
+  python resolves to /usr/bin; the command line of a child Cody started with
+  `CODY_ARGV_IS_TEXT=1`, `ARGV_IS_TEXT_ENV`, does not count: a one-shot model
+  call carries a prompt that quotes a chat and the disk scan is told which
+  folders to read, so a folder a chat had just talked about could not be
+  deleted, "in use"), no chat file changed in 72 h names it in its
   recent tail (128 MiB per run), and it is not a dot-entry, special file, mount,
   symlink, the scratch root, the agent/home dir, the server cwd or `<tmp>/jiti`
   (the server's transpile cache: deleting it crashes the next import). Any doubt
@@ -85,6 +89,19 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   separate niced `rm -rf`: Node's recursive rm floods the libuv pool every chat
   shares (measured 2.4 s stalls). Live chats are read from
   `globalThis.__ompSessions`; a registry that cannot be read keeps everything.
+- **The automatic tidy** (`tidy.ts`, the janitor's "Downloads and build output"
+  step, before the disk budget; settings `downloadsIdleDays` 30 and
+  `buildIdleDays` 21, 0 = never). It works from the newest finished scan and
+  ignores one older than 3 days. A package cache nobody changed for
+  `downloadsIdleDays` is cleared; `uv cache prune` runs weekly, daily while the
+  data disk is low (`cody-disk-tidy.json`). A cache on a disk of its own gives
+  the data disk nothing back, so it is only emptied while that disk is over
+  85 % full, longest unused first, until it is under 60 %. Compiled build output
+  goes only when the whole project (its own files and every build folder) has
+  been idle `buildIdleDays`; downloaded dependencies and environments never.
+  Nothing named in `mcp.json`, `cody-on-demand-mcp.json` or `config.yml` is
+  touched (home may be written `~`, `$HOME` or `${HOME}`). Every delete goes
+  through the same live checks as a person's (`clearUsageItem`).
 - **The low-disk gate** (`gate.ts`, thresholds in `status.ts`: low < 15 % free,
   critical < 5 %). At critical, `/api/agent/[id]` and `/api/agent/new` answer
   507 `disk_full` with a plain sentence before anything starts; commands that
@@ -173,20 +190,92 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   the schema and the panel; a per-model editor belongs to the Models hub, not
   Behavior. `readNativeSettings` returns `compaction.thresholdTokens` /
   `thresholdPercent` (validated, round-tripped on write).
-- **Settings › System › Disk space** (`components/settings/DiskSection.tsx`,
-  `/api/disk`: GET for any signed-in user, POST `{action:"clean"}` and PUT
-  settings admin-only): meters against the quotas, the five largest scratch
-  folders by chat title, the undo-snapshot total, the last clean, "Clean idle
-  scratch now", and the idle-days setting (the rest, including `testLeftoverIdleHours`, under Advanced).
-- **What is using space (Settings › System › Disk space).** Admin-only (or an open instance); non-admins are told so, because the tree names every user's project folders. Files: `bin/cody-disk-usage.mjs` (scanner process: `scan --spec --out --partial`, `measure <path>`; allocated bytes, lstat only, one device, bounded tree), `lib/disk/usage.ts` (scan state, cache, labels, `readUsage`, `previewClear`, `clearUsageItem`, `clearOlderThan`, `pruneUsageCache`), `usage-rules.ts` (`REBUILD_RULES`, marker and candidate names, `labelFor`), `usage-types.ts`, `usage-chats.ts` (biggest/oldest chats), `lib/omp/gc-blobs.ts` (`omp gc --blobs --json [--apply]`), `lib/show-in-files.ts`, UI `components/settings/DiskUsage*.tsx`. Routes: `/api/disk/usage` (GET `?volume=data|temp`; POST `scan`, `preview`, `clear`, `clearOlder`), `/api/disk/chats?sort=size|oldest`, `/api/disk/blobs` (GET dry run, POST apply).
-  - **Scan.** One at a time (the state is in the cache file's neighbour `.partial.json`), result cached at `<agentDir>/cody-disk-usage-<volume>.json` with its age; the Rescan button and a stale-page refetch are the only triggers. `pruneUsageCache` runs first in the janitor job: a dead scan's partial file goes, a result nobody read for 30 days goes. `data` = the filesystem holding the agent dir and home (plus the temp dir when it is on the same device).
-  - **Labels** (`labelFor`): "Rebuilds itself" (build output), "Cache, downloads again", "Cody / engine data" (chats, checkpoints, scratch, blobs), "Engine files, keep" (tools, anything else in the agent dir), everything else "Your files, review yourself" with NO delete button.
-  - **Clear refusal chain** (`previewClear` then `clearUsageItem` repeat it live): absolute normalized path, real directory not a link, parent realpath equals the path, inside home or temp but not equal to them, not inside or holding the agent dir, no `.git` segment, not the server's cwd, live label must be deletable, not a live chat's folder, not mentioned by a running process, measured complete and quiet 15 min. The confirm shows the exact measured size and what rebuilds. Single-flight; the batch ("clear all build output older than N days", default 14) is capped at 100 items / 8 min and reports `stoppedEarly`.
-  - **Chats / checkpoints / scratch / blobs.** Never deleted by path: chats use `DELETE /api/sessions/<id>`, checkpoints and scratch point at "Clean idle scratch now", blobs use the engine's own sweep.
-  - **Tests.** `usage-rules.test.mjs`, `usage.test.mjs` (a real scanner run, on tmpfs when there is one: some disks, ZFS especially, compress and report a fresh file's size late), `usage-chats.test.mjs`.
+- **Settings › Storage** (screen `components/settings/panels/StoragePanel.tsx`
+  and `components/settings/storage/`; the server/screen contract is
+  `lib/disk/storage-types.ts`). `/api/disk/storage` is admin-only (or an open
+  instance), because it names everybody's project folders: GET returns
+  `StorageOverview`; POST `scan`, `free` (202 with the `FreeRun`, 409 while one
+  is going), `removePreview` and `remove`. `/api/disk` stays for the janitor:
+  GET for any signed-in user, POST `{action:"clean"}` and PUT settings
+  admin-only. `/api/disk/chats?sort=size|oldest` lists the biggest and
+  longest-untouched chats; they are deleted with `DELETE /api/sessions/<id>`,
+  never by path. `archive.ts` reads what `bin/cody-archive.mjs` moved to the
+  archive disk.
+  - **Scan.** `bin/cody-disk-usage.mjs`, a separate low-priority process (`scan
+    --spec --out --partial`, `measure <path>`; allocated bytes, lstat only, one
+    device, bounded tree), driven by `usage.ts`. One at a time (its progress is
+    the neighbour `.partial.json`), result in
+    `<agent dir>/cody-disk-usage-data.json`. Housekeeping starts one a day
+    (`scanDue`: older than 20 h while memory is calm, older than 48 h
+    regardless); the screen can start one. After a finished scan the engine's
+    sweeps are previewed (`engine-sweeps.ts`: unused pictures and replay data,
+    through `lib/omp/gc-blobs.ts` and `gc-strip.ts`; replay needs omp 18.19+).
+    `pruneUsageCache` (first in the janitor job) removes a dead scan's progress
+    file and results 30 days old.
+  - **The screen's answer** (`storage.ts`, pure `buildStorageOverview`;
+    `projects.ts` turns the scan into projects and caches). The parts of the bar
+    add up to the disk's used bytes. Free-up groups: download caches, build
+    output of projects quiet 14 days (offered ticked) and of newer ones, unused
+    pictures, replay data, trash. Quiet folders are the person's own, 300 MiB or
+    more with no change for 30 days.
+  - **What may be cleared** (`usage-rules.ts`): build output named in
+    `REBUILD_RULES` beside or holding its tool's marker file, inside one of the
+    person's own folders, and the package caches in `HOME_CACHES`. Any other
+    folder under `~/.cache` is an installed program; nothing under `~/.omp` or
+    another dot folder or toolchain folder is ever clearable.
+  - **Clear checks** (`checkClearable`, run again right before the delete):
+    absolute normalized path, a real folder with no link on the way, inside home
+    or temp, outside the agent dir, no `.git` segment, not the server's folder,
+    still recognised, not a live chat's folder, not named by a running process,
+    measured completely and unchanged for 15 minutes (2 for a cache). Deletes
+    wait for one another. A cache with a disk mounted on it is emptied, not
+    removed; uv's cache is cleared by uv itself (`uv.ts`).
+  - **Clean-up run** (`free-run.ts`): one at a time, in the background; the
+    chosen folders, then the engine's sweeps and the trash. A refusal is
+    recorded and the run goes on.
+  - **Removing one of your own folders** (`remove-own.ts`): it goes to the
+    trash (`lib/guard/trash.ts`, kept 3 days), never `rm`. The preview says
+    whether git has another copy (`pushed`, `partly`, `none`), read without
+    contacting anything. Refused for dot folders, build output, anything holding
+    the agent dir or the server, and anything a chat or process is using. A
+    linked git worktree goes only when clean, and its repository is pruned.
+  - **Tests.** `usage-rules`, `usage` (a real scanner run, on tmpfs when there is
+    one: ZFS compresses and reports a fresh file's size late), `storage`,
+    `free-run`, `remove-own`, `tidy`, `route`, `usage-chats` (`*.test.mjs`).
+    Tests that run the janitor point `HOME` at their own folder, so the tidy
+    never sees the real caches.
 - **Background services (Settings › System › Services).** `lib/omp/services.ts` wraps `omp ps --all --json`: list + stop/kill of the background services an agent started (a bash call with a `name`). It reads BOTH answer shapes by data shape, never by version. omp ≤ 18 prints an array of per-project service managers (stop by name + folder). omp 19 prints `{daemon, reports:[{scope, units}]}` from ONE per-user daemon: stop by the unit's `id`; only `kind:"proc"` units in a project or machine-wide scope count as services (live-chat terminals `external`, engine modules and session-scoped units are not listed) and the `__omp_worker_shell_process --source … --` wrapper is stripped from the command. `omp ps` never starts the daemon (with none running 19 prints `{"reports":[]}`). `app/api/services/route.ts` is admin-only and validates the request against the live list (19: by `id`; ≤18: by name, folder and scope) before stopping anything.
 - **Old service managers after an in-place engine update.** omp 19 does not adopt the per-project managers (`__omp_worker_daemon_broker`) an 18 engine left running, and its `omp ps` cannot list them. When the answer has the 19 shape, `readServiceBoard()` counts those processes (a whole `__omp_worker_daemon_broker` argument in `/proc/<pid>/cmdline`, same uid) as `oldManagers`; the card then shows a notice and **Stop old services** (`POST {action:"stopOld"}` → SIGTERM via `stopLegacyBrokers`). A stopped manager shuts its non-`detached` services down (2 s grace); `detached` ones survive and stay invisible. A host update that restarts the container needs none of this (`docker stop` ends every old process, so the update scripts have no cleanup step). Optional tidy of the old state: `rm -rf /data/home/.omp/run/daemons`.
-- **Replay data (Settings › System › Disk).** `lib/omp/gc-strip.ts` + `app/api/disk/replay-data/route.ts` drive `omp gc strip-replay-data` (18.19+; feature-detected, hidden on 18.8.3): GET previews bytes saved, POST applies. Admin only. `gc.autoCompress` is deliberately not exposed (APFS/NTFS only, no-op on Linux).
+
+### Moving a folder to the archive (`bin/cody-archive.mjs`, `lib/disk/archive.ts`)
+Big folders nobody works in (old downloads, datasets, finished research) can live on a slow disk instead of the one Cody
+runs on. A link stays in the old place, so every path keeps working. The archive disk is mounted at `/archive`
+(`CODY_ARCHIVE_DIR`), best read-only, so nothing an agent runs can delete from it.
+1. **Check with the owner which folder, and that nothing writes to it.** An archived folder is read-only: a script that
+   writes into it fails. Look for its path in scripts and configs first (`rg -n '<name>'`), and leave out what is active.
+2. **Copy it, from the side that may write.** With a read-only `/archive` that is the host, not Cody: same relative path
+   below home, ownership, times and hard links kept (`rsync -aHAX --numeric-ids <home>/<path>/ <archive>/<path>/`; on the
+   way it sits in `<archive>/.incoming/`, which the backup manifest excludes). Never stage a copy inside `/data`.
+3. **Have it backed up.** The archive is another disk than `/data`: put it in the off-site backup and wait for one good
+   run before step 4, because it will hold the only copy.
+4. **Swap:** `node bin/cody-archive.mjs adopt <folder> /archive/<path>`. It compares every file by content, refuses on any
+   difference, unreadable file or program still using the folder, and only then puts the link in place, writes the ledger
+   (`<agent dir>/cody-archive.json`) and deletes the original. `git status` in the project afterwards: a `data/` ignore
+   rule does not match a link, so the link may need its own ignore line.
+5. **Back:** `node bin/cody-archive.mjs back <folder>` copies and compares it home again; the archive copy stays. `list`
+   shows what was moved.
+
+Settings › Storage lists the moved folders (`readArchive`), and the backup manifest carries them as `moved` and
+`roots.archive` (docs/backups.md). The screen's "Move to hard drive" opens a chat with this request typed; it moves
+nothing itself.
+
+### Caches on a disk of their own
+Download caches (`HOME_CACHES` in `usage-rules.ts`) are rebuildable, yet on `/data` every version of them stays in the
+snapshots for days. Mount a folder of another dataset over each cache path (docs/unraid.md, "Caches and an archive on
+their own disks"): one mount per folder, never a link, because a build worker that shows Cody's home read-only binds its
+own caches over the same paths and a dangling link would break that. The scan measures a mounted cache apart (`mount:
+true`, the screen's "Cache disk"), it never counts toward the data disk, and the tidy leaves it alone until that disk is
+over 85% full (prune uv, then whole caches, longest unused first, down to 60%).
 
 ### Disk exhaustion is a first-class failure (`lib/disk-space.ts`)
 - The instance data dir is finite and often quota-capped (a ZFS dataset on

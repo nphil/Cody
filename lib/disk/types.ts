@@ -24,22 +24,10 @@ export interface DiskLastRun {
   errorCount: number;
 }
 
-export interface DiskScratchFolder {
-  /** The chat's title, or "Unknown chat" / "Deleted chat" when the requester
-   *  cannot see one. */
-  title: string;
-  bytes: number;
-  lastUsedAt: number;
-  /** A running session's folder: the janitor never removes it. */
-  live: boolean;
-}
-
 export interface DiskPayload {
   areas: DiskArea[];
   settings: DiskSettings;
   lastRun: DiskLastRun | null;
-  /** Up to five, biggest first. */
-  largestScratch: DiskScratchFolder[];
   /** Total size of the workspace undo snapshots at the last janitor pass. */
   checkpointBytes: number;
   running: boolean;

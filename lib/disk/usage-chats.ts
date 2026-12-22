@@ -4,7 +4,7 @@ import { mapLimit } from "./walk";
 import type { UsageChat, UsageChatsPayload } from "./usage-types";
 
 /**
- * Settings › System › Disk space › Chats: the transcripts under the engine's
+ * Settings › Storage › Chats: the transcripts under the engine's
  * sessions folder, by size or by age, so the person can see which chats hold
  * the space. Reading only: a chat is deleted through the same
  * `DELETE /api/sessions/<id>` the sidebar uses, which also removes its scratch,

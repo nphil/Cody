@@ -17,14 +17,14 @@ export interface ResetCredit { id: string; expiresAt: string | null; title?: str
  * marks an answer carried over because the latest check failed — the count is
  * the last one the provider confirmed, not a fresh reading. `retrying` means
  * the check failed and no earlier answer exists; Cody backs off and retries. */
-export interface ResetCreditAccount { id: string; label: string; provider?: string; position?: number; availableCount: number; canRedeem: boolean; credits: ResetCredit[]; error?: string; reason?: string; checkedAt?: string; stale?: boolean; retrying?: boolean; }
+export interface ResetCreditAccount { id: string; label: string; provider?: string; credentialId?: number; position?: number; availableCount: number; canRedeem: boolean; credits: ResetCredit[]; error?: string; reason?: string; checkedAt?: string; stale?: boolean; retrying?: boolean; }
 /** `failedProviders` lists the engine's provider ids (`openai-codex`, `anthropic`) whose listing failed while another's answered, so absent accounts are "unknown", not "none". */
 export interface ResetCreditsSnapshot { available: boolean; accounts: ResetCreditAccount[]; fetchedAt: string; reason?: string; observerId?: string; failedProviders?: string[]; }
 export type ResetCreditOutcomeKind = "reset" | "already_redeemed" | "no_credit" | "nothing_to_reset" | "error";
 export type ResetCreditErrorCode = "credit_list_failed" | "no_account" | "account_unavailable" | "unsupported" | "invalid_request" | "in_flight" | "no_credit" | string;
 export interface ResetCreditOutcome { outcome: ResetCreditOutcomeKind; accountId: string; creditId?: string; code?: ResetCreditErrorCode; message?: string; }
 interface ListRequest { operation: "list"; packageRoot: string; agentDir: string }
-interface RedeemRequest { operation: "redeem"; packageRoot: string; agentDir: string; accountId: string; creditId: string; idempotencyKey: string; /** Set only when this engine's `omp usage reset` is the spender; absent means the direct AuthStorage call. */ ompBin?: string }
+interface RedeemRequest { operation: "redeem"; packageRoot: string; agentDir: string; accountId: string; creditId: string; idempotencyKey: string; /** Set only when this engine's `omp usage reset` is the spender; absent means the direct AuthStorage call. */ ompBin?: string; /** The command takes `:<credit id>`, so the exact reset is named. */ namesCredit?: true }
 type HelperRequest = ListRequest | RedeemRequest;
 const HELPER_TIMEOUT_MS = 15_000;
 // `omp usage reset` may wait 30 s for omp's reset lock, then list and redeem
@@ -38,29 +38,35 @@ export interface ResetCreditBridgeDeps {
   helperPath?: string; bunBin?: string; packageRoot?: () => string | null; agentDir?: () => string;
   /** The omp binary to spend through; defaults to the resolved one. When a test injects `packageRoot` it is NOT resolved, so a fixture never reaches a real engine. */
   ompBin?: string;
-  /** Whether `bin` has `omp usage reset`; defaults to a cached probe of its help text. */
-  supportsUsageReset?: (bin: string, packageRoot: string) => Promise<boolean>;
+  /** What `bin`'s `omp usage reset` can spend; defaults to a cached probe of its help text. */
+  usageResetSupport?: (bin: string, packageRoot: string) => Promise<UsageResetSupport>;
 }
+/** `none`: no `omp usage reset`. `account`: it spends the account's next reset (18.9.0+). `credit`: it also takes the exact reset, and refuses an account holding different kinds of reset without one (19.8.10+). */
+export type UsageResetSupport = "none" | "account" | "credit";
 /**
- * Whether an omp help text lists `reset` among `omp usage`'s actions. The
- * ACTION line reads `(invalidate|clients|accounts)` before 18.9.0 and
- * `(invalidate|clients|accounts|reset)` after; reading the engine's own help
- * beats comparing version numbers, which rot as releases are renamed.
+ * What an omp help text says `omp usage reset` can do. The ACTION line reads
+ * `(invalidate|clients|accounts)` before 18.9.0 and
+ * `(invalidate|clients|accounts|reset)` after; the TARGET line gains
+ * `[:<credit id>]` in 19.8.10. Reading the engine's own help beats comparing
+ * version numbers, which rot as releases are renamed.
  */
-export function usageHelpListsReset(help: string): boolean { return /^\s*ACTION\b[^\n]*\([^)\n]*\breset\b[^)\n]*\)/m.test(help); }
-const usageResetSupport = new Map<string, boolean>();
+export function usageHelpResetSupport(help: string): UsageResetSupport {
+  if (!/^\s*ACTION\b[^\n]*\([^)\n]*\breset\b[^)\n]*\)/m.test(help)) return "none";
+  return /^\s*TARGET\b[^\n]*<credential id>\[:<credit id>\]/m.test(help) ? "credit" : "account";
+}
+const usageResetSupport = new Map<string, UsageResetSupport>();
 /** Probe `omp usage reset --help` once per binary + package version. A probe that cannot run is not cached and counts as unsupported (the direct call stays in use). */
-export async function probeUsageResetSupport(bin: string, packageRoot: string): Promise<boolean> {
+export async function probeUsageResetSupport(bin: string, packageRoot: string): Promise<UsageResetSupport> {
   const key = bin + "\0" + (ompPackageVersion(packageRoot) ?? "");
   const known = usageResetSupport.get(key);
   if (known !== undefined) return known;
   const help = await new Promise<string | null>((resolve) => {
     execFile(bin, ["usage", "reset", "--help"], { timeout: 20_000, windowsHide: true, maxBuffer: MAX_OUTPUT_BYTES, env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } }, (error, stdout) => resolve(error ? null : stdout));
   });
-  if (help === null) return false;
-  const supported = usageHelpListsReset(help);
-  usageResetSupport.set(key, supported);
-  return supported;
+  if (help === null) return "none";
+  const support = usageHelpResetSupport(help);
+  usageResetSupport.set(key, support);
+  return support;
 }
 function helperPath(): string {
   const packageDir = readEnv("PACKAGE_DIR") ?? path.resolve(import.meta.dirname, "../..");
@@ -113,8 +119,8 @@ function safeAccount(value: unknown): ResetCreditAccount | null {
   if (!id || !label || availableCount === null || typeof raw.canRedeem !== "boolean") return null;
   const credits = Array.isArray(raw.credits) ? raw.credits.flatMap((credit): ResetCredit[] => { if (!credit || typeof credit !== "object" || Array.isArray(credit)) return []; const c = credit as Record<string, unknown>; const creditId = safeString(c.id); const title = safeString(c.title); const clears = Array.isArray(c.clears) ? c.clears.flatMap((limit) => safeString(limit) ?? []) : []; return creditId ? [{ id: creditId, expiresAt: typeof c.expiresAt === "string" ? c.expiresAt : null, ...(title ? { title } : {}), ...(clears.length > 0 ? { clears } : {}) }] : []; }) : [];
   const error = safeString(raw.error); const reason = safeString(raw.reason); const provider = safeString(raw.provider);
-  const position = typeof raw.position === "number" && Number.isSafeInteger(raw.position) && raw.position >= 0 ? raw.position : null;
-  return { id, label, ...(provider ? { provider } : {}), ...(position !== null ? { position } : {}), availableCount, canRedeem: raw.canRedeem, credits, ...(error ? { error } : {}), ...(reason ? { reason } : {}) };
+  const credentialId = typeof raw.credentialId === "number" && Number.isSafeInteger(raw.credentialId) ? raw.credentialId : null;
+  return { id, label, ...(provider ? { provider } : {}), ...(credentialId !== null ? { credentialId } : {}), availableCount, canRedeem: raw.canRedeem, credits, ...(error ? { error } : {}), ...(reason ? { reason } : {}) };
 }
 function normalizeList(frame: Record<string, unknown> | null): ResetCreditsSnapshot {
   if (!frame || frame.type !== "list") return unavailableResetCredits("Reset-credit helper did not return a valid response.");
@@ -145,8 +151,9 @@ export async function redeemResetCredit(input: { accountId: string; creditId: st
   // running session. A test that injects `packageRoot` never resolves a real
   // binary. Engines without the command keep the helper's direct call.
   const bin = deps.ompBin ?? (deps.packageRoot ? null : resolveOmpBin());
-  const viaCli = bin !== null && await (deps.supportsUsageReset ?? probeUsageResetSupport)(bin, packageRoot);
-  if (viaCli) request.ompBin = bin;
-  return normalizeOutcome(await invoke(request, deps, viaCli ? CLI_REDEEM_TIMEOUT_MS : HELPER_TIMEOUT_MS), request);
+  const support = bin === null ? "none" : await (deps.usageResetSupport ?? probeUsageResetSupport)(bin, packageRoot);
+  if (bin !== null && support !== "none") request.ompBin = bin;
+  if (support === "credit") request.namesCredit = true;
+  return normalizeOutcome(await invoke(request, deps, request.ompBin ? CLI_REDEEM_TIMEOUT_MS : HELPER_TIMEOUT_MS), request);
 }
 export function createResetCreditIdempotencyKey(): string { return randomUUID(); }

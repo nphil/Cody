@@ -25,6 +25,7 @@ const SETTINGS_TABS = {
   providers: true,
   engine: true,
   extensions: true,
+  storage: true,
   system: true,
 } satisfies Record<SettingsTab, true>;
 

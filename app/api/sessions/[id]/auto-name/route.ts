@@ -2,8 +2,7 @@ import { NextResponse } from "next/server";
 import { scanSessionInfo, setSessionTitle } from "@/lib/omp/session-files";
 import { deriveSessionTitleFromFirstMessage, displaySessionTitle } from "@/lib/session-title";
 import { generateSessionName } from "@/lib/session-namer";
-import { getRpcSession } from "@/lib/rpc-manager";
-import { invalidateSessionListCache } from "@/lib/session-reader";
+import { announceSessionListChange, getRpcSession } from "@/lib/rpc-manager";
 import { resolveSessionPathOr404 } from "@/lib/api-utils";
 import { isSessionLocalOnly } from "@/lib/local-model-routing";
 
@@ -36,7 +35,7 @@ export async function POST(
         const state = await rpc.send({ type: "get_state" }) as { sessionName?: string } | null;
         const liveTitle = displaySessionTitle(state?.sessionName);
         if (liveTitle) {
-          invalidateSessionListCache();
+          announceSessionListChange();
           return NextResponse.json({ title: liveTitle, usage: null });
         }
       } catch {
@@ -70,7 +69,7 @@ export async function POST(
         }
       }
       if (!persisted) setSessionTitle(filePath, generated, "auto");
-      invalidateSessionListCache();
+      announceSessionListChange();
       return NextResponse.json({ title: generated, usage: null });
     }
 
@@ -88,7 +87,7 @@ export async function POST(
     if (!running) {
       setSessionTitle(filePath, derived, "auto");
     }
-    invalidateSessionListCache();
+    announceSessionListChange();
     return NextResponse.json({ title: derived, usage: null });
   } catch (error) {
     return NextResponse.json(

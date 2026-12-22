@@ -31,8 +31,9 @@ export function parseBlobSweep(stdout: string, apply: boolean): BlobSweepResult 
   };
 }
 
+/** Disk housekeeping, so it runs at low priority. */
 export async function runBlobSweep(apply: boolean): Promise<BlobSweepResult> {
-  const { stdout } = await runOmpCli(["gc", "--blobs", "--json", ...(apply ? ["--apply"] : [])], { timeout: SWEEP_TIMEOUT_MS });
+  const { stdout } = await runOmpCli(["gc", "--blobs", "--json", ...(apply ? ["--apply"] : [])], { timeout: SWEEP_TIMEOUT_MS, lowPriority: true });
   const result = parseBlobSweep(stdout, apply);
   if (!result) throw new Error("omp gc returned an unreadable answer");
   return result;

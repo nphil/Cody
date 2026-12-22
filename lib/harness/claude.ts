@@ -1,7 +1,8 @@
 import { homedir } from "os";
 import path from "path";
-import { AcpEngineSession, type AcpMcpServer } from "./acp-session";
-import { displayMcpAcpServer } from "../display/engine-tools";
+import { projectSkillRoots } from "../engine-extras/skills";
+import { AcpEngineSession } from "./acp-session";
+import { codyAcpMcpServers } from "./engine-mcp";
 import { getEngineVersion, resolveEngineBin } from "./engine-bin";
 import { claudeProviderLogins } from "./claude-login";
 import { createPerChatModelCache, probeAcpModels } from "./per-chat-models";
@@ -81,23 +82,10 @@ function claudeEngineEnv(): Record<string, string> {
  */
 const CLAUDE_CLI_VERSION_ARGS = ["--cli", "--version"] as const;
 
-/**
- * Cody's display bridge (open_preview, preview_screenshot, read_app_logs) as
- * an MCP server on the session. This is how Claude Code has always reached
- * those tools — the per-turn path passed the same server as `--mcp-config` —
- * so it rides ACP's `session/new` rather than being quietly dropped in the
- * move. Session-scoped, because the capability token is.
- *
- * Failing to build one costs the session its display tools and nothing else:
- * the token issuer throws when the server's internal secret is unset (a bare
- * `next dev`, a test harness), and no chat should die for want of a preview.
- */
-function claudeMcpServers(sessionId: string): readonly AcpMcpServer[] {
-  try {
-    return [displayMcpAcpServer(sessionId, "Claude Code")];
-  } catch {
-    return [];
-  }
+/** Claude Code's own skill folders; Cody's other skills reach its chats through the `skill` tool of the cody_extras bridge. */
+function claudeSkillRoots(cwd: string): string[] {
+  const home = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(homedir(), ".claude");
+  return [path.join(home, "skills"), ...projectSkillRoots(cwd, [".claude"])];
 }
 
 export function createClaudeSession(options: EngineSessionOptions): EngineSession {
@@ -118,7 +106,12 @@ export function createClaudeSession(options: EngineSessionOptions): EngineSessio
       // The adapter's `title` is a human sentence ("npm run typecheck"); the
       // tool's real name is here. Verified against a live tool call.
       toolNameMetaPath: ["claudeCode", "toolName"],
-      mcpServers: claudeMcpServers,
+      // The same tools an omp chat has: Cody's bridge, on-demand servers and skills, and the user's MCP servers.
+      mcpServers: (id) => codyAcpMcpServers(id, { engineLabel: "Claude Code", extras: true }),
+      // Standard ACP updates: the todo list, the context gauge and the chat's title, when the adapter sends them.
+      planUpdates: true,
+      usageUpdates: true,
+      titleUpdates: true,
       setupHint: "Run `claude` in a Cody terminal to sign in, or set ANTHROPIC_API_KEY on the container.",
       // Remembered for the new-chat picker when this engine runs beside omp.
       onConfigOptions: claudeModels.record,
@@ -140,6 +133,7 @@ const perChat: PerChatEngine & PerChatAdmin = {
   interactiveOnly: false,
   appWide: true,
   loginProviderId: "claude",
+  nativeSkillRoots: claudeSkillRoots,
   install: (onProgress) => installNpmPerChatEngine(claudeHarness, onProgress),
   signInStatus: claudeSignIn.signInStatus,
   cachedModels: () => (claudeHarness.resolveBinary() ? claudeModels.read() : []),

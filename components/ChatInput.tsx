@@ -228,6 +228,8 @@ interface Props {
   currentModeId?: string | null;
   onModeChange?: (modeId: string) => void;
   availableThinkingLevels?: string[] | null;
+  /** False on a running chat whose engine takes only the levels it named, so no `auto` is offered. */
+  thinkingAuto?: boolean;
   /** omp has no capability data for the current model: its levels are an opt-in guess (omp 18.10.3+). */
   thinkingUnverified?: boolean;
   /** Every model's own reasoning ladder, keyed `provider:modelId` (the models route's `["off", ...efforts]`): what the Send menu's reasoning selector offers for a model chosen for a scheduled message. */
@@ -614,7 +616,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   engineView, onSend, onAbort, isStreaming, canSendWhileStreaming = false, canAttachWhileStreaming = false, canAttachImagesWhileStreaming = false, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, model, sessionId, activeModels = NO_ACTIVE_MODELS, isAutoModelSelection, modelNames, modelList, modelError, modelErrorCode, modelsLoading, modelsRefreshKey, onModelChange, onSelectSmartModel, localOnly, onSelectLocalOnly, presets = NO_PRESETS, baseDefaultModel = null, activePresetId, pendingPresetPick = null, onPresetChange, autoModelSwitch, modelSwitchPending, modelChangeWhileStreaming = false, fastModeEnabled, fastModeActive, fastModeCapable, fastModeSupported, fastModePending, fastModeUnavailable, onFastModeChange,
   slowMode, slowModePending, usageLimit, onSlowModeChange,
   onAbortCompaction, isCompacting, compactResult,
-  thinkingLevel, onThinkingLevelChange, thinkingLevelPending, thinkingLevelTarget, availableModes = NO_MODES, currentModeId = null, onModeChange, availableThinkingLevels, thinkingUnverified, modelThinkingLevels, modelNameOverride,
+  thinkingLevel, onThinkingLevelChange, thinkingLevelPending, thinkingLevelTarget, availableModes = NO_MODES, currentModeId = null, onModeChange, availableThinkingLevels, thinkingAuto, thinkingUnverified, modelThinkingLevels, modelNameOverride,
   retryInfo, inputHistory = [], onAbortRetry,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
   onBuiltinCommand,
@@ -786,6 +788,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, []);
   useEffect(() => () => {
     if (autosizeFrameRef.current !== null) cancelAnimationFrame(autosizeFrameRef.current);
+    // A cancelled frame still on record would keep the next one from being asked for (effects can run again on the same box).
+    autosizeFrameRef.current = null;
   }, []);
   // Bumped whenever the user clears/sends the composer: in-flight FileReader
   // and file.text() reads must not re-append their results afterwards.
@@ -2448,27 +2452,29 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // waiting. Typing stays allowed so the next message can be drafted.
   const turnWaiting = !chatExtras && isStreaming && !(secondaryFlags && canSendWhileStreaming);
 
-  const compactSavedTokens = compactResult
-    ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
-    : 0;
   const compactVerb = compactResult?.reason && compactResult.reason !== "manual"
     ? t("chatInput.compactedWithReason", {
         reason: `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)}`,
       })
     : t("chatInput.compacted");
-  const compactResultText = compactResult
-    ? t("chatInput.compactResult", {
-        verb: compactVerb,
-        before: formatTokenCount(compactResult.tokensBefore, locale),
-        after: formatTokenCount(compactResult.estimatedTokensAfter, locale),
-        saved: formatTokenCount(compactSavedTokens, locale),
-      })
-    : null;
+  const { tokensBefore: compactBefore = null, tokensAfter: compactAfter = null } = compactResult ?? {};
+  // The same figures the top bar showed and shows; without both there is nothing to compare.
+  const compactResultText = compactResult && (
+    compactBefore !== null && compactAfter !== null && compactAfter < compactBefore
+      ? t("chatInput.compactResult", {
+          verb: compactVerb,
+          before: formatTokenCount(compactBefore, locale),
+          after: formatTokenCount(compactAfter, locale),
+          saved: formatTokenCount(compactBefore - compactAfter, locale),
+        })
+      : compactVerb
+  );
   const currentThinkingDisplayLabel = (() => {
     const lvl = thinkingLevel ?? "auto";
     return thinkingLevelLabel(lvl, t);
   })();
-  const thinkingDisplayLabel = thinkingLevelPending
+  // A target without a request in flight is a pick the engine takes when the running turn ends: still "applying", but the control stays usable.
+  const thinkingDisplayLabel = thinkingLevelPending || thinkingLevelTarget
     ? t("chatInput.reasoningApplyingLevel", {
         level: thinkingLevelLabel(thinkingLevelTarget ?? thinkingLevel ?? "auto", t),
       })
@@ -2601,8 +2607,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [isStreaming, refreshUsage]);
 
   const thinkingLevelOptions = React.useMemo(
-    () => selectableThinkingLevels(availableThinkingLevels),
-    [availableThinkingLevels],
+    () => selectableThinkingLevels(availableThinkingLevels, { auto: thinkingAuto }),
+    [availableThinkingLevels, thinkingAuto],
   );
   // A run starting mid-interaction must not leave the reasoning menu
   // open: the level only applies to the next prompt, and the trigger is
@@ -2727,7 +2733,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             act on it. An engine whose models live on the session reports no
             catalog error at all — an empty global list is the honest answer
             there, not a failure — so what survives this gate is a real one. */}
-        <ModelErrorBanner error={onModelChange ? modelError : null} code={onModelChange ? modelErrorCode : null} />
+        {/* The page's model-load error is the active engine's: a chat on another engine has its own models. */}
+        <ModelErrorBanner error={onModelChange && !chatOnSecondary ? modelError : null} code={onModelChange && !chatOnSecondary ? modelErrorCode : null} />
         <ComposerModeStatus plan={activePlan} />
         {/* Retry banner */}
         {retryInfo && (
@@ -4043,7 +4050,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       </div>
                     )}
                     {thinkingLevelOptions.map((lvl) => {
-                      const isActive = (thinkingLevel ?? "auto") === lvl;
+                      // The pick waiting for the turn to end is the one that shows as chosen.
+                      const isActive = (thinkingLevelTarget ?? thinkingLevel ?? "auto") === lvl;
                       const descKey = THINKING_LEVEL_DESC_KEYS[lvl];
                       // "auto" means "whatever the engine defaults to", so
                       // its description names the ACTIVE engine.

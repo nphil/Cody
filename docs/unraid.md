@@ -261,6 +261,34 @@ Mode: RW/Slave** → **Apply** (this recreates the container; `/data` is a volum
 nothing is lost). Check afterwards: `GET /api/backup/status` reports
 `snapshots.readable: true`.
 
+### Caches and an archive on their own disks (optional)
+
+App Data is worth snapshots and backups; downloads that any build fetches again
+are not. Both of these are plain container paths, added in the template with
+**Add another Path**:
+
+- **Caches.** Create a dataset (or share) without snapshots, for example
+  `cody-cache` with a quota, and map one folder of it over each cache:
+
+  | Container path | Host path | Access |
+  |---|---|---|
+  | `/data/home/.cache/uv` | `/mnt/<pool>/cody-cache/uv` | Read/Write |
+  | `/data/home/.gradle/caches` | `/mnt/<pool>/cody-cache/gradle` | Read/Write |
+  | `/data/home/.cargo/registry` | `/mnt/<pool>/cody-cache/cargo-registry` | Read/Write |
+  | `/data/home/.npm/_cacache` | `/mnt/<pool>/cody-cache/npm` | Read/Write |
+
+  Map only folders that hold downloads. `~/.cargo/credentials.toml`,
+  `~/.gradle/gradle.properties` and `~/.npmrc` are settings and stay in App
+  Data. What was in the old folder is hidden while the path is mapped: delete
+  it first, or from the host afterwards. Use the pool path, not `/mnt/user`:
+  on ZFS, uv then clones files into a project's environment instead of copying
+  them.
+- **Archive.** Map a share on the array to `/archive`, **Read Only**. Folders
+  nobody works in can move there with a link in their old place; the steps are
+  in [agents/disk.md](agents/disk.md), "Moving a folder to the archive".
+
+Settings › Storage shows both once they are mapped.
+
 ## The container won't start after an Unraid update
 
 Check the Docker tab's start error (or `docker start Cody` in the Unraid

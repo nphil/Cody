@@ -37,6 +37,10 @@ export interface DiskSettings {
   checkpointMaxGb: number;
   /** … and age cap in days for a shadow repo nobody has used. */
   checkpointMaxAgeDays: number;
+  /** A package cache nothing changed for this many days is cleared; 0 = never. */
+  downloadsIdleDays: number;
+  /** Compiled build output of a project untouched this many days is cleared; 0 = never. */
+  buildIdleDays: number;
 }
 
 export const DISK_SETTINGS_DEFAULTS: Readonly<DiskSettings> = Object.freeze({
@@ -47,6 +51,8 @@ export const DISK_SETTINGS_DEFAULTS: Readonly<DiskSettings> = Object.freeze({
   budgetPercent: 70,
   checkpointMaxGb: 5,
   checkpointMaxAgeDays: 14,
+  downloadsIdleDays: 30,
+  buildIdleDays: 21,
 });
 
 /** Inclusive bounds per field. A value outside them is refused on write and
@@ -59,6 +65,8 @@ export const DISK_SETTINGS_BOUNDS: Readonly<Record<keyof DiskSettings, readonly 
   budgetPercent: [40, 95],
   checkpointMaxGb: [1, 500],
   checkpointMaxAgeDays: [1, 365],
+  downloadsIdleDays: [0, 365],
+  buildIdleDays: [0, 365],
 });
 
 const KEYS = Object.keys(DISK_SETTINGS_DEFAULTS) as Array<keyof DiskSettings>;

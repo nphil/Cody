@@ -24,6 +24,7 @@ const MAX_CAPTURE_BYTES = 64 * 1024;
 export const OUTCOME_MESSAGES = {
   ineligible: "This account cannot spend a saved reset right now.",
   offer_changed: "The saved reset on offer changed. Refresh and confirm again.",
+  credit_choice_required: "This account holds different kinds of saved reset, so nothing was spent. Refresh and confirm again.",
   reset_in_progress: "Another reset for this account is still being applied.",
   reset_unconfirmed: "The last reset for this account is still unconfirmed. Refresh before trying again.",
   cooldown: "Saved resets for this account are cooling down.",
@@ -72,6 +73,12 @@ export function parseUsageResetResult(run) {
   if (unavailable) return failure("account_unavailable", unavailable[1].trim() || "The selected account cannot redeem reset credits.");
   const unusable = /no saved resets usable right now(?: \((.*)\))?\.?\s*$/i.exec(text);
   if (unusable) return frame("no_credit", "ineligible", unusable[1]?.trim() || OUTCOME_MESSAGES.ineligible);
+  // Refusals of a named reset (19.8.10+), and of an account that needs one named.
+  if (/no saved reset "[^"]*" on this account/i.test(text) || /Claude offers .+ next, not .+Nothing was spent/is.test(text)) return failure("offer_changed");
+  if (/Claude offers no saved reset to spend right now/i.test(text)) return frame("no_credit", "ineligible", OUTCOME_MESSAGES.ineligible);
+  const named = /is not usable right now(?: \((.*)\))?, so nothing was spent/i.exec(text);
+  if (named) return frame("no_credit", "ineligible", named[1]?.trim() || OUTCOME_MESSAGES.ineligible);
+  if (/holds saved resets that clear different limits/i.test(text)) return failure("credit_choice_required");
   // describeRedeemOutcome sentences.
   if (/that reset was already redeemed/i.test(text)) return frame("already_redeemed", "already_redeemed");
   if (/no saved resets available to spend/i.test(text)) { const reason = dashReason(text); return frame("no_credit", "no_credit", reason ?? undefined); }
@@ -79,7 +86,7 @@ export function parseUsageResetResult(run) {
   if (/nothing to reset right now/i.test(text)) return frame("nothing_to_reset", "nothing_to_reset");
   if (/Could not find the stored account/i.test(text)) return failure("no_account", "The selected reset-credit account no longer exists.");
   if (/could not authenticate this account/i.test(text)) return failure("account_unavailable", "Could not sign in to this account. Sign in to it again and retry.");
-  if (/the reset offer changed/i.test(text)) return failure("offer_changed");
+  if (/the (?:saved )?reset offer changed/i.test(text)) return failure("offer_changed");
   if (/a reset is already in progress/i.test(text)) return failure("reset_in_progress");
   if (/couldn't confirm whether the reset applied/i.test(text)) return failure("reset_unconfirmed", /before trying again(?: — (.*?))?\.?\s*$/i.exec(text)?.[1] ?? OUTCOME_MESSAGES.reset_unconfirmed);
   const unconfirmed = /reset was not confirmed \(([A-Za-z0-9_]+)\)/i.exec(text);
@@ -92,22 +99,22 @@ export function parseUsageResetResult(run) {
   return failure("inconclusive", INCONCLUSIVE_MESSAGE);
 }
 
-/** Fixed argv, never a shell: the account is named only by omp's own credential id. */
-export function usageResetArgs(provider, credentialId) {
-  return ["usage", "reset", `${provider}/${credentialId}`];
+/** Fixed argv, never a shell: the account is named only by omp's own credential id, the reset by its own id where the engine takes one. */
+export function usageResetArgs(provider, credentialId, creditId) {
+  return ["usage", "reset", `${provider}/${credentialId}${creditId ? `:${creditId}` : ""}`];
 }
 
 /**
  * Run the command. Resolves `{ started: false }` when the binary could not be
  * launched at all (nothing ran, so the caller may use its fallback), otherwise
  * `{ started: true, frame }`.
- * @param {{ ompBin: string, provider: string, credentialId: number, agentDir: string, timeoutMs?: number }} options
+ * @param {{ ompBin: string, provider: string, credentialId: number, creditId?: string, agentDir: string, timeoutMs?: number }} options
  */
-export function runUsageReset({ ompBin, provider, credentialId, agentDir, timeoutMs = USAGE_RESET_TIMEOUT_MS }) {
+export function runUsageReset({ ompBin, provider, credentialId, creditId, agentDir, timeoutMs = USAGE_RESET_TIMEOUT_MS }) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(ompBin, usageResetArgs(provider, credentialId), {
+      child = spawn(ompBin, usageResetArgs(provider, credentialId, creditId), {
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, NO_COLOR: "1", FORCE_COLOR: "0" },
       });

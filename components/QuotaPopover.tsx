@@ -137,10 +137,9 @@ export interface QuotaAccountRowView extends QuotaAccountFacts {
   percent: number;
   resetsAt: string | null;
   planType: string | null;
-  /** Position within the provider's own account list (0 = Primary) — the
-   *  same index a saved-reset account reports, so the popover can offer a
-   *  "Use reset" action on a limited row without guessing from `label`. */
-  position: number;
+  /** The account's credential row, which a saved-reset account also names, so
+   *  "Use reset" on a limited row can only ever spend that account's reset. */
+  credentialId: number | null;
   blocked: boolean;
   /** An out-of-date account with no window left to show: its percentage is
    *  unknown, which must not read as 0%. */
@@ -717,7 +716,7 @@ function buildQuotaViewCore(
             percent: clampQuotaPercent(shown?.utilization ?? 0),
             resetsAt: shown?.resetsAt ?? null,
             planType: rank.account.planType,
-            position: providerAccounts.indexOf(rank.account),
+            credentialId: rank.account.credentialId,
             blocked: shown?.source === "block",
             ...(rank.account.outdated && !shown ? { noReading: true } : {}),
             ...accountFacts(accounts, rank.account),
@@ -1368,11 +1367,11 @@ export function QuotaPopover({
     const brand = brandAccountLabel(account.provider, account.provider);
     return siblings > 1 ? `${brand} · ${accountPositionLabel(account.position)}` : brand;
   };
-  // The contextual "Use reset" action on an Accounts row: does THIS account,
-  // by provider + position, actually have a redeemable credit?
-  const findResetFor = (accountProvider: string, position: number): ResetCreditAccount | null => (
-    resetAccounts.find((candidate) => (
-      candidate.provider === accountProvider && candidate.position === position
+  // The contextual "Use reset" action on an Accounts row: does THIS account
+  // actually have a redeemable credit?
+  const findResetFor = (accountProvider: string, credentialId: number | null): ResetCreditAccount | null => (
+    credentialId === null ? null : resetAccounts.find((candidate) => (
+      candidate.provider === accountProvider && candidate.credentialId === credentialId
       && candidate.canRedeem && candidate.credits.length > 0
     )) ?? null
   );
@@ -1598,7 +1597,7 @@ export function QuotaPopover({
                 <AccountRow
                   key={account.key}
                   account={account}
-                  reset={findResetFor(accountsProvider, account.position)}
+                  reset={findResetFor(accountsProvider, account.credentialId)}
                   now={now}
                   locale={locale}
                   t={t}

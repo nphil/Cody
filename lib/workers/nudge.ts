@@ -11,10 +11,12 @@
  * test suite (`isWholeBuild`: cargo, gradle, `npm test`, `next build`…) and a
  * worker is switched on, so such builds go to the worker by default, load or no load.
  *
- * Pure: no imports, so the omp extension that wires it
- * (lib/omp/extensions/cody-run-on-worker.ts, loaded by omp under Bun) and the
- * tests share it. Nothing here touches a command or its output.
+ * Pure: its one import is pure too (./commands), so the omp extension that
+ * wires it (lib/omp/extensions/cody-run-on-worker.ts, loaded by omp under Bun)
+ * and the tests share it. Nothing here touches a command or its output.
  */
+
+import { RUN_HERE_MARK, wholeJob, type WholeJob } from "./commands";
 
 /** At most one nudge per agent in this long. */
 export const NUDGE_EVERY_MS = 10 * 60_000;
@@ -34,20 +36,12 @@ const HEAVY = [
 
 /**
  * Whole builds and whole test suites: the commands that go to a worker by
- * default whenever one is on. Narrower than HEAVY on purpose: `npm test -- one.test.mjs`
- * and `tsc` are quick enough to be left alone on a quiet server.
+ * default whenever one is on, and that the gate refuses on a loaded server.
+ * Narrower than HEAVY on purpose: `npm test -- one.test.mjs` and `tsc` are
+ * quick enough to be left alone on a quiet server.
  */
-const WHOLE_BUILD = [
-  /\bcargo\s+(?:\+\S+\s+)?(?:build|test|check|nextest|clippy|bench)\b/,
-  /\b(?:gradle|gradlew)\b/,
-  /\bnext\s+build\b/,
-  /\bdocker\s+build\b/,
-  // `npm test` / `npm run build` as the whole command, not with a file or filter after it.
-  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build)(?=\s*(?:$|[;&|\n)]))/,
-];
-
 export function isWholeBuild(text: string): boolean {
-  return WHOLE_BUILD.some((pattern) => pattern.test(text));
+  return wholeJob(text) !== null || /\bdocker\s+build\b/.test(text);
 }
 
 export function isHeavyCommand(text: string): boolean {
@@ -131,4 +125,19 @@ export function nudgeLine(strain: Strain | null): string {
   if (strain?.kind === "load") return `Server busy (load ${Math.round(strain.load)} on ${strain.cores} cores): run heavy work like this with run_on_worker.`;
   if (strain?.kind === "pressure") return `Server under pressure (${strain.reason}): run heavy work like this with run_on_worker.`;
   return "A worker is switched on: run builds and whole test suites like this with run_on_worker, not on this server.";
+}
+
+/**
+ * What an agent is told when a whole build or suite was refused because this
+ * server is loaded: the exact call to make instead, and the way out for a job
+ * that has to run here. `cwd` is the shell call's own directory, used when the
+ * command did not `cd`.
+ */
+export function refusalText(job: WholeJob, strain: Strain, cwd: string | undefined): string {
+  const why = strain.kind === "load" ? `load ${Math.round(strain.load)} on ${strain.cores} cores` : strain.reason;
+  const directory = job.cwd ?? cwd;
+  // The worker copies the project without node_modules.
+  const command = job.kind === "package" || job.kind === "next" || job.kind === "js-tests" ? `npm ci && ${job.command}` : job.command;
+  const call = JSON.stringify(directory ? { command, cwd: directory } : { command });
+  return `Not run${job.others ? " (none of it)" : ""}: this server is overloaded (${why}), so whole builds and test suites run on a worker. Call run_on_worker ${call}${job.others ? " and do the rest in bash" : ""}. If it must run on this server (needs its services, ports or secrets), prefix ${RUN_HERE_MARK}.`;
 }

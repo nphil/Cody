@@ -55,8 +55,6 @@ const RING_STYLE = { boxShadow: "0 0 0 2px var(--accent)", borderColor: "var(--a
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 
-type SshEntry = { id?: string; name: string; destination: string; worker?: boolean };
-
 async function putMachines(body: MachinesUpdate): Promise<MachinesPayload> {
   const response = await fetch(MACHINES_ROUTE, {
     method: "PUT",
@@ -88,18 +86,6 @@ async function postWorkerCheck(id: string): Promise<WorkerCheckResult> {
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(formatApiError(payload));
   return payload as WorkerCheckResult;
-}
-
-/** Undo of a removal. Reads the list as it is NOW and puts the machine back at its end, so nothing changed since (another tab, an edit) is lost. */
-async function restoreMachine(entry: SshEntry): Promise<MachinesPayload> {
-  const read = await fetch(MACHINES_ROUTE);
-  const body = await read.json().catch(() => null);
-  if (!read.ok || !body) throw new Error(formatApiError(body));
-  const current = body as MachinesPayload;
-  const list: SshEntry[] = current.machines
-    .filter((machine) => machine.kind === "ssh")
-    .map((machine) => ({ id: machine.id, name: machine.name, destination: machine.destination ?? "", worker: machine.worker === true }));
-  return putMachines({ machines: [...list, entry] });
 }
 
 function messageOf(failure: unknown): string {
@@ -239,11 +225,9 @@ function fieldMessage(code: MachineFieldCode): string {
 
 // ── Add / edit form ──────────────────────────────────────────────────────────
 
-function MachineForm({ existing, ssh, onCancel, onSaved }: {
+function MachineForm({ existing, onCancel, onSaved }: {
   /** The saved machine this form edits, or null when it adds one. */
   existing: MachineConfig | null;
-  /** The whole ssh list as saved now. */
-  ssh: readonly SshEntry[];
   onCancel: () => void;
   onSaved: (payload: MachinesPayload) => void;
 }) {
@@ -265,15 +249,10 @@ function MachineForm({ existing, ssh, onCancel, onSaved }: {
 
   const submit = () => {
     if (!checkedName.ok || !checkedDestination.ok) return;
-    const entry: SshEntry = {
-      ...(existing ? { id: existing.id, worker: existing.worker === true } : {}),
-      name: checkedName.value,
-      destination: checkedDestination.value,
-    };
-    const list = existing ? ssh.map((item) => (item.id === existing.id ? entry : item)) : [...ssh, entry];
+    const entry = { name: checkedName.value, destination: checkedDestination.value };
     setBusy(true);
     setError(null);
-    void putMachines({ machines: list })
+    void putMachines(existing ? { change: { id: existing.id, ...entry } } : { add: entry })
       .then(onSaved)
       .catch((failure: unknown) => setError(messageOf(failure)))
       .finally(() => setBusy(false));
@@ -366,6 +345,7 @@ function WorkerStatus({ machine, saved, check }: { machine: MachineConfig; saved
   }, []);
   const ago = shown ? formatRelativeTime(new Date(shown.at).toISOString(), locale, Math.max(now, shown.at)) : null;
   const tools = facts ? visibleWorkerTools(facts.tools) : null;
+  const diskGB = shown?.ok && shown.diskFreeMB !== undefined ? (shown.diskFreeMB / 1024).toFixed(1) : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
@@ -400,7 +380,10 @@ function WorkerStatus({ machine, saved, check }: { machine: MachineConfig; saved
           ? (
             <div role="status" style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12, color: "var(--status-success)", minWidth: 0 }}>
               <Check size={13} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
-              <span style={{ minWidth: 0 }}>{ago ? t("machines.worker.readyAgo", { ago }) : t("machines.worker.ready")}</span>
+              <span style={{ minWidth: 0 }}>
+                {ago ? t("machines.worker.readyAgo", { ago }) : t("machines.worker.ready")}
+                {diskGB !== null && !shown.diskLow && <span style={dimLineStyle}>{` · ${t("machines.worker.disk", { gb: diskGB })}`}</span>}
+              </span>
             </div>
           )
           : (
@@ -412,6 +395,9 @@ function WorkerStatus({ machine, saved, check }: { machine: MachineConfig; saved
               {ago && <div style={{ ...dimLineStyle, paddingLeft: 19 }}>{t("machines.worker.checkedAgo", { ago })}</div>}
             </div>
           ))}
+      {!check.error && shown?.ok && shown.diskLow && diskGB !== null && (
+        <div role="alert" style={{ fontSize: 12, color: "var(--status-warning)" }}>{t("machines.worker.diskLow", { gb: diskGB })}</div>
+      )}
     </div>
   );
 }
@@ -557,7 +543,6 @@ export function MachinesSection() {
   const sshAvailable = payload?.sshAvailable === true;
   const machines = payload?.machines ?? [];
   const sshMachines = machines.filter((machine) => machine.kind === "ssh");
-  const sshList: SshEntry[] = sshMachines.map((machine) => ({ id: machine.id, name: machine.name, destination: machine.destination ?? "", worker: machine.worker === true }));
   const atLimit = machines.length >= MAX_MACHINES;
 
   const checkedLocal = checkMachineName(localName);
@@ -581,14 +566,14 @@ export function MachinesSection() {
   };
 
   const remove = (machine: MachineConfig) => {
-    const gone: SshEntry = { name: machine.name, destination: machine.destination ?? "", worker: machine.worker === true };
-    write({ machines: sshList.filter((item) => item.id !== machine.id) }, () => {
+    const gone = { name: machine.name, destination: machine.destination ?? "", worker: machine.worker === true };
+    write({ remove: machine.id }, () => {
       toast.success(t("machines.settings.removed", { name: machine.name }), undefined, {
         durationMs: 8000,
         action: {
           label: t("machines.settings.undo"),
           onClick: () => {
-            void restoreMachine(gone)
+            void putMachines({ add: gone })
               .then((next) => setSettingsRouteData(MACHINES_ROUTE, next))
               .catch((failure: unknown) => toast.error(t("machines.settings.undoFailed", { name: gone.name }), messageOf(failure)));
           },
@@ -597,12 +582,12 @@ export function MachinesSection() {
     });
   };
 
-  /** Switch one machine's worker setting through the same whole-list PUT. Resolves true once saved. */
+  /** Switch one machine's worker setting. Resolves true once saved. */
   const setWorker = async (machine: MachineConfig, on: boolean): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
-      const next = await putMachines({ machines: sshList.map((item) => (item.id === machine.id ? { ...item, worker: on } : item)) });
+      const next = await putMachines({ change: { id: machine.id, worker: on } });
       setSettingsRouteData(MACHINES_ROUTE, next);
       return true;
     } catch (failure: unknown) {
@@ -681,7 +666,6 @@ export function MachinesSection() {
                 <div key={machine.id} style={{ paddingTop: 10, borderTop: "1px solid var(--border)", minWidth: 0 }}>
                   <MachineForm
                     existing={machine}
-                    ssh={sshList}
                     onCancel={() => setEditingId(null)}
                     onSaved={(next) => {
                       setEditingId(null);
@@ -713,7 +697,6 @@ export function MachinesSection() {
           {canEdit && sshAvailable && adding && (
             <MachineForm
               existing={null}
-              ssh={sshList}
               onCancel={() => setAdding(false)}
               onSaved={(next) => {
                 setAdding(false);

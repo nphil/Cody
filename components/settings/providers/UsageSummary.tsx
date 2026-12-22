@@ -112,9 +112,9 @@ export interface UsageAccountRow {
 }
 
 /**
- * Groups accounts by provider, orders each group by ascending credential id
- * (the same order Settings and the composer both number Primary/Secondary
- * by — see `ProviderLoginAccount.position`), and picks each account's single
+ * Groups accounts by provider, keeps the snapshot's own order (the owner's:
+ * the same one Settings and the composer number Primary/Secondary by — see
+ * `ProviderLoginAccount.position`), and picks each account's single
  * binding window plus an optional second one. An account with nothing to
  * report (no windows, or one omp has disabled outright) renders no row —
  * silence is the correct answer for "no data", not a bar frozen at 0%.
@@ -137,13 +137,12 @@ export function buildUsageRows(accounts: readonly UsageAccount[]): UsageAccountR
   const rows: UsageAccountRow[] = [];
   for (const provider of order) {
     const group = byProvider.get(provider)!;
-    const ordered = [...group].sort((a, b) => (a.credentialId ?? Number.MAX_SAFE_INTEGER) - (b.credentialId ?? Number.MAX_SAFE_INTEGER));
     const name = providerDisplayName(provider);
-    ordered.forEach((account, index) => {
+    group.forEach((account, index) => {
       const binding = selectBindingWindow([account]);
       if (!binding) return;
       const second = secondWindowOf(account, binding.window);
-      const title = ordered.length > 1
+      const title = group.length > 1
         ? `${name} · ${index === 0 ? "Primary" : index === 1 ? "Secondary" : `Account ${index + 1}`}`
         : name;
       rows.push({

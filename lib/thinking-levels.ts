@@ -28,13 +28,27 @@ export interface ThinkingModelMeta {
 
 const DEFAULT_THINKING_LEVELS = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/** Keep familiar levels ordered while preserving provider-defined additions. */
-export function selectableThinkingLevels(available: readonly string[] | null | undefined): string[] {
+/** Keep familiar levels ordered while preserving provider-defined additions.
+ *  `auto: false` is a running chat whose engine takes only the levels it named. */
+export function selectableThinkingLevels(available: readonly string[] | null | undefined, { auto = true }: { auto?: boolean } = {}): string[] {
   if (!available) return [...DEFAULT_THINKING_LEVELS];
 
   const remaining = new Set(available.filter((level) => level && level !== "auto"));
-  const ordered = DEFAULT_THINKING_LEVELS.filter((level) => level === "auto" || remaining.delete(level));
+  const ordered = DEFAULT_THINKING_LEVELS.filter((level) => (level === "auto" ? auto : remaining.delete(level)));
   return [...ordered, ...remaining];
+}
+
+/** The levels of a chat on an engine that names its own (every ACP engine): the
+ *  running session's selector once it has answered for this model, else the
+ *  engine's model list. Empty when neither names one, and then there is no
+ *  control: a generic ladder would offer levels the engine refuses. */
+export function engineThinkingLevels(
+  model: { provider: string; modelId: string } | null,
+  liveModel: ThinkingModelMeta | null,
+  listed: readonly string[] | undefined,
+): string[] {
+  if (model && liveModel && liveModel.provider === model.provider && liveModel.modelId === model.modelId) return liveModel.engineLevels ?? [];
+  return [...(listed ?? [])];
 }
 
 /** A model that requires an effort cannot turn thinking off (unless it merely

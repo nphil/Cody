@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { getSessionsDir, getSessionDirNameForCwd } from "@/lib/omp/paths";
-import { invalidateSessionListCache } from "@/lib/session-reader";
+import { announceSessionListChange } from "@/lib/rpc-manager";
 import { invalidateSessionFileListCache } from "@/lib/omp/session-files";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
@@ -103,7 +103,7 @@ export async function POST(req: Request) {
 
     // New session must appear immediately: clear both the list cache and the
     // mtime-keyed walk cache (the AGENTS.md-documented Windows/NTFS trap).
-    invalidateSessionListCache();
+    announceSessionListChange();
     invalidateSessionFileListCache();
 
     // An import belongs to whoever imported it, like a freshly created session.

@@ -8,10 +8,10 @@ Sections in this file:
 
 ## Settings shell (`components/settings/`)
 
-Settings is one dialog built from a single table, not ad hoc panels. Nine
+Settings is one dialog built from a single table, not ad hoc panels. Ten
 hubs exist today: **Account**, **Preferences**, **Notifications**, **Code
 hosts** (`you`); **Providers**, **Models**, **Behavior**, **Extensions** (the
-active engine, named by its short name); **System** (the server).
+active engine, named by its short name); **Storage**, **System** (the server).
 
 - **`registry.ts`** is the source of truth: `SETTINGS_SECTIONS`, one entry per
   hub with its label, `group`, icon, `needsCapability` gate (ANY-of over a
@@ -62,6 +62,16 @@ active engine, named by its short name); **System** (the server).
   own list renders through — Providers' Connected/Discovered, the engine
   roster, MCP servers), and `DangerZone.tsx` (the confirmed-destructive-row
   block, always last in a hub).
+- **Storage** (`panels/StoragePanel.tsx`, `components/settings/storage/`): the
+  disk meter stays on top of three tabs, Free up / Projects / Machines (rule 21
+  of the `design-language` skill). Everything on screen comes from one read,
+  `GET /api/disk/storage` (`useStorage.ts`, polled only while a scan or a
+  clean-up runs); what may be cleared or deleted is decided by the server
+  (disk.md), the page only offers it. Its rail line needs just the meters
+  (`/api/disk`), so a person who is not an administrator still sees them.
+  "Move to hard drive" never moves anything itself: it opens a chat with the
+  request written out (`START_CHAT_EVENT`, `lib/start-chat.ts`, handled in
+  `AppShell.tsx`).
 - **Design decision — a new model is never silently hidden.** Three
   mechanisms work together so curation cannot make "new" invisible: (1) the
   "seen" ledger (`lib/model-catalog-seen.ts`, `cody-model-catalog-seen.json`)

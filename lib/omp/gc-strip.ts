@@ -44,7 +44,7 @@ export function parseStripResult(stdout: string): ReplayStripResult | null {
 /** Preview (`apply: false`) or perform (`apply: true`) the strip with omp's own default idle age. */
 export async function runReplayStrip(apply: boolean): Promise<ReplayStripResult> {
   try {
-    const { stdout } = await runOmpCli(["gc", "--strip", "--json", ...(apply ? ["--apply"] : [])], { timeout: STRIP_TIMEOUT_MS });
+    const { stdout } = await runOmpCli(["gc", "--strip", "--json", ...(apply ? ["--apply"] : [])], { timeout: STRIP_TIMEOUT_MS, lowPriority: true });
     const result = parseStripResult(stdout);
     if (!result) throw new Error("omp gc returned an unreadable answer");
     return result;

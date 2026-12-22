@@ -39,6 +39,7 @@ app/api/
   internal/server-tools/route.ts  POST preview_screenshot / read_app_logs / forge for ACP engines (capability-token auth)
   auth/**                         omp's provider list + login flow (via RPC); every
                                    route refuses `unsupported` unless omp is active
+  auth/primary/[provider]/route.ts PUT {accountId} (admin) make one signed-in account its provider's Primary
   cwd/validate/route.ts           POST validate/select a cwd
   cwd/browse/route.ts             GET list subdirectories of a given path (no auth restriction on parent)
   cwd/mkdir/route.ts              POST create a folder in a browsable directory
@@ -171,6 +172,8 @@ app/api/
   machines/worker-check/route.ts  POST {id} (admin) one real check of a saved ssh worker:
                                   reads /etc/cody-worker.json, the work root and the load over ssh;
                                   200 either way, `ok:false` carries a reason code; 429 while 2 run
+  machines/storage/route.ts       Settings › Storage › Machines (admin or open instance): GET the workers' disks and what
+                                  finished jobs left on them | POST {id} clear those leftovers on one worker
   internal/approvals/route.ts     POST the guard's one-tap question (force-push): long-poll up to 10 min, `{approved}`;
                                   approval-token auth (scratch-folder capability), the chat comes from the token
   internal/workers/route.ts       POST the run_on_worker tool for ACP engines and omp agents, helpers included
@@ -179,10 +182,13 @@ app/api/
                                    (?preset|from&to &groupBy &refresh) / one chat's
                                    deep dive (?session=)
   ../statistics/page.tsx          the Statistics page
-  disk/route.ts                   GET disk meters, largest chat scratch folders, the
+  disk/storage/route.ts           Settings › Storage (admin or open instance): GET the
+                                   overview | POST {action:"scan"|"free"|"removePreview"|"remove"}
+  disk/chats/route.ts             GET biggest / longest-untouched chats (admin)
+  disk/route.ts                   GET disk meters and the janitor's last run | POST
+                                   {action:"clean"} (admin) runs the janitor now |
+                                   PUT (admin) its settings
   trash/route.ts                  GET the delete guard's trash; POST restore one entry (admin)
-                                   janitor's last run | POST {action:"clean"} (admin)
-                                   runs the janitor now | PUT (admin) its settings
   backup/status/route.ts          GET backup status for Natekup (admin or open instance, no-store):
                                    last writes, the exclude manifest, snapshot health incl.
                                    `readable`, trash summary (docs/backups.md)
@@ -238,6 +244,7 @@ lib/
                        (settings, the arithmetic, beat parsing), `view.ts` (phase,
                        tone, level, durations); `store.ts` is server only
                        (`<accounts dir>/daily-limit.json`)
+  start-chat.ts        browser: open a new chat in a folder with its first message typed, not sent (AppShell listens)
   draft-store.ts       composer drafts: in-memory per session key, with the TEXT
                         mirrored to sessionStorage (`cody:draft:<key>`, 64 K cap)
                         so a reload or navigation never loses an unsent prompt;
@@ -302,7 +309,14 @@ lib/
                        `transcripts.ts` / `mentions.ts` (the hourly cleanup),
                        `gate.ts` (refuse new work at < 5 % free), `status.ts`,
                        `settings.ts` (`cody-disk.json`), `types.ts` (browser-safe
-                       shapes). Nothing here may use `@/` (loaded by the server)
+                       shapes). Settings › Storage: `storage-types.ts` (the contract
+                       with the screen), `storage.ts` (the overview, scan starts),
+                       `usage.ts` / `usage-rules.ts` / `usage-types.ts` / `projects.ts`
+                       (scan and what may be cleared), `free-run.ts` (a clean-up
+                       run), `remove-own.ts` (a folder to the trash), `tidy.ts` (what
+                       the janitor clears by itself), `engine-sweeps.ts`, `uv.ts`,
+                       `live-sessions.ts`, `usage-chats.ts`, `archive.ts`.
+                       Nothing here may use `@/` (loaded by the server)
   machines/            the machines the top bar shows CPU/memory meters for:
                        this server plus any ssh machine (see "Machine meters
                        in the top bar"). Browser-safe: `types.ts` (statuses,
@@ -332,6 +346,8 @@ lib/
                        machines"). Nothing here may use `@/`.
     definition.ts      the tool words the agent reads (pure; the omp extension and bin/cody-display-mcp.js repeat them)
     jobs.ts            start-then-wait registry for engines with a tool-call time limit (wait_for_worker_job)
+    disks.ts           the workers' disks: how full, what finished jobs left, and the clear for exactly that;
+                       storage-types.ts is its page-safe shape
     access.ts          the CODY_WORKERS_* env an omp engine gets (a scratch-folder capability)
     tool.ts            the argument parser + `runOnWorker` (every harness calls it)
     run.ts             one job from start to result: pick a worker, copy in, run, copy back, clean up,
@@ -425,6 +441,8 @@ lib/
                        the shared driver behind claude-login / codex-login
     claude-login.ts    `claude auth login` / `auth status` / `auth logout`
     codex-login.ts     `codex login --device-auth` / `login status` / `logout`
+    account-order.ts   the order of a provider's accounts (Primary, Secondary, …), remembered by account in
+                       `cody-account-order.json`; only `listOmpCredentials` reads it
     omp-credentials.ts omp's stored credentials, read and removed through
                        bin/cody-omp-credentials.mjs (never agent.db directly);
                        feeds the per-account rows in lib/omp/provider-login.ts;
@@ -820,9 +838,10 @@ components/
     BackupsSection.tsx  the System hub's "Backups & undo" card: snapshot health
                         (`/api/snapshots`) and "Recently deleted" with Restore
                         (`/api/trash`). Highlight id `backups`
-    DiskSection.tsx     the System hub's "Disk space" card (`/api/disk`):
-                        meters, largest scratch folders, "Clean idle scratch
-                        now", idle-days setting. Highlight id `disk`
+    storage/            Settings › Storage (`panels/StoragePanel.tsx`): the meter
+                        and its tabs (Free up, Projects, Machines), quiet folders,
+                        chats, the automatic tidy's settings (`/api/disk/storage`,
+                        `/api/disk`; data and actions in `useStorage.ts`)
     MachinesSection.tsx the System hub's "Machines" card: rename this server,
                         add / edit / remove ssh machines (a removal answers with an
                         Undo toast that re-adds it), a Test button
@@ -839,7 +858,7 @@ components/
     MachinesSection.tsx (addition) per ssh machine a "Use as worker" switch, a "Check worker" button, the
                         facts it read and why a check failed; MachinesPanel.tsx shows a worker's running
                         jobs ("2 jobs running") and "Worker not ready"
-    ServicesSection.tsx, ReplayDataRow.tsx, engine/list-draft.ts, statistics/*, AskResultPanel.tsx,
+    ServicesSection.tsx, engine/list-draft.ts, statistics/*, AskResultPanel.tsx,
     NoticeActions.tsx, QuotaAutoSpend.tsx, ScheduleModelPicker.tsx, engine-crash-toast.ts: see the compact map in AGENTS.md
   ui/                 shared primitives: Dialog/Tooltip/Collapsible, fields, toast
 
@@ -966,7 +985,8 @@ bin/cody.js                      npm/launcher entry: starts the custom server (c
 bin/cody-options.js              CommonJS twin of lib/env.ts for the launcher, which runs before jiti exists
 bin/node-version.js              minimum Node version check shared by the launcher
 bin/port-availability.js         finds a free port / reports one in use for the launcher
-bin/cody-disk-usage.mjs          separate process: the disk scan behind Settings > System > Disk space > "What is using space"
+bin/cody-disk-usage.mjs          separate process: the disk scan behind Settings > Storage (and `measure <path>` before a delete)
+bin/cody-archive.mjs             moves a folder to the archive disk and back: compares every file, leaves a link, keeps the ledger
 bin/cody-engine-db.mjs           separate process: health check and guarded repair of omp's agent.db (never opened inside the server)
 bin/cody-omp-reset-credits.mjs   Bun bridge to omp's installed AuthStorage reset-credit API
 bin/cody-omp-unblock.mjs         Bun bridge that lifts omp's rate-limit block rows for ONE credential
@@ -1085,6 +1105,7 @@ lib/path-security.ts                 path allow-list checks for the file routes
 lib/pending-input.ts                 multi-question ask dialog input state
 lib/project-todo-types.ts            shapes and limits of the project To-do document
 lib/prompt-asset-index.ts            inventory of cached prompt commands (cody-direct-prompt-assets.json)
+lib/read-order.ts                    orders concurrent answers: an older one never replaces a newer one
 lib/queue-restore.ts                 restoring queued messages after Stop
 lib/reply-question.ts                does an assistant reply ask the user something (pauses the todo reminder)
 lib/request-security.ts              cross-site request guard for every route
@@ -1094,6 +1115,7 @@ lib/session-file-references.ts       server half of file references
 lib/session-history-page.ts          server-side history paging for session detail and context
 lib/session-parse-cache.ts           weight-bounded LRU for parsed sessions
 lib/session-path.ts                  session path helpers
+lib/session-run-watch.ts             the running set the sidebar hears, watched by the open chat
 lib/session-title.ts                 title sanitation and fallback title
 lib/session-transcript-cache.ts      per-session in-memory transcript cache (paint from cache on revisit)
 lib/session-usage.ts                 one place per-message usage becomes a session rollup
@@ -1122,6 +1144,7 @@ lib/time-zone-options.ts             time-zone choices for Settings
 lib/tool-command.ts                  what the engine recorded for one tool command
 lib/tool-preview.ts                  the one-line tool-card preview: relayed MCP calls as server · tool, never [object Object]
 lib/tool-preset-preference.ts        remembered restricted tool preset
+lib/trailing-run.ts                  one run per key at a time, plus one more for what was asked meanwhile
 lib/turn-height-estimate.ts          cheap height estimate for a chat turn wrapper
 lib/type-guards.ts                   shared type guards for untrusted JSON
 lib/web-auth.ts                      server-side CODY_PASSWORD check: constant-time HTTP Basic validation, fixed user "cody"

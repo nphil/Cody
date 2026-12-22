@@ -1,4 +1,5 @@
 import { execFile } from "child_process";
+import { lowPriorityCommand } from "../disk/walk";
 import { OMP_BIN_MISSING, resolveOmpBin } from "./omp-cli";
 
 /**
@@ -12,16 +13,17 @@ const ANSI_RE = /\x1B\[[0-9;]*m/g;
 
 export function runOmpCli(
   args: string[],
-  opts: { cwd?: string; timeout?: number } = {},
+  opts: { cwd?: string; timeout?: number; lowPriority?: boolean } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   const bin = resolveOmpBin();
   if (!bin) {
     return Promise.reject(new Error(OMP_BIN_MISSING));
   }
+  const command = opts.lowPriority ? lowPriorityCommand(bin, args) : { command: bin, args };
   return new Promise((resolve, reject) => {
     execFile(
-      bin,
-      args,
+      command.command,
+      command.args,
       {
         cwd: opts.cwd,
         timeout: opts.timeout ?? 60_000,

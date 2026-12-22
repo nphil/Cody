@@ -32,6 +32,8 @@ export interface WorkerLoad {
   pressure?: number;
   /** Processes the kernel killed for memory there since it started (its control group's count). */
   oomKills?: number;
+  /** Free space on the work root's disk, MB (read by the ssh probe only; live meters do not have it). */
+  diskFreeMB?: number;
 }
 
 /** One worker as the placement sees it. */
@@ -53,6 +55,8 @@ export interface WorkerCandidate {
   cooling?: "oom" | "pressure";
   /** The worker runs on the same machine as this server (same boot id): it competes with Cody for CPU and memory. */
   sameHost?: boolean;
+  /** Free space on its work disk, MB, from the newest probe; absent when never read. */
+  diskFreeMB?: number;
 }
 
 export interface PlacementRequest {
@@ -65,6 +69,8 @@ export interface PlacementRequest {
   needMB?: number | null;
   /** The job already ran out of memory on a worker with this much: only workers with more may take it. */
   minCapMB?: number | null;
+  /** The size of what is copied to the worker, MB: it has to fit beside the free-disk floor. */
+  copyMB?: number;
 }
 
 /** Why one worker cannot take the job now; a code plus the plain words used in messages. */

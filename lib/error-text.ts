@@ -100,7 +100,7 @@ const DISK_PATTERNS = [...DISK_QUOTA_PATTERNS, ...DISK_FULL_PATTERNS, DISK_GATE_
 const DISK_DETAILS: Record<"quota" | "full" | "refused", string> = {
   quota: "The server's disk quota is used up, so the agent could not save its work. Free some space, or ask the agent to delete its scratch files, then try again.",
   full: "The server's disk is full, so the agent could not save its work. Free some space, or ask the agent to delete its scratch files, then try again.",
-  refused: "The server's disk is almost full, so Cody is not starting new work. Free some space in Settings → System → Disk space, or ask a running agent to delete its scratch files.",
+  refused: "The server's disk is almost full, so Cody is not starting new work. Free some space in Settings → Storage, or ask a running agent to delete its scratch files.",
 };
 
 /** Cody's own disk message is longer than a provider's one-liner, and cutting it short would lose the half that says what to do. */

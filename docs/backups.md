@@ -33,8 +33,12 @@ at any time (written atomically):
     "state": "/data/agent",
     "projects": "/data/home",
     "trash": "/data/.cody-trash",
-    "other": ["/data/ssh", "/data/.tailscale_state"]
+    "other": ["/data/ssh", "/data/.tailscale_state"],
+    "archive": "/archive"
   },
+  "moved": [
+    { "from": "/data/home/Photos/raw", "to": "/archive/Photos/raw", "files": 812, "bytes": 8804682956, "date": "2026-12-22T22:10:00.000Z" }
+  ],
   "exclude": [
     { "path": "/data/agent/cody-data-scratch", "reason": "…" },
     { "path": "/data/home/**/node_modules", "reason": "…" },
@@ -49,6 +53,13 @@ How to apply it:
 
 - `roots` are what to back up. `trash` is throwaway (see below) and is listed
   only so it is not mistaken for data.
+- `roots.archive` is the archive disk as Cody sees it, there once folders were
+  moved to it (`docs/agents/disk.md`, "Moving a folder to the archive"). It is
+  another disk than `/data`, so it needs a backup of its own: what is on it is
+  usually the only copy.
+- `moved` lists those folders. At `from` there is a link to `to`, so the files
+  did not vanish (no mass-deletion alarm), and a search for the old path finds
+  the new one.
 - Each `exclude.path` is skipped. `**` matches any depth of folders;
   `/data/home/**/node_modules` means a `node_modules` folder anywhere under
   `/data/home`.

@@ -68,6 +68,22 @@ export type LogoutAnswer =
   | { ok: true; removed: boolean; providerRemoved: boolean; restarted: number; active: number }
   | { ok: false; notFound: boolean; message: string };
 
+/** Make one stored account its provider's Primary; null on success, else the reason in words. */
+export async function putPrimaryAccount(loginId: string, accountId: string): Promise<string | null> {
+  try {
+    const response = await fetch(`/api/auth/primary/${encodeURIComponent(loginId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId }),
+    });
+    if (response.ok) return null;
+    const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+    return body?.error || body?.code ? formatApiError(body) : `HTTP ${response.status}`;
+  } catch (failure) {
+    return failure instanceof Error ? failure.message : String(failure);
+  }
+}
+
 /** Provider-wide sign-out when `accountId` is omitted, else one account. */
 export async function postLogout(loginId: string, accountId?: string): Promise<LogoutAnswer> {
   try {

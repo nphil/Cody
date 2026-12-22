@@ -1,5 +1,6 @@
 import { metricsFrom, SampleStream } from "../machines/proc";
 import { checkWorkerFacts, type MachineMetrics, type WorkerFacts, type WorkerProblem } from "../machines/types";
+import { WIPE_FUNCTION } from "./remote";
 import { DEFAULT_WORK_ROOT, WORKER_FACTS_PATH, type WorkerLoad } from "./types";
 
 /**
@@ -32,7 +33,8 @@ const MIB = 1024 * 1024;
  *   removes the ones a crashed Cody left behind, older than 12 hours and not
  *   running, and tidies the warm caches jobs leave under `keep/` and
  *   `scratch/`: anything untouched for two weeks, and the oldest first when
- *   the disk is over 85% full; a cache used in the last hour is never taken);
+ *   the disk is over 85% full; a cache used in the last hour is never taken;
+ *   and it ends processes of jobs whose directory is already gone);
  *   `@MEM` the machine's boot id and its control group's memory (in use,
  *   limit, droppable cache, out-of-memory kills so far, and how much of the
  *   last ten seconds something waited on memory), each line empty when the
@@ -53,20 +55,25 @@ export function buildWorkerCheckCommand(
     `F=${factsPath}`,
     `R=${workRoot}`,
     '[ -r "$F" ] || { echo @NOFILE; exit 0; }',
+    WIPE_FUNCTION,
     'echo @FACTS; cat "$F"; echo',
     'echo @ROOT; if [ -d "$R" ] && [ -w "$R" ]; then echo yes; else echo no; fi',
     "echo @JOBS; n=0",
     'for d in "$R"/j-*; do [ -d "$d" ] || continue; p=$(cat "$d/.pid" 2>/dev/null); '
     + 'if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then n=$((n+1)); '
-    + 'elif [ -n "$(find "$d" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then rm -rf "$d"; fi; done',
+    + 'elif [ -n "$(find "$d" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then wipe "$d"; fi; done',
     "echo $n",
-    `for d in "$R"/keep/* "$R"/scratch/*; do [ -d "$d" ] || continue; [ -n "$(find "$d" -maxdepth 0 -mtime +${CACHE_MAX_AGE_DAYS} 2>/dev/null)" ] && rm -rf "$d"; done`,
+    // A job whose directory is gone has ended, however it ended: whatever still runs of it is a leftover.
+    'grep -aoHs "CODY_JOB_DIR=[^[:cntrl:]]*" /proc/[0-9]*/environ 2>/dev/null | while IFS=: read f v; do [ -d "${v#*=}" ] && continue; f=${f#/proc/}; kill -KILL "${f%/environ}" 2>/dev/null; done',
+    `for d in "$R"/keep/* "$R"/scratch/*; do [ -d "$d" ] || continue; [ -n "$(find "$d" -maxdepth 0 -mtime +${CACHE_MAX_AGE_DAYS} 2>/dev/null)" ] && wipe "$d"; done`,
     'u=$(df -P "$R" 2>/dev/null | tail -n 1); u=${u%%%*}; u=${u##* }',
     `if [ "\${u:-0}" -gt ${pressure} ] 2>/dev/null; then for d in $(ls -1dtr "$R"/keep/* "$R"/scratch/* 2>/dev/null); do `
-    + '[ -n "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue; rm -rf "$d"; '
+    + '[ -n "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue; wipe "$d"; '
     + 'u=$(df -P "$R" 2>/dev/null | tail -n 1); u=${u%%%*}; u=${u##* }; '
     + `[ "\${u:-100}" -le ${relief} ] && break; done; fi`,
     "echo @MEM; g=/sys/fs/cgroup",
+    // Free space after the cleanup above: `df -P` prints filesystem, total, used, available (1K blocks).
+    'df -Pk "$R" 2>/dev/null | tail -n 1 | { read d t u a x; echo "disk $a"; }',
     'echo "boot $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
     'echo "current $(cat $g/memory.current 2>/dev/null)"',
     'echo "max $(cat $g/memory.max 2>/dev/null)"',
@@ -116,7 +123,7 @@ export function loadFromMetrics(metrics: MachineMetrics): WorkerLoad {
 }
 
 /**
- * The `@MEM` lines as load fields. The limit counts only when it is a number
+ * The `@MEM` lines (memory, and the work disk's free space) as load fields. The limit counts only when it is a number
  * smaller than the machine's memory (a container's); `max` or a bigger one is
  * no limit of its own.
  */
@@ -135,6 +142,8 @@ export function memoryFromProbe(lines: readonly string[], memTotalBytes: number 
     memory.capUsedMB = Math.round(Math.max(0, current - (whole(value("inactive_file")) ?? 0)) / MIB);
   }
   if (oom !== null) memory.oomKills = oom;
+  const disk = whole(value("disk"));
+  if (disk !== null) memory.diskFreeMB = Math.floor(disk / 1024);
   if (/^\d+(?:\.\d+)?$/.test(psi)) memory.pressure = Number(psi);
   return memory;
 }

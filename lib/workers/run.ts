@@ -1,9 +1,11 @@
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ensureSessionScratch } from "../disk/scratch";
 import { estimateKey, gigabytes, killedForMemory } from "../machines/memory";
 import type { WorkerArch } from "../machines/types";
 import { DEFAULT_EXECUTE_TIMING, executeOnWorker, type ExecuteTiming } from "./execute";
+import { toolPaths } from "./commands";
 import { checkResultPaths, findOutsideDirs, listTreeFiles, relativeToCwd, resolveTree, type FileList, type OutsideDirs, type Tree } from "./files";
 import { describeReason, formatBytes, formatCount, formatDuration, lastLines } from "./format";
 import type { LocalFit, LocalRunOptions, LocalRunResult } from "./local";
@@ -88,6 +90,8 @@ export interface JobDeps {
   timing: JobTiming;
   now(): number;
   memory?: JobMemoryDeps;
+  /** Whether a path exists on this server (the real disk by default): only such toolchain paths are required of a worker. */
+  serverHas?(path: string): boolean;
 }
 
 /** What a job learns and reads about memory (memory-store.ts and memory-watch.ts in the server). */
@@ -155,6 +159,8 @@ class JobRun {
   /** The command's entry in the memory ledger, and what it needed lately (MB). */
   private readonly memoryKey: string;
   private readonly needMB: number | null;
+  /** Toolchain paths the command names that a worker must have (those inside the project are copied with it). */
+  private readonly needs: string[];
   private sink: OutputSink | null = null;
   private scratch: string | null | undefined;
   /** What the newest attempt on a worker did with the directories the project builds from outside itself. */
@@ -175,6 +181,9 @@ class JobRun {
     this.localFit = request.fallbackLocal ? deps.localFit(request) : { ok: false, why: "fallbackLocal is off" };
     this.memoryKey = estimateKey(tree.root, request.command);
     this.needMB = deps.memory?.needMB(this.memoryKey) ?? null;
+    const has = deps.serverHas ?? fs.existsSync;
+    const copiedRoots = [tree.root, ...outside.dirs.map((dir) => dir.path)];
+    this.needs = toolPaths(request.command, os.homedir()).filter((entry) => !copiedRoots.some((root) => entry === root || entry.startsWith(`${root}/`)) && has(entry));
     this.progress = new Progress({ emit: ctx.onProgress, tail: (count) => this.sink?.tail(count) ?? [] });
   }
 
@@ -201,7 +210,7 @@ class JobRun {
     for (;;) {
       this.progress.setStatus("Choosing a worker…");
       const acquired = await deps.scheduler.acquire(
-        { arch: request.arch, tools: request.tools, excluded: this.excluded, local: this.localAllowed(), needMB: this.needMB, minCapMB: this.minCapMB },
+        { arch: request.arch, tools: request.tools, excluded: this.excluded, local: this.localAllowed(), needMB: this.needMB, minCapMB: this.minCapMB, copyMB: Math.ceil((this.files.bytes + this.outside.dirs.reduce((sum, dir) => sum + dir.bytes, 0)) / MIB) },
         {
           signal: ctx.signal,
           onWaiting: (info) => {
@@ -302,6 +311,7 @@ class JobRun {
         ...(map ? { map } : {}),
         ...(outside.mounted.length > 0 ? { external: outside.mounted } : {}),
         ...(ctx.scratchDir ? { scratch: path.basename(ctx.scratchDir) } : {}),
+        needs: this.needs,
       }),
       token,
       timeoutMs: request.timeoutMs,
@@ -349,6 +359,13 @@ class JobRun {
             sink,
           ),
       };
+    }
+
+    const missing = execution.code === 97 ? new RegExp(`^@@cody-${token}-missing: (.*)$`, "m").exec(head) : null;
+    if (missing) {
+      // The command never started, so there is no output of it to show.
+      this.sink = null;
+      return { kind: "again", machineId: machine.id, rerun: false, note: `${name} does not have ${missing[1]}, which the command uses, so it was not run there.` };
     }
 
     // The command ended by itself with `execution.code`. What it needed is remembered (a run cut short says less, so it is not).

@@ -3,14 +3,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pruneCheckpointStore } from "../checkpoints";
-import type { EngineSession } from "../harness/types";
 import { getAgentDir, getSessionsDir } from "../omp/paths";
 import { asNumber, isRecord } from "../type-guards";
+import { readLiveSessions, type LiveSessions } from "./live-sessions";
 import { PathMentions, scanProcessUsage, type MentionRoot } from "./mentions";
 import { dataScratchDirFor, dataScratchRoot, listOrphanDataScratch, listSessionScratch, removeDataScratchDir, removeScratchDir, scratchRoot, type ScratchEntry } from "./scratch";
 import { readDiskSettings, type DiskSettings } from "./settings";
 import { readDiskAreas, type DiskArea } from "./status";
 import { collectSweepCandidates, readLivePids, sweepCandidates, type SweepPlan, type SweepReferences, type SweepRoot } from "./sweep";
+import { defaultTidyEnvironment, tidyStorage, type TidyEnvironment } from "./tidy";
 import { indexSessionFiles, lastActivityBySession, readTranscriptMentions, type SessionFile } from "./transcripts";
 import { measureTree } from "./walk";
 
@@ -23,7 +24,8 @@ import { measureTree } from "./walk";
  * 1. each chat's scratch dir (lib/disk/scratch.ts) idle for `scratchIdleDays`;
  * 2. the flat sweep of the system temp dir and `$HOME/tmp` (lib/disk/sweep.ts);
  * 3. undo snapshots past their age and size caps (lib/checkpoints.ts);
- * 4. if a disk is still over its budget, the scratch of the longest-idle chats
+ * 4. unused downloads and old build output (lib/disk/tidy.ts);
+ * 5. if a disk is still over its budget, the scratch of the longest-idle chats
  *    first.
  *
  * It runs an hour after the last one (lib/harness/housekeeping.ts), at boot,
@@ -34,7 +36,7 @@ import { measureTree } from "./walk";
 
 export type JanitorTrigger = "boot" | "hourly" | "manual";
 
-export type JanitorRemovalReason = "scratch-idle" | "scratch-orphan" | "scratch-budget" | "tmp-idle" | "home-tmp-idle" | "checkpoint";
+export type JanitorRemovalReason = "scratch-idle" | "scratch-orphan" | "scratch-budget" | "tmp-idle" | "home-tmp-idle" | "checkpoint" | "download-idle" | "build-idle";
 
 export interface JanitorRemoval {
   path: string;
@@ -69,17 +71,6 @@ export interface JanitorReport {
   errors: string[];
 }
 
-/** The chats whose engines are running now. */
-export interface LiveSessions {
-  /** Every id a running chat is known by. */
-  ids: Set<string>;
-  /** The folders they work in (their undo snapshots are kept). */
-  cwds: Set<string>;
-  /** The scratch dirs their engines run in. A chat continued under an id its
-   *  index entry never learned is still found by the dir it uses. */
-  dirs: Set<string>;
-}
-
 /** What the janitor reads from the machine. A test hands in stand-ins so it
  *  never touches the real temp dir or process table. */
 export interface JanitorEnvironment {
@@ -92,6 +83,8 @@ export interface JanitorEnvironment {
   /** null: the registry could not be read, so every chat counts as running. */
   liveSessions: () => LiveSessions | null;
   readAreas: () => DiskArea[];
+  /** Unused downloads and old build output (lib/disk/tidy.ts). */
+  tidy: TidyEnvironment;
 }
 
 export interface JanitorOptions {
@@ -124,8 +117,6 @@ const REPORT_FILE_NAME = "cody-janitor-report.json";
 declare global {
   /** One run at a time across the custom server and the request side, which hold separate module copies. */
   var __codyDiskJanitor: { running: Promise<JanitorReport> | null } | undefined;
-  /** The live-session registry lib/rpc-manager.ts keeps; read here without importing that module. */
-  var __ompSessions: Map<string, EngineSession> | undefined;
 }
 
 function errorText(error: unknown): string {
@@ -138,28 +129,6 @@ function deviceOf(target: string): number | null {
   } catch {
     return null;
   }
-}
-
-/**
- * The chats whose engines are running, read from the registry
- * lib/rpc-manager.ts keeps on `globalThis` (as lib/notifications/quota-watch.ts
- * does): loading that module into the custom server's own copy just to read a
- * Map would drag in the biggest import graph there is. A registry that was
- * never created means no chat was ever started; one that is not a Map is
- * unknown, and unknown means "everything is running".
- */
-export function readLiveSessions(): LiveSessions | null {
-  const registry = globalThis.__ompSessions;
-  const live: LiveSessions = { ids: new Set(), cwds: new Set(), dirs: new Set() };
-  if (registry === undefined) return live;
-  if (!(registry instanceof Map)) return null;
-  for (const [key, session] of registry) {
-    if (typeof key === "string") live.ids.add(key);
-    if (typeof session?.sessionId === "string" && session.sessionId !== "") live.ids.add(session.sessionId);
-    if (typeof session?.cwd === "string" && session.cwd !== "") live.cwds.add(path.resolve(session.cwd));
-    if (typeof session?.scratchDir === "string" && session.scratchDir !== "") live.dirs.add(path.resolve(session.scratchDir));
-  }
-  return live;
 }
 
 function defaultEnvironment(): JanitorEnvironment {
@@ -177,6 +146,7 @@ function defaultEnvironment(): JanitorEnvironment {
     sessionsDir: getSessionsDir(),
     liveSessions: readLiveSessions,
     readAreas: () => readDiskAreas(),
+    tidy: defaultTidyEnvironment(),
   };
 }
 
@@ -436,6 +406,8 @@ const REASONS: Record<string, true> = {
   "tmp-idle": true,
   "home-tmp-idle": true,
   checkpoint: true,
+  "download-idle": true,
+  "build-idle": true,
 };
 
 function isArea(value: unknown): value is DiskArea {
@@ -597,6 +569,19 @@ async function execute(options: JanitorOptions): Promise<JanitorReport> {
     for (const message of pruned.errors) note(run, message);
     checkpointBytes = pruned.totalBytes;
   });
+
+  await guarded(run, "Downloads and build output", () =>
+    tidyStorage({
+      now,
+      dryRun: run.dryRun,
+      deadline: run.deadline,
+      settings,
+      diskLevel: areasBefore.find((area) => area.id === "data")?.level ?? null,
+      env: env.tidy,
+      removed: (removal) => record(run, removal, deviceOf(removal.path) ?? deviceOf(path.dirname(removal.path))),
+      error: (message) => note(run, message),
+    }),
+  );
 
   await guarded(run, "Disk budget", () => relieveBudget(run, states, areasBefore));
 

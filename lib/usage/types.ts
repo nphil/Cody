@@ -135,10 +135,9 @@ export interface UsageAccount {
    * the engine reports neither. Distinct from `label`, which is display copy
    * built for the composer, not a stable identity. */
   identity: string | null;
-  /** omp's credential row id, when it can be resolved. It is creation order
-   * and it is what Settings numbers accounts by, so ordering on it is what
-   * keeps "Primary"/"Secondary" naming the SAME account in the composer and
-   * in Settings. Null when the engine reported no row for this account —
+  /** omp's credential row id, when it can be resolved: how an account is
+   * matched to the credential list, whose order is what "Primary"/"Secondary"
+   * mean everywhere. Null when the engine reported no row for this account —
    * such accounts sort last, after every identified one. */
   credentialId: number | null;
   /** Short human-facing name, e.g. "Anthropic" or "Openai Codex (work)". */

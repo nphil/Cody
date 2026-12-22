@@ -76,12 +76,13 @@ export interface ExecMap {
 
 /**
  * The script a mapped job runs in (inside its private user and mount
- * namespace): `sh -c` with eleven arguments: the job directory, the project
+ * namespace): `sh -c` with thirteen arguments: the job directory, the project
  * path, the anchor, the working directory (relative to the project), the work
  * root, the chat's scratch name, the project's cache id, `1` when a user and
  * mount namespace is in place, a note to print, the directories outside the
- * project it needs (space-separated, see {@link buildExecCommand}), and the
- * command. No single quotes in here: it is quoted twice on the way out.
+ * project it needs (space-separated, see {@link buildExecCommand}), the
+ * command, the server paths the command needs (space-separated) and the job's
+ * token. No single quotes in here: it is quoted twice on the way out.
  *
  * With a namespace it puts the worker's mirror of the anchor (`<work
  * root>/root<anchor>`, holding toolchains and caches at their server paths,
@@ -93,7 +94,11 @@ export interface ExecMap {
  * files in it (a directory that holds only empty directories counts as empty:
  * docker bind mounts leave such leftovers at the real paths); a read-only
  * directory (a worker that shows the server's own files read-only) may be
- * covered by the job's copy. Any step that fails
+ * covered by the job's copy. Inside the namespace the one user is `root`, whose
+ * passwd home (`/root`) it cannot write: the job sees an /etc/passwd whose root
+ * home is `$HOME`, because Java and Gradle take the home from there and not
+ * from `$HOME`. A needed path that is not there ends the job before the command
+ * with `@@cody-<token>-missing:` and exit 97. Any step that fails
  * leaves the command running in the plain job directory, with one line saying
  * why, so the agent knows its absolute paths do not resolve. Then: the chat's
  * persistent scratch, the worker's own `env.sh` (when it has no syntax error),
@@ -101,7 +106,7 @@ export interface ExecMap {
  * worker runs out of memory (`oom_score_adj` 1000).
  */
 const JOB_WRAPPER = [
-  "D=$1 M=$2 T=$3 R=$4 W=$5 K=$6 H=$7 NS=$8 NOTE=$9; shift 9; X=$1 C=$2",
+  "D=$1 M=$2 T=$3 R=$4 W=$5 K=$6 H=$7 NS=$8 NOTE=$9; shift 9; X=$1 C=$2 NEED=$3 MARK=$4",
   "{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null",
   // Empty means nothing but directories (find does not follow links; an error line counts as content): a job that ran
   // docker with bind mounts leaves empty directories at the real paths, and those must not stop later jobs.
@@ -151,13 +156,31 @@ const JOB_WRAPPER = [
   '    touch "$Z" 2>/dev/null',
   '    CODY_SCRATCH=$Z/tmp CODY_DATA_SCRATCH=$Z/data TMPDIR=$Z/tmp TMP=$Z/tmp TEMP=$Z/tmp',
   "    export CODY_SCRATCH CODY_DATA_SCRATCH TMPDIR TMP TEMP",
+  // What a job writes to a plain /tmp path lands in the same managed folder: it used to stay on the worker for good (21 GB on one of them).
+  '    [ "$ok" = 1 ] && [ "$NS" = 1 ] && chmod 1777 "$Z/tmp" 2>/dev/null && mount --bind "$Z/tmp" /tmp 2>/dev/null',
   "  fi",
   "fi",
   'if [ -r "$W/env.sh" ]; then',
   '  if sh -n "$W/env.sh" 2>/dev/null; then . "$W/env.sh"; else echo "[cody] $W/env.sh has a syntax error and was skipped"; fi',
   "fi",
+  'if [ "$ok" = 1 ] && [ "$NS" = 1 ] && [ -n "$HOME" ] && mkdir -p "$D-ext" 2>/dev/null; then',
+  '  sed "s|^\\(root:[^:]*:[^:]*:[^:]*:[^:]*:\\)[^:]*:|\\1$HOME:|" /etc/passwd > "$D-ext/.passwd" 2>/dev/null && mount --bind "$D-ext/.passwd" /etc/passwd 2>/dev/null',
+  "fi",
+  'miss=; for P in $NEED; do [ -e "$P" ] || [ -L "$P" ] || miss="$miss $P"; done',
+  'if [ -n "$miss" ]; then echo "@@cody-$MARK-missing:$miss"; exit 97; fi',
   'exec sh -c "$C"',
 ].join("\n");
+
+/**
+ * `reap <job directory>`: end every process of a job, found by the
+ * `CODY_JOB_DIR` each one inherits. Ending the job's process group is not
+ * enough: a browser, a Gradle daemon or anything else that starts its own
+ * session leaves it, and 120 browser processes of one finished job kept four
+ * cores of a worker busy for five days. A few rounds, because a process may
+ * fork while the list is read.
+ */
+export const REAP_FUNCTION = 'reap() { r=0; while [ "$r" -lt 5 ]; do l=$(grep -lsF "CODY_JOB_DIR=$1" /proc/[0-9]*/environ 2>/dev/null); [ -n "$l" ] || return 0; '
+  + 'for e in $l; do e=${e#/proc/}; kill -KILL "${e%/environ}" 2>/dev/null; done; r=$((r+1)); sleep 0.2 2>/dev/null || sleep 1; done; }';
 
 /** Two paths where one is the other or holds it. */
 function overlaps(a: string, b: string): boolean {
@@ -230,20 +253,23 @@ export function buildExecCommand(options: {
   scratch?: string;
   /** Server paths of directories outside the project the job needs, copied to `<directory>-ext<path>`. */
   external?: readonly string[];
+  /** Server paths the command needs (toolchains, virtualenvs): without one of them it does not start there. */
+  needs?: readonly string[];
 }): string {
   const dir = checkedDirectory(options.directory);
   const token = checkedToken(options.token);
   const scratch = options.scratch && SCRATCH_KEY.test(options.scratch) ? options.scratch : "";
   const { project, anchor, note } = placeProject(options.map);
   const external = mountableExternal(options.map, options.external ?? []);
-  const wrapped = Boolean(options.map) || scratch !== "";
+  const needs = (options.needs ?? []).filter(plainPath);
+  const wrapped = Boolean(options.map) || scratch !== "" || needs.length > 0;
   const workRoot = dir.slice(0, dir.lastIndexOf("/"));
   const launch = wrapped
     ? [
       ...(project ? ['U=; NS=0; if unshare --user --map-root-user --mount true >/dev/null 2>&1; then U="unshare --user --map-root-user --mount"; NS=1; fi'] : ["U=; NS=0"]),
-      `$S $N $U sh -c ${shQuote(JOB_WRAPPER)} cody-job "$D" ${[project, anchor, project ? options.cwdRel : "", workRoot, scratch, project ? createHash("sha1").update(project).digest("hex").slice(0, 16) : ""].map(shQuote).join(" ")} "$NS" ${shQuote(note)} ${shQuote(external.join(" "))} ${shQuote(options.command)} </dev/null 2>&1 3<&- &`,
+      `CODY_JOB_DIR="$D" $S $N $U sh -c ${shQuote(JOB_WRAPPER)} cody-job "$D" ${[project, anchor, project ? options.cwdRel : "", workRoot, scratch, project ? createHash("sha1").update(project).digest("hex").slice(0, 16) : ""].map(shQuote).join(" ")} "$NS" ${shQuote(note)} ${shQuote(external.join(" "))} ${shQuote(options.command)} ${shQuote(needs.join(" "))} ${token} </dev/null 2>&1 3<&- &`,
     ]
-    : [`$S $N sh -c ${shQuote('{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec sh -c "$0"')} ${shQuote(options.command)} </dev/null 2>&1 3<&- &`];
+    : [`CODY_JOB_DIR="$D" $S $N sh -c ${shQuote('{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec sh -c "$0"')} ${shQuote(options.command)} </dev/null 2>&1 3<&- &`];
   return wrap([
     "umask 077",
     `D=${dir}`,
@@ -253,10 +279,11 @@ export function buildExecCommand(options: {
     "exec 3<&0",
     "S=; command -v setsid >/dev/null 2>&1 && S=setsid",
     'N=; command -v nice >/dev/null 2>&1 && N="nice -n 19"',
+    REAP_FUNCTION,
     'E=/sys/fs/cgroup/memory.events; o=$(sed -n "s/^oom_kill //p" $E 2>/dev/null)',
     ...launch,
     "p=$!",
-    '( cat <&3 >/dev/null 2>&1; [ -e "$D/.done" ] && exit 0; kill -TERM -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 5; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null ) >/dev/null 2>&1 &',
+    '( cat <&3 >/dev/null 2>&1; [ -e "$D/.done" ] && exit 0; kill -TERM -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 5; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; reap "$D" ) >/dev/null 2>&1 &',
     "w=$!",
     "( m=0; while kill -0 $p 2>/dev/null; do t=$(cat /proc/[0-9]*/status 2>/dev/null | awk -v s=$p '/^Name:/{a=0} /^NSsid:/{a=($2==s)} /^VmRSS:/{if(a)r+=$2} END{print r+0}'); [ \"${t:-0}\" -gt \"$m\" ] 2>/dev/null && m=$t && echo $m > \"$D/.peak\"; sleep 2; done ) >/dev/null 2>&1 3<&- &",
     "q=$!",
@@ -264,6 +291,7 @@ export function buildExecCommand(options: {
     "rc=$?",
     ': > "$D/.done"',
     "kill -KILL -$p 2>/dev/null",
+    'reap "$D"',
     "kill $w $q 2>/dev/null",
     'k=$(sed -n "s/^oom_kill //p" $E 2>/dev/null)',
     'case "$o:$k" in *[!0-9:]*|:*|*:) k= ;; *) k=$((k-o)); [ "$k" -ge 0 ] || k= ;; esac',
@@ -297,6 +325,17 @@ export function buildCopyBackCommand(options: { directory: string; paths: readon
   ]);
 }
 
+/**
+ * `wipe <dir>`: delete a directory on a worker, or say it could not (status 1).
+ * A job that ran docker with bind mounts leaves files owned by root in it, which
+ * the ssh user cannot remove; where the worker has docker, a throwaway
+ * container (an image already there, no network) removes them as root. Written
+ * without single quotes, backslashes or `!` so the check command can carry it.
+ */
+export const WIPE_FUNCTION = 'wipe() { rm -rf "$1" 2>/dev/null; [ -e "$1" ] || return 0; command -v docker >/dev/null 2>&1 || return 1; '
+  + 'for i in $(docker image ls -q 2>/dev/null | head -n 4); do timeout 10 docker run --rm --pull never --network none --user 0 -v "$1:/leftover" --entrypoint find "$i" /leftover -mindepth 1 -delete >/dev/null 2>&1 && break; done; '
+  + 'rm -rf "$1" 2>/dev/null; [ -e "$1" ] || return 0; return 1; }';
+
 /** Delete the job directory (and the copies of outside directories next to it) once nothing of the job is alive (waiting a few seconds for a stopped one to go). */
 export function buildCleanupCommand(directory: string, workRoot: string): string {
   const dir = checkedDirectory(directory);
@@ -307,8 +346,9 @@ export function buildCleanupCommand(directory: string, workRoot: string): string
     `case "$D" in ${root}/j-*) ;; *) exit 98;; esac`,
     'p=$(cat "$D/.pid" 2>/dev/null); n=0',
     'while [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ "$n" -lt 15 ]; do sleep 1; n=$((n+1)); done',
-    'rm -rf "$D" "$D-ext"',
-    '[ ! -e "$D" ] && [ ! -e "$D-ext" ]',
+    WIPE_FUNCTION,
+    'wipe "$D"; a=$?; wipe "$D-ext"; b=$?',
+    '[ "$a" = 0 ] && [ "$b" = 0 ]',
   ]);
 }
 

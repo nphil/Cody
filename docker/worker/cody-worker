@@ -56,7 +56,7 @@ fi
 # Caches a build writes. Each one that exists in the server's home gets this worker's own writable copy, which
 # starts empty (a first build downloads what it needs once). Folders that also hold installed things (browsers,
 # models, `go install` tools) stay as the server's, read-only.
-OWN=".npm .bun/install .gradle .m2 .nuget .yarn .swiftpm/security .swiftpm/cache .cache/uv .cache/pip .cache/pypoetry .cache/pre-commit
+OWN=".npm .bun/install .local/share/kotlin .gradle .m2 .nuget .yarn .swiftpm/security .swiftpm/cache .cache/uv .cache/pip .cache/pypoetry .cache/pre-commit
 .cache/zig .cache/go-build .cache/node-gyp .cache/node .cache/yarn .cache/pnpm .cache/bun .cache/deno .cache/typescript
 .cache/esbuild .cache/sccache .cache/ccache .cache/clang .cache/clangd .cache/cargo-zigbuild .cache/matplotlib .cache/fontconfig
 .cache/mesa_shader_cache .cache/mesa_shader_cache_db .cache/org.swift.swiftpm .cache/org.swift.foundation.URLCache

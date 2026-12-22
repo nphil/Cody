@@ -41,8 +41,8 @@ export interface SignedOutAlert {
 }
 
 /**
- * Every row whose login has ended, in the order the rows came in (omp's list
- * is id-ascending). A row counts whatever its type: the cause is what says the
+ * Every row whose login has ended, in the order the rows came in (the owner's
+ * account order). A row counts whatever its type: the cause is what says the
  * login is over. Rows an owner removed or replaced never reach this list, and a
  * disabled row with some other cause (a deliberate logout) is not an ended login.
  */

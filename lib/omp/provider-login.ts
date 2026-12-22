@@ -18,7 +18,7 @@
  */
 import { homedir } from "os";
 import type { ProviderLoginAccount, ProviderLoginList, ProviderLoginSurface, ProviderLoginUi } from "../harness/types";
-import { listOmpCredentials, removeOmpCredential, removeOmpProvider, type OmpCredentialRemoval, type OmpCredentialRow, type OmpCredentialsSnapshot } from "../harness/omp-credentials";
+import { listOmpCredentials, makeOmpCredentialPrimary, removeOmpCredential, removeOmpProvider, type OmpCredentialRemoval, type OmpCredentialRow, type OmpCredentialsSnapshot } from "../harness/omp-credentials";
 import { claudeCreditsSlot } from "../claude-credits";
 import { invalidateModelsCache } from "../models-cache";
 import { accountBlockedUntil } from "../usage/block-scope";
@@ -117,6 +117,8 @@ export interface OmpProviderLoginDeps {
   listUsage?: () => Promise<{ accounts: UsageAccount[] }>;
   /** Remove exactly one stored credential. */
   removeCredential?: (provider: string, credentialId: number) => Promise<OmpCredentialRemoval>;
+  /** Put one stored credential first among its provider's. */
+  makePrimary?: (provider: string, credentialId: number) => Promise<boolean>;
   /** Remove every credential stored for a provider. */
   removeProvider?: (provider: string) => Promise<OmpCredentialRemoval>;
   /** The installed omp's bare version; decides which sign-ins are terminal-only. */
@@ -137,18 +139,18 @@ const defaultDeps: Required<OmpProviderLoginDeps> = {
   listCredentials: () => listOmpCredentials(),
   listUsage: () => getUsageSnapshot(),
   removeCredential: (provider, credentialId) => removeOmpCredential(provider, credentialId),
+  makePrimary: (provider, credentialId) => makeOmpCredentialPrimary(provider, credentialId),
   removeProvider: (provider) => removeOmpProvider(provider),
   engineVersion: () => getOmpVersion(),
 };
 
 /** Every credential stored for one provider, with the state omp reports for
  * it. With no conversation in scope, "in use" is the account that most
- * recently served a live request. `position` is the index in omp's own
- * id-ascending order. An account omp disabled itself (a failed token refresh)
+ * recently served a live request. `position` is the index in the owner's
+ * order (account-order.ts). An account omp disabled itself (a failed token refresh)
  * keeps its slot until it is removed, so it never renumbers its neighbours;
  * a REMOVED account is gone — the list never carries "deleted by user"
- * leftovers (bin/cody-omp-credentials.mjs) — and the ones after it move up,
- * exactly as omp's own usage report numbers them. */
+ * leftovers (bin/cody-omp-credentials.mjs) — and the ones after it move up. */
 function buildProviderAccounts(
   credentials: readonly OmpCredentialRow[],
   usageAccounts: readonly UsageAccount[],
@@ -342,16 +344,22 @@ export function createOmpProviderLogins(overrides: OmpProviderLoginDeps = {}): P
     return { removed: outcome.removed, count: outcome.count ?? 0 };
   }
 
-  async function removeAccount(providerId: string, accountId: string): Promise<{ removed: boolean; providerRemoved: boolean }> {
+  function credentialIdOf(accountId: string): number {
     const credentialId = Number(accountId);
     if (!Number.isSafeInteger(credentialId)) throw new Error(`"${accountId}" is not a valid account id.`);
-    const outcome = await deps.removeCredential(providerId, credentialId);
+    return credentialId;
+  }
+
+  async function removeAccount(providerId: string, accountId: string): Promise<{ removed: boolean; providerRemoved: boolean }> {
+    const outcome = await deps.removeCredential(providerId, credentialIdOf(accountId));
     if (outcome.code) throw new Error(outcome.message ?? `Cody could not remove that ${providerId} account.`);
     disposeUtilityRpc();
     return { removed: outcome.removed, providerRemoved: outcome.providerRemoved };
   }
 
-  return { list, login, logout, removeAccount };
+  const makeAccountPrimary = async (providerId: string, accountId: string) => deps.makePrimary(providerId, credentialIdOf(accountId));
+
+  return { list, login, logout, removeAccount, makeAccountPrimary };
 }
 
 export const ompProviderLogins: ProviderLoginSurface = createOmpProviderLogins();

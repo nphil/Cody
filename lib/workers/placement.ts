@@ -8,12 +8,12 @@ import type { Placement, PlacementRequest, Refusal, WorkerCandidate } from "./ty
  * Cody's jobs already run there) and this function only decides.
  *
  * A worker is eligible when it is a known, healthy worker of the right
- * architecture with the required tools and a free slot, (when it says
- * `onlyWhenIdle`) is quiet right now, and (after the job ran out of memory
- * somewhere) has more memory than that machine. Among those, in this order:
- * one with the memory the command needed lately free, one that is not short
- * of memory and did not just run out of it, the most free cores (a worker on
- * this server's own machine counts two fewer: it competes with Cody), the
+ * architecture with the required tools, enough free disk and a free slot, (when
+ * it says `onlyWhenIdle`) is quiet right now, and (after the job ran out of
+ * memory somewhere) has more memory than that machine. Among those, in this
+ * order: one that is not short of memory and did not just run out of it, one
+ * with the memory the command needed lately free, the most free cores (a worker
+ * on this server's own machine counts two fewer: it competes with Cody), the
  * fewest running jobs, the most free memory, then the name, so the same
  * inputs always give the same answer. Memory only orders the choices: when no
  * worker has what the command needed, or every one is short, the best of them
@@ -30,6 +30,8 @@ export const IDLE_CPU_PERCENT = 25;
 export const SAME_HOST_CORES = 2;
 /** A worker with less memory than this available takes no new job. */
 export const MIN_FREE_MEM_MB = 512;
+/** A worker whose work disk has less free than this (plus the job's copy) takes no new job: builds would fail with no space left. */
+export const MIN_FREE_DISK_MB = 3 * 1024;
 
 /** How busy the CPU is, 0–100: the reading when there is one, else the load average against the core count. */
 function busyPercent(candidate: WorkerCandidate): number | null {
@@ -96,6 +98,12 @@ function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refu
     const cap = memoryCapMB(candidate);
     if (cap !== null && cap <= request.minCapMB) return permanent(`it has ${megabytes(cap)} of memory, and the job already ran out of memory on a worker with ${megabytes(request.minCapMB)}`);
   }
+  const needDisk = MIN_FREE_DISK_MB + (request.copyMB ?? 0);
+  if (candidate.diskFreeMB !== undefined && candidate.diskFreeMB < needDisk) {
+    const why = `its work disk has only ${megabytes(candidate.diskFreeMB)} free (a job needs ${megabytes(needDisk)})`;
+    // Running jobs give their space back when they end; with none, only a cleanup by the owner helps.
+    return candidate.running > 0 ? busy(why) : permanent(why);
+  }
   if (candidate.running >= facts.slots) return busy(`all ${facts.slots} of its job slots are in use`);
   if (facts.onlyWhenIdle) {
     const percent = busyPercent(candidate);
@@ -109,10 +117,11 @@ function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refu
 
 /** Best first. */
 function compare(a: WorkerCandidate, b: WorkerCandidate, needMB: number | null | undefined): number {
-  const fit = Number(fits(b, needMB)) - Number(fits(a, needMB));
-  if (fit !== 0) return fit;
+  // A worker short of memory never beats a calm one, even one with less free than the command needed last time.
   const strain = Number(strained(a)) - Number(strained(b));
   if (strain !== 0) return strain;
+  const fit = Number(fits(b, needMB)) - Number(fits(a, needMB));
+  if (fit !== 0) return fit;
   const coresA = freeCores(a) - (a.sameHost ? SAME_HOST_CORES : 0);
   const coresB = freeCores(b) - (b.sameHost ? SAME_HOST_CORES : 0);
   const cores = Math.round(coresB * 10) - Math.round(coresA * 10);
@@ -137,7 +146,8 @@ export function place(candidates: readonly WorkerCandidate[], request: Placement
     const tight = !fits(best, request.needMB);
     const caveats: string[] = [];
     if (tight && request.needMB) {
-      caveats.push(`the last runs of this command needed about ${megabytes(request.needMB)} of memory and no worker had that much free (${best.label} had ${megabytes(freeMemoryMB(best) ?? 0)})`);
+      const who = open.some((candidate) => fits(candidate, request.needMB)) ? "no worker that was not short of memory" : "no worker";
+      caveats.push(`the last runs of this command needed about ${megabytes(request.needMB)} of memory and ${who} had that much free (${best.label} had ${megabytes(freeMemoryMB(best) ?? 0)})`);
     }
     if (strained(best)) {
       caveats.push(`${best.label} ${best.cooling === "oom" ? "ran out of memory a few minutes ago" : "is short of memory"}, and was still the best choice`);

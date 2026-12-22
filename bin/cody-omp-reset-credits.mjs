@@ -88,10 +88,9 @@ function normalizeAccounts(provider, raw) {
     } else if (credits.some((credit) => credit.usable === false) && !credits.some((credit) => credit.usable !== false)) {
       canRedeem = false;
     }
-    // `position` is omp's storage order among this provider's OAuth accounts —
-    // the order Cody names "Primary"/"Secondary" everywhere else.
-    const position = typeof account.position === "number" && Number.isSafeInteger(account.position) && account.position >= 0 ? account.position : index;
-    return [{ id, provider: provider.id, position, label: labelFor(provider, account, index), availableCount, canRedeem, credits, ...(error ? { error } : {}), ...(reason && !canRedeem ? { reason } : {}), _target: targetFor(account) }];
+    // The row id is how Cody finds the account in its own order (Primary, Secondary).
+    const target = targetFor(account);
+    return [{ id, provider: provider.id, ...(target.credentialId !== undefined ? { credentialId: target.credentialId } : {}), label: labelFor(provider, account, index), availableCount, canRedeem, credits, ...(error ? { error } : {}), ...(reason && !canRedeem ? { reason } : {}), _target: target }];
   });
 }
 async function loadStorage(packageRoot, agentDir) {
@@ -145,10 +144,12 @@ async function main() {
     // pins (Claude's `nextCreditId`, Codex's soonest-expiring), which is the
     // grant listed first, so any other grant is a changed offer. No usable
     // credential id, or a binary that cannot launch, keeps the direct call.
+    // Where the command takes a reset id (19.8.10+) it is always named: that
+    // engine refuses an account holding different kinds of reset without one.
     const credentialId = chosen._target.credentialId;
     if (typeof request.ompBin === "string" && request.ompBin && typeof credentialId === "number") {
       if (chosen.credits[0]?.id !== request.creditId) return emit({ type: "redeem", outcome: "error", code: "offer_changed", message: OUTCOME_MESSAGES.offer_changed });
-      const run = await runUsageReset({ ompBin: request.ompBin, provider: chosen.provider, credentialId, agentDir: request.agentDir });
+      const run = await runUsageReset({ ompBin: request.ompBin, provider: chosen.provider, credentialId, ...(request.namesCredit === true ? { creditId: request.creditId } : {}), agentDir: request.agentDir });
       if (run.started) return emit(run.frame);
     }
     try {

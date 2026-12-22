@@ -252,12 +252,6 @@ export type ServerDeliveryLedgerSnapshot =
 
 type EventListener = (event: AgentEvent) => void;
 
-interface CompactionResultLike {
-  summary?: string;
-  tokensBefore?: number;
-  estimatedTokensAfter?: number;
-}
-
 const IDLE_DESTROY_MS = 10 * 60 * 1000;
 const READY_TIMEOUT_MS = 120_000;
 /** How long a session's hardware tools stay published after its last device
@@ -944,16 +938,6 @@ export function resolveSpawnCwd(recordedCwd?: string | null): string {
   return homedir();
 }
 
-/** omp's CompactionResult has no estimatedTokensAfter; approximate it from the
- * summary so the compaction banner can show savings instead of "→ 0 tokens". */
-function patchEstimatedTokensAfter(result: unknown): void {
-  if (!result || typeof result !== "object") return;
-  const compaction = result as CompactionResultLike;
-  if (compaction.estimatedTokensAfter === undefined) {
-    compaction.estimatedTokensAfter = Math.round((compaction.summary?.length ?? 0) / 4);
-  }
-}
-
 /** Layer this conversation's model preset (lib/model-presets) over the
  * launch profile. The preset overlay goes AFTER the prompt-profile overlay —
  * they set disjoint keys — and before Local-only, which replaces the launch
@@ -1422,6 +1406,16 @@ export class AgentSessionWrapper {
   }
 
   private inFlightReads = new Map<string, Promise<unknown>>();
+
+  /** Bumped when the engine rewrites its context: a state read out at that moment describes the old one. */
+  private contextGeneration = 0;
+
+  /** A compaction ended: neither the cached state nor a read already on the pipe may answer with the old fill. */
+  private forgetContextFill(): void {
+    this.contextGeneration += 1;
+    this.inFlightReads.delete("get_state");
+    if (this._lastKnownState) this._lastKnownState = { ...this._lastKnownState, contextUsage: null };
+  }
 
   /** One outstanding copy of a COALESCED_READS command at a time. */
   private coalescedRead<T>(type: string): Promise<T> {
@@ -2313,9 +2307,7 @@ export class AgentSessionWrapper {
         break;
       case "auto_compaction_end":
         this.compacting = false;
-        // Same patch the manual `compact` path applies — the client reads
-        // event.result.estimatedTokensAfter for the banner.
-        patchEstimatedTokensAfter(event.result);
+        this.forgetContextFill();
         invalidateSessionListCache();
         this.getPlanKeeper()?.notifyListRebuilt();
         break;
@@ -2328,7 +2320,7 @@ export class AgentSessionWrapper {
         break;
       case "manual_compaction_end":
         this.compacting = false;
-        patchEstimatedTokensAfter(event.result);
+        this.forgetContextFill();
         invalidateSessionListCache();
         this.getPlanKeeper()?.notifyListRebuilt();
         break;
@@ -4177,8 +4169,12 @@ export class AgentSessionWrapper {
       }
 
       case "get_state": {
+        const generation = this.contextGeneration;
         const state = await this.coalescedRead<RpcSessionState>("get_state");
-        return this.buildWebState(state);
+        const webState = this.buildWebState(state);
+        // buildWebState cached this very object, so the cache forgets it too.
+        if (generation !== this.contextGeneration) webState.contextUsage = null;
+        return webState;
       }
 
       case "btw": {
@@ -4320,12 +4316,10 @@ export class AgentSessionWrapper {
             this.compacting = true;
             notifyRunningChange();
             try {
-              const result = await this.proc.sendCommand<CompactionResultLike>({
+              return await this.proc.sendCommand({
                 type: "compact",
                 ...(command.customInstructions ? { customInstructions: command.customInstructions } : {}),
               });
-              patchEstimatedTokensAfter(result);
-              return result;
             } finally {
               this.compacting = false;
             }
@@ -4871,6 +4865,15 @@ export function notifyRunningChange({ refreshSessionList = false }: { refreshSes
   for (const listener of getRunningListeners()) {
     try { listener(update); } catch { /* ignore listener errors */ }
   }
+}
+
+/**
+ * The chat or project list was changed over HTTP (renamed, deleted, archived, imported, added, hidden), where no engine
+ * event announces it: drop the cached list and tell every open sidebar to read it again, on this device and the others.
+ */
+export function announceSessionListChange(): void {
+  invalidateSessionListCache();
+  notifyRunningChange({ refreshSessionList: true });
 }
 
 /**

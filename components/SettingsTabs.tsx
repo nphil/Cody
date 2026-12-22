@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * Every id Settings can be opened with. The nine HUB ids (accounts, general,
- * notifications, forge, providers, models, engine, extensions, system) are the
+ * Every id Settings can be opened with. The ten HUB ids (accounts, general,
+ * notifications, forge, providers, models, engine, extensions, storage, system) are the
  * sections `components/settings/registry.ts` renders.
  */
 export type SettingsTab =
@@ -14,6 +14,7 @@ export type SettingsTab =
   | "providers"
   | "engine"
   | "extensions"
+  | "storage"
   | "system";
 
 /**

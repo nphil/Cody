@@ -13,6 +13,12 @@
 // Helpers without a shell (read-only scouts and reviewers) are refused: the
 // tool runs commands, so it must not be a way around their missing `bash`.
 //
+// Gate: once a turn starts on a struggling server, ONE `tool_call` handler
+// refuses a whole build or whole test suite (lib/workers/commands.ts) before it
+// runs, when a worker is on, and hands back the run_on_worker call to make.
+// The nudge below was advice after the fact and was ignored; on a calm server
+// nothing is refused, and CODY_RUN_HERE=1 runs a command here anyway.
+//
 // Just-in-time nudge (lib/workers/nudge.ts): ONE `tool_result` handler adds a
 // single line to the result of a heavy local `bash`/`eval` command, at most
 // once per agent per 10 minutes, and only when a worker is switched on. It
@@ -36,7 +42,8 @@ import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { currentPressureReason } from "../../machines/psi";
 import { RUN_ON_WORKER_TOOL } from "../../workers/definition";
-import { createNudge, isHeavyCommand, isWholeBuild, nudgeLine, shellTextOf, type NudgeDeps } from "../../workers/nudge";
+import { wholeJob } from "../../workers/commands";
+import { createNudge, isHeavyCommand, isWholeBuild, nudgeLine, refusalText, shellTextOf, type NudgeDeps } from "../../workers/nudge";
 
 // -- what the extension needs from omp (a structural subset, so tests can fake it) --
 
@@ -58,13 +65,14 @@ interface ToolDefinition {
   approval: "read" | "write" | "exec";
   execute(toolCallId: string, params: unknown, signal: AbortSignal | undefined, onUpdate: Update | undefined, ctx: Context): Promise<ToolResult>;
 }
-type NudgeContext = { agent?: { id?: string } };
+type NudgeContext = { agent?: { id?: string }; cwd?: string };
 export interface OmpApi {
   registerTool(tool: ToolDefinition): void;
   getActiveTools(): string[];
   on(event: "before_agent_start" | "turn_start", handler: () => void): void;
   on(event: "tool_execution_start", handler: (event: { toolName?: string; args?: unknown }) => Promise<void>): void;
   on(event: "before_subagent_spawn", handler: () => Promise<undefined>): void;
+  on(event: "tool_call", handler: (event: { toolName?: string; input?: unknown }, ctx: NudgeContext) => Promise<{ block: true; reason: string } | undefined>): void;
   on(event: "tool_result", handler: (event: { toolName?: string; input?: unknown }, ctx: NudgeContext) => Promise<{ additionalContext: string } | undefined>): void;
 }
 
@@ -169,6 +177,21 @@ function offerNudge(pi: OmpApi, deps: Deps): void {
   const reading = deps.load ?? REAL_LOAD;
   const nudge = createNudge(reading);
   let hooked = false;
+  let gated = false;
+  /** The gate: on a struggling server a whole build or suite does not start here. */
+  const gate = (): void => {
+    if (gated) return;
+    gated = true;
+    pi.on("tool_call", async (event, ctx) => {
+      if (event.toolName !== "bash") return undefined;
+      const input = (event.input ?? {}) as { command?: unknown; cwd?: unknown };
+      const job = typeof input.command === "string" ? wholeJob(input.command) : null;
+      const strain = job ? nudge.strain() : null;
+      if (!job || !strain) return undefined;
+      if (!pi.getActiveTools().includes(RUN_ON_WORKER_TOOL.name) || !(await workerExists(deps))) return undefined;
+      return { block: true, reason: refusalText(job, strain, typeof input.cwd === "string" ? input.cwd : ctx.cwd) };
+    });
+  };
   const hook = (): void => {
     if (hooked) return;
     hooked = true;
@@ -185,7 +208,9 @@ function offerNudge(pi: OmpApi, deps: Deps): void {
     });
   };
   const hookIfStrained = (): void => {
-    if (!hooked && nudge.strain()) hook();
+    if ((hooked && gated) || !nudge.strain()) return;
+    hook();
+    gate();
   };
   pi.on("before_agent_start", hookIfStrained);
   // A turn that runs for hours sees no new prompt: this is where a server that gets busy during it is noticed.

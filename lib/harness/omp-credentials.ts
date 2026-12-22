@@ -6,6 +6,7 @@ import { readEnv } from "../env";
 import { getAgentDir } from "../omp/paths";
 import { findOmpPackageRoot } from "../omp/package-source";
 import { resolveOmpBin } from "../omp/omp-cli";
+import { applyAccountOrder, readAccountOrder, withAccountFirst, writeAccountOrder } from "./account-order";
 
 /** One unexpired rate-limit block on a credential. `scope` is omp's
  *  `blockScope` ('' = the whole account; omp 18.19+ also scopes a block to a
@@ -33,6 +34,7 @@ export interface OmpCredentialRow {
   pinHash: string | null;
 }
 /** `stale`: the rows are the last successful read, returned because the latest one failed (`reason` says why). */
+/** `credentials` come in the owner's order (lib/harness/account-order.ts): a provider's first row is its Primary account. */
 export interface OmpCredentialsSnapshot { available: boolean; credentials: OmpCredentialRow[]; reason?: string; stale?: boolean; }
 /** `count` (provider-wide removal only): how many stored accounts that signed out. */
 export interface OmpCredentialRemoval { removed: boolean; providerRemoved: boolean; count?: number; code?: string; message?: string; }
@@ -152,7 +154,26 @@ export async function listOmpCredentials(deps: OmpCredentialBridgeDeps = {}): Pr
   if (unavailable || !packageRoot) return unavailableOmpCredentials(unavailable ?? "OMP's installed package source is unavailable; account management is unsupported by this installation.");
   const agentDir = deps.agentDir?.() ?? getAgentDir();
   const frame = await invoke({ operation: "list", packageRoot, agentDir }, deps);
-  return normalizeList(frame);
+  const snapshot = normalizeList(frame);
+  if (!snapshot.available) return snapshot;
+  const remembered = readAccountOrder(agentDir);
+  const { rows, order } = applyAccountOrder(snapshot.credentials, remembered);
+  if (order !== remembered) {
+    // An order that cannot be saved is worked out again on the next read.
+    try { writeAccountOrder(agentDir, order); } catch { /* full or read-only disk */ }
+  }
+  return { ...snapshot, credentials: rows };
+}
+
+/** Make one stored account its provider's Primary. False when it is no longer stored. */
+export async function makeOmpCredentialPrimary(provider: string, credentialId: number, deps: OmpCredentialBridgeDeps = {}): Promise<boolean> {
+  const snapshot = await listOmpCredentials(deps);
+  if (!snapshot.available) throw new Error(snapshot.reason ?? "Account list is unavailable.");
+  const row = snapshot.credentials.find((entry) => entry.provider === provider && entry.id === credentialId);
+  if (!row) return false;
+  const agentDir = deps.agentDir?.() ?? getAgentDir();
+  writeAccountOrder(agentDir, withAccountFirst(snapshot.credentials, readAccountOrder(agentDir), row));
+  return true;
 }
 
 /** A transient helper failure must not drop block information for long: past

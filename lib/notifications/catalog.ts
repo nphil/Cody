@@ -23,6 +23,7 @@ export const NOTIFICATION_EVENT_IDS = [
   "accountSignedOut",
   "engineDbDamaged",
   "memoryHigh",
+  "workerDiskLow",
 ] as const;
 
 export type NotificationEventId = (typeof NOTIFICATION_EVENT_IDS)[number];
@@ -161,6 +162,15 @@ export const NOTIFICATION_EVENTS: readonly NotificationEventSpec[] = [
     scope: "account",
     defaultEnabled: true,
     defaultPriority: 4,
+  },
+  {
+    id: "workerDiskLow",
+    group: "problems",
+    label: "Worker disk nearly full",
+    description: "A build worker has too little free disk, so Cody sends it no new jobs. Once until it has room again.",
+    scope: "account",
+    defaultEnabled: true,
+    defaultPriority: 3,
   },
 ];
 

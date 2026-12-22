@@ -10,11 +10,12 @@
  */
 import dynamic from "next/dynamic";
 import { createElement, type ComponentType, type CSSProperties } from "react";
-import { Bell, Cable, Cpu, GitBranch, KeyRound, RefreshCw, Settings2, SlidersHorizontal, UserRound } from "lucide-react";
+import { Bell, Cable, Cpu, GitBranch, HardDrive, KeyRound, RefreshCw, Settings2, SlidersHorizontal, UserRound } from "lucide-react";
+import { formatBytes } from "@/lib/format-bytes";
 import { isSubscriptionLogin } from "@/lib/provider-directory";
 import type { ActiveEngineInfo, EngineCapabilities, SettingsTab } from "../SettingsTabs";
 
-export type SettingsSectionId = "accounts" | "general" | "notifications" | "forge" | "providers" | "models" | "engine" | "extensions" | "system";
+export type SettingsSectionId = "accounts" | "general" | "notifications" | "forge" | "providers" | "models" | "engine" | "extensions" | "storage" | "system";
 
 /** Eyebrow the row sits under: "You" (the human's own things), the active
  * engine's short name (its providers, models, behavior, extensions)
@@ -82,6 +83,7 @@ const ProvidersPanel = dynamic(() => import("./panels/ProvidersPanel").then((m) 
 const ModelsPanel = dynamic(() => import("./panels/ModelsPanel").then((m) => m.ModelsPanel), { loading: PanelLoading });
 const EnginePanel = dynamic(() => import("./panels/EnginePanel").then((m) => m.EnginePanel), { loading: PanelLoading });
 const ExtensionsPanel = dynamic(() => import("./panels/ExtensionsPanel").then((m) => m.ExtensionsPanel), { loading: PanelLoading });
+const StoragePanel = dynamic(() => import("./panels/StoragePanel").then((m) => m.StoragePanel), { loading: PanelLoading });
 const SystemPanel = dynamic(() => import("./panels/SystemPanel").then((m) => m.SystemPanel), { loading: PanelLoading });
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -271,6 +273,27 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
       return parts.length > 0 ? { text: parts.join(" · ") } : null;
     },
     panel: ExtensionsPanel,
+  },
+  {
+    id: "storage",
+    label: "Storage",
+    group: "server",
+    Icon: HardDrive,
+    phoneOrder: 5.5,
+    subViews: [
+      { id: "free", label: "Free up" },
+      { id: "projects", label: "Projects" },
+      { id: "machines", label: "Machines" },
+    ],
+    // The meters only: the overview behind the hub is for administrators.
+    statusRoutes: ["/api/disk"],
+    statusLine: ({ routes }) => {
+      const areas = asRecord(routes["/api/disk"])?.areas;
+      const disk = Array.isArray(areas) ? asRecord(areas.map(asRecord).find((area) => area?.id === "data") ?? areas[0]) : null;
+      if (typeof disk?.availableBytes !== "number") return null;
+      return { text: `${formatBytes(disk.availableBytes)} free`, tone: disk.level === "ok" ? "muted" : "warn" };
+    },
+    panel: StoragePanel,
   },
   {
     id: "system",

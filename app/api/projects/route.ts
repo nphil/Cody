@@ -4,6 +4,7 @@ import { comparableProjectPath } from "@/lib/comparable-path";
 import { allowFileRoot } from "@/lib/file-access";
 import { getHarness } from "@/lib/harness";
 import { listEngineSessions } from "@/lib/harness/engine-sessions";
+import { announceSessionListChange } from "@/lib/rpc-manager";
 import {
   hideProject,
   loadProjectRegistry,
@@ -64,6 +65,7 @@ export async function POST(req: Request) {
     const next = upsertProject(registry, projectRoot);
     saveProjectRegistry(next);
     allowFileRoot(projectRoot);
+    announceSessionListChange();
 
     const entry = next.projects.find((p) => comparableProjectPath(p.path) === comparableProjectPath(projectRoot))!;
     return NextResponse.json({ project: { path: entry.path, addedAt: entry.addedAt } satisfies ManagedProject });
@@ -89,6 +91,7 @@ export async function DELETE(req: Request) {
     const { projectRoot } = await resolveProject(cwd);
     const registry = loadProjectRegistry();
     saveProjectRegistry(hideProject(registry, projectRoot));
+    announceSessionListChange();
     return NextResponse.json({ success: true });
   } catch (error) {
     return apiErrorResponse(error);

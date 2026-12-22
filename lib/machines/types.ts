@@ -149,12 +149,12 @@ export type WorkerProblem = (typeof WORKER_PROBLEMS)[number];
  * (HTTP 200 either way). `detail` is ssh's or the file's own first line of
  * complaint, for the person who can read it. */
 export type WorkerCheckResult =
-  | { ok: true; facts: WorkerFacts; ms: number; at: number }
+  | { ok: true; facts: WorkerFacts; ms: number; at: number; diskFreeMB?: number; diskLow?: true }
   | { ok: false; reason: MachineReason | WorkerProblem; detail: string; at: number };
 
 /** The newest check of a worker, as `GET /api/machines` reports it. */
 export type WorkerCheckSummary =
-  | { ok: true; at: number }
+  | { ok: true; at: number; diskFreeMB?: number; diskLow?: true }
   | { ok: false; reason: MachineReason | WorkerProblem; at: number };
 
 /** What the live stream says about a worker. `jobs` is how many of Cody's jobs
@@ -338,14 +338,17 @@ export interface MachinesPayload {
   workerChecks?: Record<string, WorkerCheckSummary>;
 }
 
-/** `PUT /api/machines`. A field left out is left alone. `machines` is the whole
- * ssh list as it should be afterwards: an entry whose `id` is a saved machine
- * keeps that machine (and its place in the stream), one without is added, and a
- * saved machine missing from the list is removed. An entry's `worker` left out
- * keeps the machine's current setting. */
+/** `PUT /api/machines`: one change to the saved list, applied to the list as it
+ * is now. It names the machine it changes, never the whole list, so an out-of-date
+ * page cannot drop a machine it does not know. A field left out is left alone. */
 export interface MachinesUpdate {
   localName?: string;
-  machines?: Array<{ id?: string; name: string; destination: string; worker?: boolean }>;
+  /** Append a machine (its id is minted). */
+  add?: { name: string; destination: string; worker?: boolean };
+  /** Edit the machine with `id`; a field left out keeps its value. */
+  change?: { id: string; name?: string; destination?: string; worker?: boolean };
+  /** Remove the machine with this id. The only way a machine leaves the list. */
+  remove?: string;
 }
 
 /** `POST /api/machines/test` `{destination}`: one real sample, answered with

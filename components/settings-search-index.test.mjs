@@ -50,6 +50,7 @@ const PANEL_TABS = {
   "ModelsPanel.tsx": "models",
   "EnginePanel.tsx": "engine",
   "ExtensionsPanel.tsx": "extensions",
+  "StoragePanel.tsx": "storage",
   "SystemPanel.tsx": "system",
 };
 

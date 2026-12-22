@@ -443,17 +443,19 @@ open too.
   worker" switch, a boolean), `workerFacts` (only on a worker: what its
   `/etc/cody-worker.json` said at the last good check, `{name, arch, cpus,
   memMB, slots, tools, onlyWhenIdle}`, or null before one) and `workerChecks`
-  (`{<machine id>: {ok:true, at} | {ok:false, reason, at}}`, the newest check of
-  each worker since the server started; not saved). `sshAvailable` is false
+  (`{<machine id>: {ok:true, at, diskFreeMB?, diskLow?} | {ok:false, reason, at}}`,
+  the newest check of each worker since the server started; not saved;
+  `diskLow` = too little free disk for new jobs). `sshAvailable` is false
   when the server has no `ssh` program.
-- `PUT /api/machines` — admin only. `{localName?, machines?}`; a field left out
-  is left alone. `machines` is the whole ssh list as it should be afterwards:
-  an entry with the `id` of a saved machine keeps it, one without is added, a
-  saved machine missing from the list is removed. An entry may carry `worker`
-  (boolean: switch "Use as worker" on or off); left out, the machine keeps its
-  setting, and a machine's saved facts are dropped when its destination changes.
-  Answers like `GET`. Anything invalid is `400 {error, code}` and nothing is
-  saved: `machine_name_required`
+- `PUT /api/machines` — admin only. `{localName?, add?, change?, remove?}`: one
+  change that names the machine it changes, applied to the list as it is now; a
+  field left out is left alone. `add` is `{name, destination, worker?}`;
+  `change` is `{id, name?, destination?, worker?}` (`worker` is the "Use as
+  worker" switch; saved facts are dropped when the destination changes); `remove`
+  is a machine id, and the only way a machine leaves the list. The list itself is
+  never sent: a `machines` field (a page loaded before this) or a `change` of an
+  id that is gone is `400 machine_unknown`. Answers like `GET`. Anything invalid
+  is `400 {error, code}` and nothing is saved: `machine_name_required`
   / `_too_long` / `_invalid`, `machine_destination_required` / `_too_long` /
   `_invalid` (letters, digits and `. _ - : @` only, one optional `user@`),
   `machine_duplicate_name`, `machine_duplicate_destination`,
@@ -466,6 +468,17 @@ open too.
   dropped failed not_linux`; `detail` is ssh's own first line). `400
   machine_destination_*` for a bad destination, `429 machine_test_busy` while
   two tests are already running.
+- `GET /api/machines/storage` — admin only (anyone, on an open instance). The
+  disks of the machines used as workers, read over ssh and reused for a minute:
+  `{machines: [{id, name, totalBytes, availableBytes, systemAvailableBytes,
+  clearableBytes, jobs, clearing, error?}], measuredAt}`. `clearableBytes` is
+  what finished jobs left behind; `systemAvailableBytes` is set only when a
+  separate system disk is nearly full; a worker that does not answer has
+  `error` and null sizes.
+- `POST /api/machines/storage` `{id}` — same access. Removes those leftovers on
+  one worker (never a running job's) and answers `{freedBytes}`. `404
+  machine_unknown`, `409 busy` while it is being cleared, `502 failed` with the
+  reason, `400 invalid_request`. Body ≤ 1 KB.
 - `POST /api/machines/worker-check` `{id}` — admin only. `id` is a saved ssh
   machine (its address comes from the server, never from the request). Reads the
   machine's `/etc/cody-worker.json` over ssh once and, on success, keeps the
@@ -1437,7 +1450,7 @@ data: {"type":"done","text":"<full text>","model":"<provider>/<id>","cached":fal
   instance data dir (`cody-distill/<sessionId>.json`, 400 entries) and is
   replayed as a single `done` with `"cached":true`.
 
-## `/api/auth/providers`, `/api/auth/login/{provider}`, `/api/auth/logout/{provider}` — Incidental
+## `/api/auth/providers`, `/api/auth/login/{provider}`, `/api/auth/logout/{provider}`, `/api/auth/primary/{provider}` — Incidental
 
 Provider SIGN-IN with the active engine's own login (a Claude Pro/Max or
 ChatGPT subscription, Nous Portal, …) — unrelated to Cody accounts, do not
@@ -1462,6 +1475,12 @@ the credential is shared by every user's sessions.
   `progress {message}`, then `success`, `error {message}` or `cancelled`.
   `POST /api/auth/login/{provider}` with `{"token","code"}` hands the pasted
   value back; a value posted before the engine asks is held for it.
+- `PUT /api/auth/primary/{provider}` (admin-only) with `{"accountId"}` puts
+  that account first in the provider's order, which is what every surface
+  calls "Primary" → `{"ok":true,"provider","accountId"}`. It never changes
+  which account the engine uses and restarts nothing. `404 not_found` for an
+  id that is no longer stored; `400 unsupported` for an engine with one
+  account per provider.
 - `POST /api/auth/logout/{provider}` → `{"ok":true,"provider","removed"?,
   "count"?,"restarted","active"}`; `400 unsupported` for an engine whose only
   logout is interactive. `removed:false` means nothing was stored for that
@@ -1736,11 +1755,9 @@ Every route under `app/api/` is listed in this document (a test, `lib/docs-drift
 | `/api/devices/trust` | GET, PUT, DELETE | devices the agent may control without asking again; a bearer credential cannot grant trust |
 | `/api/devices/wireless` | GET, POST | wireless (ADB) pairing service. GET `?sessionId=` is that chat's page snapshot. POST `{action}`: `pair` (host, ports and the pairing code travel only in this body), `connect`, `disconnect`, `forget`, or `root` with `decision: approve\|deny` for a pending request. Pairing needs a direct loopback or pinned HTTPS origin |
 | `/api/devices/wireless/shell` | POST | `{sessionId, selectionId, command, rootCapableConfirmed}`: run one exact shell command a person approved in Devices on the selected paired device |
-| `/api/disk` | GET, POST, PUT | GET: disk state for any signed-in person (a member sees only titles of chats they may open; the removed-paths list is admin-only). POST runs the janitor and PUT sets its settings: admin, or anyone on an instance with no accounts |
-| `/api/disk/usage` | GET, POST | `?volume=data\|tmp` newest "what is using space" scan; POST starts one (admin) |
+| `/api/disk` | GET, POST, PUT | GET: disk state and janitor settings for any signed-in person (the removed-paths list is admin-only). POST runs the janitor and PUT sets its settings: admin, or anyone on an instance with no accounts |
+| `/api/disk/storage` | GET, POST | Settings › Storage (admin or open instance). GET: parts of the bar, what can be freed, quiet folders, projects, from the last scan (`lib/disk/storage-types.ts`). POST `{action}`: `scan` (503 when this server cannot), `free` (`paths`, `groups`; 202, 409 while one is going), `removePreview` / `remove` (`path`; one of your own folders to the trash) |
 | `/api/disk/chats` | GET | biggest / longest-untouched chat transcripts (admin) |
-| `/api/disk/blobs` | GET, POST | preview / run the engine's unreferenced-blob sweep (admin) |
-| `/api/disk/replay-data` | GET, POST | preview / free replay data (thinking signatures, cached replies) kept in idle chats (admin) |
 | `/api/engine-db` | GET, POST | health of omp's own database, last check and repair (admin) |
 | `/api/engines/per-chat` | GET, POST | engines that run a single chat beside the active engine (Antigravity, Claude Code, Codex): list installed or not, install/remove |
 | `/api/engines/antigravity/approvals` | GET, PUT | how much Antigravity asks before it acts (`agentMode`, `toolPermission` in agy's settings only) |

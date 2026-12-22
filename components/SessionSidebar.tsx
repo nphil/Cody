@@ -25,6 +25,8 @@ import { engineScopedKey, STORAGE_KEYS } from "@/lib/storage-keys";
 import { EMPTY_ID_SET } from "@/lib/sidebar-prefs";
 import { openLiveStream, type LiveStream } from "@/lib/live-stream";
 import { SHOW_IN_FILES_EVENT } from "@/lib/show-in-files";
+import { publishRunningSessions } from "@/lib/session-run-watch";
+import { ReadOrder } from "@/lib/read-order";
 import { OMP_ENGINE_ID, type ActiveEngineInfo } from "./SettingsTabs";
 
 declare global {
@@ -687,12 +689,18 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   const sessionRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
 
+  // Several reads can be out at once (a turn starting and ending, a wake): an older answer never lands on a newer one.
+  const [sessionListOrder] = useState(() => new ReadOrder());
+  const [projectListOrder] = useState(() => new ReadOrder());
+
   const loadSessions = useCallback(async (showLoading = false) => {
+    const ticket = sessionListOrder.ask();
     try {
       if (showLoading) setLoading(true);
       const res = await fetch("/api/sessions");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[] };
+      if (!sessionListOrder.accept(ticket)) return;
       setAllSessions(data.sessions);
       // Treat the fetched running set as an initial fallback only. Once SSE is
       // live it owns this state, so a slow fetch can't revive a stale snapshot.
@@ -709,7 +717,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
       setError(null);
       if (!showLoading) {
         setSessionRefreshDone(true);
-        if (sessionRefreshTimerRef.current) clearTimeout(sessionRefreshTimerRef.current);
+        clearTimeout(sessionRefreshTimerRef.current ?? undefined);
         sessionRefreshTimerRef.current = setTimeout(() => setSessionRefreshDone(false), 2000);
       }
     } catch (e) {
@@ -717,7 +725,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, []);
+  }, [sessionListOrder]);
 
   const initialLoadDone = useRef(false);
   useEffect(() => {
@@ -727,17 +735,19 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   }, [loadSessions, refreshKey]);
 
   const loadProjects = useCallback(async () => {
+    const ticket = projectListOrder.ask();
     try {
       const res = await fetch("/api/projects");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as { projects?: ManagedProject[] };
+      if (!projectListOrder.accept(ticket)) return;
       setProjects(data.projects ?? []);
       setProjectsError(null);
       projectsLoadedRef.current = true;
     } catch (e) {
       setProjectsError(translate("projects.loadFailed", { detail: e instanceof Error ? e.message : String(e) }));
     }
-  }, []);
+  }, [projectListOrder]);
 
   useEffect(() => {
     void loadProjects();
@@ -824,7 +834,11 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
           sseAuthoritativeRef.current = true;
           setRunningSessionIds(new Set(data.runningSessionIds ?? []));
           setAwaitingInputSessionIds(new Set((data.runningSessions ?? []).filter((session) => session.awaitingInput).map((session) => session.id)));
-          if (data.refreshSessionList) void loadSessions(false);
+          publishRunningSessions(data.runningSessionIds ?? []);
+          if (data.refreshSessionList) {
+            void loadSessions(false);
+            void loadProjects();
+          }
         }
       } catch {
         // ignore malformed frames
@@ -841,7 +855,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
       stream.close();
       if (runningStreamRef.current === stream) runningStreamRef.current = null;
     };
-  }, [loadSessions, engineId]);
+  }, [loadSessions, loadProjects, engineId]);
 
   useEffect(() => {
     onAwaitingInputChange?.(awaitingInputSessionIds.size > 0);

@@ -23,13 +23,14 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   worker can show a project at the SAME absolute path as on the server (see "Same paths"); an old file without it reads as none.
 - **Settings.** `cody-machines.json` gets `worker: true` and `workerFacts` per ssh machine (`store.ts`). The facts are
   kept only while the machine keeps the address they were read from (`saveWorkerFacts` refuses a stale write, and
-  writes only when the facts changed, so the minute check does not rewrite the file). `PUT /api/machines` takes
-  `machines[].worker` (a boolean; left out keeps it). `GET /api/machines` shows `worker`, `workerFacts` and
+  writes only when the facts changed, so the minute check does not rewrite the file). `PUT /api/machines` takes ONE
+  named change (`add`, `change {id, …}` or `remove: id`) applied to the list on disk, never a whole list (a page
+  loaded before an entry existed once dropped it by saving); a whole `machines` list is refused as out of date. `GET /api/machines` shows `worker`, `workerFacts` and
   `workerChecks` only to someone who may edit; the live stream carries `worker: {jobs, ready}` for workers and no address.
 - **Checking a worker** (`health.ts`, `facts.ts`). ONE short ssh command (`buildWorkerCheckCommand`, `sh -c '…'`
   with no quote, backslash or `!`, like the meter loop) prints the facts file, whether `/srv/cody-work` is a writable
   directory, how many `j-*` job directories have a live process (it also deletes the ones older than 12 hours with no
-  live process: what a crashed Cody left) and two meter frames in the exact shape `ssh.ts` prints, so placement has a
+  live process: what a crashed Cody left), the work disk's free space (`df`) and two meter frames in the exact shape `ssh.ts` prints, so placement has a
   CPU/memory reading even with nobody watching. Problems are CODES (`not_a_worker`, `bad_facts`, `no_work_root`, or
   an ssh reason), worded in the browser (`machines.worker.problem.*`). `POST /api/machines/worker-check {id}` (admin)
   backs the "Check worker" button (at most 2 checks at once, `429 worker_check_busy`); `startWorkerMonitor` checks every
@@ -37,10 +38,16 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Housekeeping on the worker** (the same check script, so nothing runs on a schedule of its own). Besides crashed `j-*` jobs it deletes
   the kept Cargo `target` dirs (`<work root>/keep/*`) and per-chat scratch (`<work root>/scratch/*`) untouched for 14 days, and when the
   work root's disk is over 85% full it deletes the oldest of those first (never one used in the last hour) until it is at or under 70%
-  (`CACHE_MAX_AGE_DAYS`, `CACHE_PRESSURE_PERCENT`, `CACHE_RELIEF_PERCENT` in `facts.ts`).
+  (`CACHE_MAX_AGE_DAYS`, `CACHE_PRESSURE_PERCENT`, `CACHE_RELIEF_PERCENT` in `facts.ts`). Jobs that ran docker with bind
+  mounts leave root-owned files the ssh user cannot delete: where the worker has docker, `wipe` (`WIPE_FUNCTION` in
+  `remote.ts`, also used by a job's own cleanup) empties them with a throwaway container from an image already there.
+- **Disk.** A worker with less than `MIN_FREE_DISK_MB` (3 GB) plus the job's copy free takes no new job: `busy` while a
+  job runs there (its space comes back), else refused with the free and needed figures. The scheduler re-reads the disk
+  by probe at most once a minute (live meters do not carry it). Settings shows the free space on the machine's row
+  (a warning when low), and `workerDiskLow` is pushed once until the worker has twice the floor free again.
 - **Placement** (`placement.ts`, pure). Eligible = known healthy worker of the requested `arch` with every requested
-  tool and a free slot (`running < slots`), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.
-  Best = most free cores (idle cores minus a slot's share for each job Cody started in the last 6 s), then fewest
+  tool, enough disk (above) and a free slot (`running < slots`), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.
+  Best = not short of memory, then the command's recent memory need fits, then most free cores (idle cores minus a slot's share for each job Cody started in the last 6 s), then fewest
   running jobs, then most free memory, then name. `busy` (would fit once something ends: queue) and `none` (nobody ever
   could: wrong arch, missing tools, down) are different answers. A worker on Cody's own machine (its probe's boot id is
   Cody's: `sameHost`) counts `SAME_HOST_CORES` (2) fewer free cores, so a separate machine wins a near tie: its jobs
@@ -48,7 +55,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Memory** (`lib/machines/memory.ts` pure, `memory-store.ts` ledger `cody-worker-memory.json` in the agent dir,
   `memory-watch.ts`). Costs no model tokens and nothing while all is well. Each job's peak memory comes back in its exit
   marker; a command's need (project + command shape) is the biggest of its last 3 runs in 14 days × 1.2, and placement
-  puts the workers where it fits first. A worker whose kernel killed a job for lack of memory goes behind the others for
+  puts the workers where it fits first, after the ones short of memory have been put behind the calm ones. A worker whose kernel killed a job for lack of memory goes behind the others for
   5 min, one short of it (PSI `some avg10` ≥ 10%) for 2 min. A job killed for memory gets its one rerun only on a machine
   with MORE memory (`minCapMB`); with none, it fails and says so. Memory never refuses a job by itself: it only reorders.
   This server's own control group is watched by the kernel (`fs.watch` on `memory.events`, plus a 15 s timer for a slow
@@ -92,6 +99,16 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   ssh's stdin is closed. Cody never writes to it and never uses `-n`: that open pipe is the dead-man's switch, so when
   Cody dies, however it dies, the kernel closes the pipe and the far wrapper stops the job's process group
   (TERM, KILL 5 s later); whatever the command left running in its group is stopped when it ends. `.pid` and `.done` marker files sit in the job directory root.
+- **Nothing outlives its job.** A program that starts its own session (a test's browser, a daemon) escapes the process
+  group: 120 such browsers once kept 4 cores of a worker busy for five days. Every job runs with `CODY_JOB_DIR=<job
+  directory>`; when it ends, `reap` (`REAP_FUNCTION` in `remote.ts`) ends every process that still carries it, and the
+  minute check (`facts.ts`) ends processes whose job directory is gone (what a lost connection left). A mapped job's `/tmp` is
+  its chat's scratch on the work disk, so what it writes there is cleared with the scratch and never fills the system disk.
+- **Clearing a worker by hand** (`disks.ts`, `GET`/`POST /api/machines/storage`, Settings › Storage › Machines). The same
+  clean-up as the minute check, on request, for everything nothing used in the last hour (12 hours while any job runs there:
+  a long job does not touch its build folder again): dead job directories, kept build folders, chat scratch, day-old
+  entries of `/tmp`, and docker's build cache where the worker has docker. Never the toolchain mirror, the worker's own
+  caches or anything it does not know by name.
 - **Same paths** (`mapPaths`, `remote.ts` `JOB_WRAPPER`). A worker whose facts list an anchor (say `/data`) and whose
   `<work root>/root<anchor>` holds a mirror of the server's toolchains and caches runs a project that lives under that anchor
   at the SAME absolute path: the wrapper starts the command in a private user+mount namespace (`unshare --user --map-root-user --mount`,
@@ -107,7 +124,12 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   as the Docker daemon works outside the job's namespace), and nothing is deleted. `env.sh` also points `npm_config_nodedir` at the
   headers beside the node on PATH (`<prefix>/include/node`): the namespace maps only root, so node-gyp cannot unpack the headers it
   downloads (`fchown EINVAL`) and a plain `npm ci` (node-pty) would fail. A worker's own node 22 needs its copy of the headers at
-  `<mirror>/home/.local/share/cody-worker/include/node`.
+  `<mirror>/home/.local/share/cody-worker/include/node`. Inside the namespace root's passwd home (`/root`, unwritable there)
+  is bind-replaced by `$HOME`: Java and Gradle take `user.home` from passwd, not `$HOME`, and failed on `.gradle`/`.android`.
+- **Toolchain paths** (`commands.ts` `toolPaths`). Paths a command names as a toolchain (`*_HOME`, `*_ROOT`, SDK, `PATH`,
+  a program from a `bin` directory, a sourced file) that exist on this server and are not copied with the project are
+  required: the wrapper ends before the command (`@@cody-<token>-missing:`, exit 97) when the worker lacks one, and the
+  next worker (or this server) is asked, so a half-mirrored worker never fails a build for a missing SDK.
 - **Results back** (`tarball.ts` `TarExtractor`). `results` (at most 64 paths, relative to `cwd`) are validated BEFORE the
   job (`checkResultPaths`: no absolute path, no `..`, not `.`, not `.git`, must stay inside the workspace). What comes back is
   produced by another machine and is NOT trusted: Cody's own reader restores regular files and directories only, under
@@ -142,6 +164,14 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   has NO fetch timeout for this one tool (a job may run two hours), forwards progress as MCP progress notifications when
   the client asked for them, and aborting the call aborts the fetch, which makes the server stop the job and clean up.
 - **Which workers exist.** `run_on_worker` with NO `command` answers a short table instead of refusing (`lib/workers/list.ts`, called first thing in `runOnWorker`): label (and the worker's own name), cores + arch, memory, state (online / `busy n/slots` / offline with the reason / not checked yet) and its `tools` from `/etc/cody-worker.json`. It reads only what Cody holds (facts of the last good check, newest check, running-job count): no ssh per call. `command` is therefore not `required` in the definition (nor in the bridge copy); a blank `command: ""` is still refused. No worker switched on answers `NO_WORKERS_TEXT`.
+- **The gate** (`commands.ts` `wholeJob`, `cody-run-on-worker.ts`; omp only). The nudge below arrives after the command ran
+  and was ignored. So once a turn starts on a struggling server (same test as the nudge) a lazy `tool_call` handler refuses a
+  `bash` call that starts a whole build or suite (cargo build/test/check/clippy/nextest, gradle build/compile/test/lint
+  tasks but not `install*`/`connected*`, `next build`, `npm|pnpm|yarn|bun test|build` and pytest/vitest/jest without a
+  file or filter) while a worker is on, and hands back the exact `run_on_worker {command, cwd}` (with `npm ci` first for
+  node). Only programs in command position count (not words in quotes, heredocs or `ssh host "…"`). `CODY_RUN_HERE=1`
+  in the command runs it here (it needs this machine's services, ports or secrets); below that load everything runs here.
+  ACP engines (Claude, Codex, Antigravity) have their own shell that Cody does not gate: the tool description is their rule.
 - **The nudge** (`lib/workers/nudge.ts` pure, wired in `cody-run-on-worker.ts`; omp only). Telling agents to use a worker in the prompt was ignored (helpers ran `npm test`, dev servers and headless Chromium for 1-2.5 h at load 45-74 on 16 cores). So when the server is struggling (`/proc/loadavg` 1 min above `availableParallelism()`, or the kernel reports pressure: `lib/machines/psi.ts`, line `Server under pressure (<reason>): run heavy work like this with run_on_worker.`) and a local `bash`/`eval` command matches heavy work (`npm test|run check|build|lint`, vitest, jest, pytest, playwright, `cargo build|test|check|nextest`, `next build`, `tsc`, headless chrome), ONE line goes out as the handler's `additionalContext` (the command and its output are never touched): `Server busy (load N on M cores): run heavy work like this with run_on_worker.` A WHOLE build or test suite (`isWholeBuild`: `cargo build|test|check|nextest|clippy|bench`, gradle, `next build`, `docker build`, `npm|pnpm|yarn|bun [run] test|build` with nothing after it) is nudged on a quiet server too, whenever a worker is on: `A worker is switched on: run builds and whole test suites like this with run_on_worker, not on this server.` At most one per agent per 10 min; none when `run_on_worker` is not active for that agent or the list above says no worker is switched on (that check is one cheap call, 3 s timeout, made only for a heavy command on a busy server; a skipped nudge does not use up the 10 minutes). omp has no way to remove a handler, so "unregister when load drops" is not possible: the handler is added (1) the first time `before_agent_start`/`turn_start` sees the server struggling (read at most every 15 s), or (2) by a `tool_execution_start` observer the first time a whole build starts while `run_on_worker` is active and a worker is on (no worker: not asked again for 1 min). The observer itself does not switch speculative launch off, and a `tool_result` handler added there already sees that very command's result (checked on a real omp). The handler stays for the process and does nothing on a quiet server for other heavy commands. Until then a chat that never struggles and never builds keeps `task.speculativeLaunch`. ACP engines get no nudge.
 - **Pressure** (`lib/machines/psi.ts`; `readPressure()`/`currentPressureReason()`; Cody's own cgroup `memory.pressure`/`io.pressure` first, then the cgroup root, then `/proc/pressure/*`, per resource). `Pressure` = memory `some`/`full` avg10, io `full` avg10, and `memoryUsedRatio` (current minus inactive file cache, over the lower of `memory.max`/`memory.high`; 0 when unlimited). Under pressure means memory `some` avg10 ≥ 10, memory `full` ≥ 2, io `full` ≥ 10 or ratio ≥ 0.85 (`PRESSURE_LIMITS`); `pressureReason` says which in plain words. No pressure files (macOS, old kernels) = `null` = never under pressure. Used by: the scheduler's local budget, boot resume (`docs/agents/automation.md`), the nudge and the spawn wait.
 - **Spawn wait** (`cody-run-on-worker.ts`, omp only). omp awaits an async `before_subagent_spawn` handler (verified on a real omp 19.8.2: the helper's first model request came 131 ms after the handler returned), but gives an extension handler 30 s: after that it reports an `extension_error` ("handler timed out after 30000ms") and starts the helper anyway. So a new helper waits at most `SPAWN_WAIT_MS` (20 s), polling every 2 s, while the server is under pressure, then starts. A calm server costs nothing. A longer wait is not possible in this hook.

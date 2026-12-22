@@ -79,6 +79,7 @@ export const HUB_LABELS: Record<SettingsSectionId, string> = {
   models: "Models",
   engine: "Behavior",
   extensions: "Extensions",
+  storage: "Storage",
   system: "System",
 };
 
@@ -117,6 +118,7 @@ const STATIC_SOURCES: ReadonlyArray<{ tab: SettingsSectionId; load: () => Promis
   { tab: "models", load: () => import("./panels/ModelsPanel") },
   { tab: "engine", load: () => import("./panels/EnginePanel") },
   { tab: "extensions", load: () => import("./panels/ExtensionsPanel") },
+  { tab: "storage", load: () => import("./panels/StoragePanel") },
   { tab: "system", load: () => import("./panels/SystemPanel") },
 ];
 

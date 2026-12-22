@@ -58,3 +58,12 @@ export function compactionStatusReducer(state: CompactionStatus, action: Compact
       return state;
   }
 }
+
+/**
+ * Whether an `auto_compaction_end` / `manual_compaction_end` frame left the engine holding a different context.
+ * omp's shake and spotlight rewrite it with neither a result nor a session entry, so only a skip, an abort or an
+ * error says no.
+ */
+export function compactionRewroteContext(frame: Readonly<Record<string, unknown>>): boolean {
+  return frame.skipped !== true && frame.aborted !== true && !(typeof frame.errorMessage === "string" && frame.errorMessage.length > 0);
+}

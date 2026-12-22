@@ -18,9 +18,6 @@ export const SCRATCH_SESSION_PREFIX = "scratch:";
 /** A scratch folder's name: lib/disk/scratch.ts makes it from random hex. */
 const SCRATCH_KEY = /^[0-9a-f]{6,32}$/;
 
-/** Longer than any engine process lives; a respawned engine is handed a new one. */
-const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
-
 /** The scratch folder name inside a capability's `sid`, or null when it names an ordinary session. */
 export function scratchKeyOf(sid: string): string | null {
   if (!sid.startsWith(SCRATCH_SESSION_PREFIX)) return null;
@@ -42,7 +39,7 @@ export function workersEnv(scratchDir: string): Record<string, string> {
     return {
       CODY_WORKERS_ENDPOINT: workersInternalEndpoint(),
       CODY_WORKERS_SESSION: session,
-      CODY_WORKERS_TOKEN: issueDisplayCapability(session, TOKEN_TTL_MS),
+      CODY_WORKERS_TOKEN: issueDisplayCapability(session),
     };
   } catch {
     return {};

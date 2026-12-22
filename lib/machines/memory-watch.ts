@@ -105,16 +105,17 @@ declare global {
   var __codyMemoryWatch: WatchState | undefined;
 }
 
-async function notifyHigh(title: string, message: string): Promise<void> {
+/** Push a note about one of Cody's machines to everyone who keeps that kind on. */
+export async function notifyMachineEvent(event: "memoryHigh" | "workerDiskLow", title: string, message: string): Promise<void> {
   for (const recipient of recipientsForAccountEvent()) {
     const { prefs } = recipient;
-    if (!isConfigured(prefs) || !prefs.events.memoryHigh.enabled) continue;
+    if (!isConfigured(prefs) || !prefs.events[event].enabled) continue;
     const target = { server: prefs.server, topic: prefs.topic, token: prefs.token };
     const result = await publishNtfy(target, {
       title,
       message,
-      priority: prefs.events.memoryHigh.priority,
-      tags: [EVENT_TAGS.memoryHigh],
+      priority: prefs.events[event].priority,
+      tags: [EVENT_TAGS[event]],
       ...(prefs.codyUrl ? { click: `${prefs.codyUrl}/?machines=1` } : {}),
     });
     if (!result.ok) reportNtfyFailure(recipient.key, target.server, "publish", result);
@@ -122,7 +123,7 @@ async function notifyHigh(title: string, message: string): Promise<void> {
 }
 
 /** Look at this server's memory once, and say what is new. */
-export function checkLocalMemory(state: WatchState, memory: LocalMemory | null, now: number, tell: { event: typeof noteMemoryEvent; notify: typeof notifyHigh; biggest: () => string[] }): void {
+export function checkLocalMemory(state: WatchState, memory: LocalMemory | null, now: number, tell: { event: typeof noteMemoryEvent; notify: (title: string, message: string) => Promise<void>; biggest: () => string[] }): void {
   if (!memory) return;
   if (memory.oomKills !== null) {
     if (state.oomKills !== null && memory.oomKills > state.oomKills) {
@@ -163,7 +164,7 @@ function check(): void {
   }
   state.lastAt = now;
   try {
-    checkLocalMemory(state, readLocalMemory(), now, { event: noteMemoryEvent, notify: notifyHigh, biggest: () => biggestProcesses() });
+    checkLocalMemory(state, readLocalMemory(), now, { event: noteMemoryEvent, notify: (title, message) => notifyMachineEvent("memoryHigh", title, message), biggest: () => biggestProcesses() });
   } catch (error) {
     console.warn(`[workers] reading this server's memory failed: ${error instanceof Error ? error.message : String(error)}`);
   }

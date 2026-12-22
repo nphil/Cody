@@ -22,6 +22,7 @@ import { formatApiError } from "@/lib/i18n/api-error";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useStoredFlag } from "@/hooks/useStoredPref";
 import { useSetupStatus } from "@/hooks/useSetupStatus";
+import { usePageWake } from "@/hooks/usePageWake";
 import { useVisualViewportHeight } from "@/hooks/useVisualViewportHeight";
 import { useDeviceTimeZone } from "@/hooks/useDeviceTimeZone";
 import { useDailyLimitTracker } from "@/hooks/useDailyLimit";
@@ -43,7 +44,9 @@ import { MachineMeters } from "./machines/MachineMeters";
 import { SnapshotBanner } from "./SnapshotBanner";
 import { MachinesPanel } from "./machines/MachinesPanel";
 import { providerBrand } from "@/lib/provider-brand";
+import { setDraft } from "@/lib/draft-store";
 import type { SessionStatsInfo } from "@/lib/pi-types";
+import { START_CHAT_EVENT, type StartChatRequest } from "@/lib/start-chat";
 import { formatEditRejections } from "@/lib/session-usage";
 import { ALL_CAPABILITIES, normalizeCapabilities, type ActiveEngineInfo, type EngineCapabilities, type SettingsTab } from "./SettingsTabs";
 import type { SettingsRequest } from "./SettingsConfig";
@@ -964,6 +967,17 @@ export function AppShell() {
     router.replace("/", { scroll: false });
   }, [router, isMobile]);
 
+  // A chat with its first message already typed (lib/start-chat.ts): the new-chat page reads the draft of its folder.
+  useEffect(() => {
+    const onStart = (event: Event) => {
+      const { cwd, text } = (event as CustomEvent<StartChatRequest>).detail;
+      setDraft(`new:${cwd}`, { value: text, images: [], files: [] });
+      handleNewSession("", cwd);
+    };
+    window.addEventListener(START_CHAT_EVENT, onStart);
+    return () => window.removeEventListener(START_CHAT_EVENT, onStart);
+  }, [handleNewSession]);
+
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
     onNewSession: (cwd: string) => handleNewSession(`kb-${Date.now()}`, cwd),
@@ -993,6 +1007,9 @@ export function AppShell() {
     hydrateSelectedSession(session.id);
     router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
   }, [router, hydrateSelectedSession]);
+
+  // Files and git may have changed while this page was away (another chat, another device, a terminal).
+  usePageWake(() => setExplorerRefreshKey((k) => k + 1));
 
   const handleAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);

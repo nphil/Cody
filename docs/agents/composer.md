@@ -1,4 +1,4 @@
-# Composer: model and tools controls, word completion, attached panels, context gauge
+# Composer: model and tools controls, word completion, attached panels, context figure
 
 ← Back to [AGENTS.md](../../AGENTS.md) · Full text of the sections AGENTS.md summarizes, moved verbatim; AGENTS.md keeps a short summary of each.
 
@@ -6,7 +6,7 @@ Sections in this file:
 - Composer model + tools controls
   - Composer word completion (omp 18.4 `predict_word`)
 - Composer-attached panels (`components/ComposerPanels.tsx`)
-- Composer context gauge
+- Context figure (top bar)
 
 ### Composer model + tools controls
 - **Smart model row**: the model dropdown's pinned first row is labeled
@@ -73,8 +73,10 @@ Sections in this file:
   and a failed check keeps the account's last CONFIRMED balance
   (`cody-reset-credits.json`, 0600) marked stale rather than erasing it.
   Rows are named like the account list ("Claude · Primary"), never by the
-  org/email string omp reports.
-- **Saved-reset redemption (Claude and Codex).** Cody spends a saved reset through omp's own locked command when the installed engine has it, and through the old Bun helper otherwise. `redeemResetCredit` (lib/harness/reset-credits.ts) probes the engine once per binary and package version (`probeUsageResetSupport`: reads `omp usage --help` and checks the ACTION list for `reset`, no version-number compare; a failed probe is not cached and counts as unsupported). When supported, it hands the helper (bin/cody-omp-reset-credits.mjs) the omp binary; the helper first re-lists the account and refuses with `offer_changed` unless the grant the user chose is still the one omp will spend (`credits[0]`; omp's command spends the account's next credit and takes no credit id), then runs `omp usage reset <provider>/<credentialId>` (bin/cody-omp-reset-cli.mjs: fixed argv, no shell, `NO_COLOR=1`, 90 s timeout, `PI_CODING_AGENT_DIR` set). That command holds omp's cross-process lock (`<agent.db>.reset-<hash>`), so a Cody click cannot double-spend with a running omp. The command prints text, not JSON (`--json` only affects listing), so `parseUsageResetResult` maps exit code plus sentence to Cody's unchanged outcomes: `Reset applied for` with exit 0 -> `reset`; lock contention / lock timeout / "another omp process started spending" -> `reset_in_progress`; "another omp process spent" -> `already_redeemed`; nothing to reset, no credit, ineligible, offer changed, unconfirmed, cooldown, account unavailable, credit list failed -> their existing codes. Anything unrecognised, an exit 0 without the spend sentence, or a timeout is `inconclusive` (never reported as spent). If the binary cannot launch, the helper falls back to the direct storage call. Listing always stays on the Bun helper (works on every engine). The listing also carries each credit's `clears` (limits it refreshes, e.g. `anthropic:7d:fable` for the Fable launch reset) and `failedProviders` (a provider that did not answer; the other provider's accounts still show).
+  org/email string omp reports: the listing carries each account's credential
+  row id, and `withAccountPositions` looks its place up in the same ordered
+  list every other surface uses (engines.md, "Account order").
+- **Saved-reset redemption (Claude and Codex).** Cody spends a saved reset through omp's own locked command when the installed engine has it, and through the old Bun helper otherwise. `redeemResetCredit` (lib/harness/reset-credits.ts) probes the engine once per binary and package version (`probeUsageResetSupport`: reads `omp usage reset --help`, no version-number compare; `none` = no `reset` in the ACTION list, `account` = it spends the account's next reset, `credit` = the TARGET line also takes `:<credit id>`, omp 19.8.10+; a failed probe is not cached and counts as `none`). When supported, it hands the helper (bin/cody-omp-reset-credits.mjs) the omp binary; the helper first re-lists the account and refuses with `offer_changed` unless the grant the user chose is still the one omp will spend (`credits[0]`), then runs `omp usage reset <provider>/<credentialId>`, with `:<credit id>` always added where the command takes it (19.8.10 refuses an account that holds different kinds of reset without one: `credit_choice_required`) (bin/cody-omp-reset-cli.mjs: fixed argv, no shell, `NO_COLOR=1`, 90 s timeout, `PI_CODING_AGENT_DIR` set). That command holds omp's cross-process lock (`<agent.db>.reset-<hash>`), so a Cody click cannot double-spend with a running omp. The command prints text, not JSON (`--json` only affects listing), so `parseUsageResetResult` maps exit code plus sentence to Cody's unchanged outcomes: `Reset applied for` with exit 0 -> `reset`; lock contention / lock timeout / "another omp process started spending" -> `reset_in_progress`; "another omp process spent" -> `already_redeemed`; nothing to reset, no credit, ineligible, offer changed, unconfirmed, cooldown, account unavailable, credit list failed -> their existing codes. Anything unrecognised, an exit 0 without the spend sentence, or a timeout is `inconclusive` (never reported as spent). If the binary cannot launch, the helper falls back to the direct storage call. Listing always stays on the Bun helper (works on every engine). The listing also carries each credit's `clears` (limits it refreshes, e.g. `anthropic:7d:fable` for the Fable launch reset) and `failedProviders` (a provider that did not answer; the other provider's accounts still show).
 
   Fable (omp 18.19.0): a Claude launch reset that also clears the Fable weekly cap is an ordinary Claude credit whose `clears` includes `anthropic:7d:fable`; it appears in the normal saved-reset list. omp 18.8.3 has no name for that cap and lists it as `anthropic:reset:seven_day_overage_included` (the API's own word), and a saved list written by 18.8.3 keeps that spelling after an upgrade; `describeCreditClears` (lib/usage/quota-copy.ts, `CLEARED_LIMIT_ALIASES`) reads both as "Fable weekly", so the "Clears:" line is the same on either engine. Whether it is spent automatically is the engine-side setting `claudeResets.autoRedeemFable` alone; nothing in the helper acts on it.
 - **Saved-reset auto-redeem settings (omp 18.18.7+).** omp 18.18.7 replaced `codexResets.autoRedeem` / `claudeResets.autoRedeem` with per-window `autoRedeem5h` / `autoRedeemWeekly` (Claude also `autoRedeemFable`). The engine copies a legacy value into 5h and weekly IN MEMORY only and leaves config.yml untouched, so the file alone reads "unset" while omp is already spending saved resets. `migrateLegacyAutoRedeem(data, schemaKeys)` in `lib/omp/settings-values.ts` mirrors that rule (nested `group.autoRedeem` wins over the quoted dotted key; boolean true/false becomes yes/no, strings carry over; a window key that is already set, nested or flat, is never overwritten; Fable is never filled). `readSchemaSettings` applies it, so the Settings panel, the quota popover and `/api/omp-settings/schema` all show what the engine acts on. It is gated on the engine's schema declaring BOTH window keys of a group, so 18.8.x values pass through untouched. One engine quirk is mirrored on purpose: when the legacy key is a quoted dotted key with no nested group beside it, omp fills a dotted key it never reads (checked on 18.19.0 with `omp config get`: "unset"), so Cody fills nothing there either; showing or writing "yes" would grant a new spending consent. `writeSchemaSettings` extends the one existing write: when the patch touches any `group.autoRedeem*` key and the legacy key is still in the file, it writes BOTH 5h and weekly with their migrated values, applies the patch, and removes the legacy key, all in the same atomic write; other keys are never touched. The Claude 5h / weekly / Fable rows carry the note "Fable is a separate consent: it is not copied from the old switch." (`SETTING_NOTES` in `lib/omp/settings-surface.ts`, listed in the test's `NOTE_SINCE` as 18.18.7). A legacy value that is not unset/yes/no is written as "unset". Tests: `lib/omp/settings-values.test.mjs` compares the migration with `omp config get` on the installed engine (run it with CODY_OMP_BIN against 18.8.3 and 18.19.0).
@@ -344,23 +346,19 @@ previous value, tool texts), `hooks/agent-model-switch.test.mjs`.
   and the show-all toggle is a footer link mirroring TodoList's "Show all
   tasks" footer. Pinned by `ComposerPanels.test.mjs`.
 
-### Composer context gauge
-- An icon-only context ring sits beside Send. It uses the accent color below
-  70% usage, warning from 70%, and error from 90%.
-- Clicking the ring opens its summary popover; clicking outside or pressing
-  Escape closes it.
-- Authoritative context usage drives the ring percentage and the
-  used/available/limit values. Session token traffic and per-model rows are
-  derived locally from loaded assistant-message usage; the active model is
-  labeled and highlighted.
-- `useAgentSession` prefers authoritative live usage when it includes a
-  percentage. While idle or reconnecting, `derivePersistedContextUsage()` falls
-  back to the latest assistant `contextSnapshot.promptTokens` (or
-  input + cache-read + cache-write usage) divided by the active model's
-  `contextWindow`, which `/api/models` deliberately projects for this purpose.
-  Live usage is cleared on session load/switch so one conversation cannot leak
-  a stale gauge into another; genuinely unknown usage keeps an empty ring
-  mounted instead of removing the control.
-- Per-model token totals include input, output, cache-read, and cache-write
-  tokens.
-
+### Context figure (top bar)
+- The chat's context fill shows in the top bar (`components/AppShell.tsx`: `31.2% / 1.0M`, on a phone the
+  percentage only) and in the sidebar chat panel header; `usageToneColor` picks the colour. Unknown (right
+  after a compaction, before the engine reports) shows `?`, never the old number. The composer has no gauge.
+- `useAgentSession` prefers the engine's live answer (`get_state` `contextUsage`, the ACP engines'
+  `context_usage` event). Without it, `derivePersistedContextUsage()` (`lib/context-usage.ts`) falls back to
+  the latest assistant turn's `contextSnapshot.promptTokens` (or input + cache-read + cache-write) divided
+  by the active model's window from `/api/models`. A turn a compaction left behind (`precedesCompaction`,
+  set by `lib/session-reader.ts`) says nothing about the fill now, and a shake's `historyRewriteTokensRemoved`
+  is subtracted.
+- Every compaction path (threshold, overflow, mid-turn, button, `/compact`, `/handoff`, another device or
+  engine) re-reads the figure: `contextRewritten()` in the hook on the engine's end frames, and the server
+  (`lib/rpc-manager.ts` `forgetContextFill`) drops its cached fill and any `get_state` already out.
+  Answers are ordered (`lib/read-order.ts`), so a late one never replaces a newer one.
+- Session token traffic and per-model rows are derived from loaded assistant-message usage; totals include
+  input, output, cache-read and cache-write.

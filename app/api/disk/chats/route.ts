@@ -3,9 +3,9 @@ import { jsonError, requireAdminOrOpenInstance, requireUserOrOpenInstance } from
 import { isChatSort, listChatSizes } from "@/lib/disk/usage-chats";
 
 /**
- * Settings › System › Disk space › Chats: the biggest (or longest untouched)
- * chat transcripts and their sizes. Admin-only: it is part of the "what is
- * using space" view. Deleting is the sidebar's own DELETE /api/sessions/<id>.
+ * Settings › Storage › Chats: the biggest (or longest untouched) chat
+ * transcripts and their sizes. Admin-only, like the rest of that screen.
+ * Deleting is the sidebar's own DELETE /api/sessions/<id>.
  */
 
 export const dynamic = "force-dynamic";

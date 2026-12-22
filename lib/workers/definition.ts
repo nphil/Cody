@@ -33,7 +33,7 @@ export const RUN_ON_WORKER_TOOL: RunOnWorkerDefinition = {
   name: RUN_ON_WORKER_NAME,
   description:
     "Run a heavy command on another machine (a \"worker\") instead of on the server this chat runs on, and get its output and result files back. Helper agents can call it too. "
-    + "Use it for builds and tests you expect to take over a minute: a cold cargo or zig build (also the TV cross build), a Next or bun build, a whole test suite, bundling, image builds. This server is usually busy, so these run faster on the worker and stop slowing every other chat down. "
+    + "Always run a whole build or test suite this way, and anything else likely to take over a minute (a cargo or zig build, also the TV cross build, a Next or bun build, bundling, image builds): this server is usually overloaded, so these run faster on a worker and stop stalling every chat. "
     + "Do NOT use it for quick commands, edits, git, or anything that needs this machine's running services, dev server, ports or secrets: those stay local with your normal shell tool. "
     + "Cody copies the project to the worker (default: the git repository's tracked and untracked-but-not-ignored files, so node_modules and build output are NOT copied: narrow the copy with `include` and install dependencies inside `command`, for example `npm ci && npm test`), "
     + "runs `command` there at low priority from the copy of `cwd`, streams the output, copies the paths in `results` back into the workspace, and deletes the copy. "

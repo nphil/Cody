@@ -1,7 +1,7 @@
 import { homedir } from "os";
 import path from "path";
-import { AcpEngineSession, type AcpMcpServer } from "./acp-session";
-import { displayMcpAcpServer } from "../display/engine-tools";
+import { AcpEngineSession } from "./acp-session";
+import { codyAcpMcpServers } from "./engine-mcp";
 import { getEngineVersion, resolveEngineBin } from "./engine-bin";
 import { codexProviderLogins } from "./codex-login";
 import { engineChildEnv } from "./provider-keys";
@@ -111,26 +111,6 @@ function codexEngineEnv(): Record<string, string> {
  */
 const CODEX_CLI_VERSION_ARGS = ["cli", "-V"] as const;
 
-/**
- * Cody's host tools (open_preview, preview_screenshot, read_app_logs) as an
- * MCP server the agent connects for this session — the ACP replacement for the
- * `-c mcp_servers.…` TOML overrides the old per-turn argv carried.
- *
- * Guarded, because minting the session's capability token needs the running
- * server's internal origin and throws without it. That is not hypothetical:
- * `scripts/engine-bringup.mjs` drives this same adapter with no server behind
- * it, and an exception here would abort `session/new` — an engine reported
- * dead because an optional convenience was unavailable. No bridge is a missing
- * Preview button; a throw is a chat that will not open.
- */
-function displayBridge(sessionId: string): AcpMcpServer[] {
-  try {
-    return [displayMcpAcpServer(sessionId, "Codex")];
-  } catch {
-    return [];
-  }
-}
-
 export function createCodexSession(options: EngineSessionOptions): EngineSession {
   const binaryPath = resolveEngineBin("codex-acp", "CODEX");
   if (!binaryPath) {
@@ -147,7 +127,11 @@ export function createCodexSession(options: EngineSessionOptions): EngineSession
       env: codexEngineEnv(),
       // The adapter writes these into the session's own Codex config, so the
       // host tools survive the move off the per-turn argv.
-      mcpServers: displayBridge,
+      mcpServers: (id) => codyAcpMcpServers(id, { engineLabel: "Codex", extras: true }),
+      // Standard ACP updates: the todo list, the context gauge and the chat's title, when the adapter sends them.
+      planUpdates: true,
+      usageUpdates: true,
+      titleUpdates: true,
       setupHint: "Sign in by running `codex login` in a Cody terminal, or set OPENAI_API_KEY on the container.",
       // Remembered for the new-chat picker when this engine runs beside omp.
       onConfigOptions: codexModels.record,
@@ -169,6 +153,8 @@ const perChat: PerChatEngine & PerChatAdmin = {
   interactiveOnly: false,
   appWide: true,
   loginProviderId: "chatgpt",
+  // Codex's own skill folder; Cody's other skills reach its chats through the `skill` tool of the cody_extras bridge.
+  nativeSkillRoots: () => [path.join(codexHome(), "skills")],
   install: (onProgress) => installNpmPerChatEngine(codexHarness, onProgress),
   signInStatus: codexSignIn.signInStatus,
   cachedModels: () => (codexHarness.resolveBinary() ? codexModels.read() : []),

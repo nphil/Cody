@@ -1,5 +1,6 @@
 import { runDiskJanitor, type JanitorReport, type JanitorTrigger } from "../disk/janitor";
 import type { DiskAreaId } from "../disk/status";
+import { startDailyScan } from "../disk/storage";
 import { pruneUsageCache } from "../disk/usage";
 import { formatBytes } from "../format-bytes";
 import { pruneHandoffFiles } from "../handoff/store";
@@ -40,6 +41,8 @@ export interface HousekeepingJobs {
   ompTemp: () => Promise<{ removed: number; bytes: number }>;
   /** Health check (and safe repair) of omp's own database; does nothing until six hours have passed since the last one. */
   engineDb?: () => Promise<void>;
+  /** Measures the disk for Settings › Storage; does nothing until the last scan is old enough. */
+  storageScan?: () => void;
   /** Removes handoff transcripts (lib/handoff) older than 14 days. */
   handoffs?: () => Promise<{ removed: number; bytes: number }>;
   /** Removes ACP update traces (CODY_ACP_TRACE) older than 3 days. */
@@ -66,6 +69,7 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   },
   ompTemp: () => sweepOmpTempFiles(),
   engineDb: () => checkEngineDbIfDue(),
+  storageScan: () => startDailyScan(),
   handoffs: () => pruneHandoffFiles(),
   acpTraces: async () => pruneAcpTraces(),
   engineTranscripts: () => pruneEngineTranscripts(),
@@ -84,9 +88,11 @@ function count(n: number, one: string, many: string): string {
 
 /** One plain line: what went, how much, and how the disks moved. */
 function describeRun(report: JanitorReport): string {
-  const kinds = { scratch: 0, temp: 0, snapshots: 0 };
+  const kinds = { scratch: 0, temp: 0, snapshots: 0, downloads: 0, builds: 0 };
   for (const removal of report.removed) {
     if (removal.reason === "checkpoint") kinds.snapshots += 1;
+    else if (removal.reason === "download-idle") kinds.downloads += 1;
+    else if (removal.reason === "build-idle") kinds.builds += 1;
     else if (removal.reason.startsWith("scratch")) kinds.scratch += 1;
     else kinds.temp += 1;
   }
@@ -94,6 +100,8 @@ function describeRun(report: JanitorReport): string {
     kinds.scratch > 0 ? count(kinds.scratch, "chat scratch folder", "chat scratch folders") : "",
     kinds.temp > 0 ? count(kinds.temp, "old temp file or folder", "old temp files and folders") : "",
     kinds.snapshots > 0 ? count(kinds.snapshots, "old undo-snapshot store", "old undo-snapshot stores") : "",
+    kinds.downloads > 0 ? count(kinds.downloads, "unused download cache", "unused download caches") : "",
+    kinds.builds > 0 ? count(kinds.builds, "old build folder", "old build folders") : "",
   ].filter(Boolean);
   const moved: string[] = [];
   for (const after of report.areasAfter) {
@@ -171,6 +179,11 @@ async function runOnce(trigger: JanitorTrigger, jobs: HousekeepingJobs): Promise
     await jobs.engineDb?.();
   } catch (error) {
     console.warn(`[Cody] engine database check failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    jobs.storageScan?.();
+  } catch (error) {
+    console.warn(`[Cody] disk scan could not start: ${error instanceof Error ? error.message : String(error)}`);
   }
   runBackupMetadata(jobs);
 }

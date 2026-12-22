@@ -32,6 +32,7 @@ export const EVENT_TITLES: Record<NotificationEventId, string> = {
   accountSignedOut: "Signed out",
   engineDbDamaged: "Engine database",
   memoryHigh: "Memory high",
+  workerDiskLow: "Worker disk",
 };
 
 /** ntfy turns a tag that is an emoji short code into that emoji in front of the title. */
@@ -49,6 +50,7 @@ export const EVENT_TAGS: Record<NotificationEventId, string> = {
   accountSignedOut: "key",
   engineDbDamaged: "floppy_disk",
   memoryHigh: "chart_with_upwards_trend",
+  workerDiskLow: "floppy_disk",
 };
 
 export const TITLE_MAX_CHARS = 120;

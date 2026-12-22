@@ -17,9 +17,6 @@ import { SCRATCH_SESSION_PREFIX, scratchKeyOf } from "../workers/access";
 
 export const APPROVAL_SESSION_PREFIX = "approval:";
 
-/** Longer than any engine process lives; a respawned engine is handed a new one. */
-const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
-
 /** The scratch folder name inside an approval capability's `sid`, or null when it is any other kind of session id. */
 export function approvalKeyOf(sid: string): string | null {
   if (!sid.startsWith(APPROVAL_SESSION_PREFIX)) return null;
@@ -40,7 +37,7 @@ export function approvalEnv(scratchDir: string): Record<string, string> {
   try {
     return {
       CODY_APPROVAL_ENDPOINT: approvalsInternalEndpoint(),
-      CODY_APPROVAL_TOKEN: issueDisplayCapability(`${APPROVAL_SESSION_PREFIX}${key}`, TOKEN_TTL_MS),
+      CODY_APPROVAL_TOKEN: issueDisplayCapability(`${APPROVAL_SESSION_PREFIX}${key}`),
     };
   } catch {
     return {};

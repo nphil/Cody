@@ -14,9 +14,9 @@ import { mapLimit } from "./walk";
  * answers lean towards "yes": every doubt keeps a directory.
  */
 
-/** Depth kept per mention. The janitor asks about a root's children and about
- *  a scratch dir one level further down, never deeper. */
-const MAX_DEPTH = 4;
+/** Depth kept per mention by default. The janitor asks about a root's children
+ *  and about a scratch dir one level further down, never deeper. */
+const DEFAULT_DEPTH = 4;
 /** What a temp dir is usually named with. A path in free text ends at the first
  *  character outside this set, so a name that uses others cannot be read back
  *  out of text and is searched for whole instead. */
@@ -48,9 +48,13 @@ export class PathMentions {
   private readonly roots: RootNeedles[];
   private readonly searched: Array<{ path: string; needles: string[] }>;
 
+  private readonly depth: number;
+
   /** `searched`: paths whose names text cannot give back (see `isPlainName`),
-   *  looked up by their whole path in every text. */
-  constructor(roots: MentionRoot[], searched: string[] = []) {
+   *  looked up by their whole path in every text. `depth`: how far below a root
+   *  a mention is remembered. */
+  constructor(roots: MentionRoot[], searched: string[] = [], options: { depth?: number } = {}) {
+    this.depth = options.depth ?? DEFAULT_DEPTH;
     this.roots = roots.map((root) => {
       const spellings = [root.path, ...(root.spellings ?? [])];
       return { path: root.path, spellings, needles: spellings.map((spelling) => `${spelling}/`) };
@@ -69,7 +73,7 @@ export class PathMentions {
   /** `<root>/a/b/c` records `<root>/a`, `<root>/a/b`, `<root>/a/b/c`. */
   private addSegments(root: string, segments: string[]): void {
     let current = root;
-    for (const segment of segments.slice(0, MAX_DEPTH)) {
+    for (const segment of segments.slice(0, this.depth)) {
       current += `/${segment}`;
       this.found.add(current);
     }
@@ -100,7 +104,7 @@ export class PathMentions {
             // "see /tmp/foo." names foo, the dot belongs to the sentence.
             const last = segments[segments.length - 1];
             const bare = last.replace(/[.\-_~]+$/, "");
-            if (bare !== "" && bare !== last && segments.length <= MAX_DEPTH) {
+            if (bare !== "" && bare !== last && segments.length <= this.depth) {
               this.found.add(`${root.path}/${[...segments.slice(0, -1), bare].join("/")}`);
             }
           }
@@ -119,6 +123,12 @@ export class PathMentions {
   }
 }
 
+/**
+ * Set to `1` for a child whose command line is something to read (a prompt that quotes a chat, the folders a disk scan
+ * looks at): what its argv names is then not a use of it. Its working directory, open files and environment still count.
+ */
+export const ARGV_IS_TEXT_ENV = "CODY_ARGV_IS_TEXT";
+
 const NUMERIC = /^\d+$/;
 /** Every `fd/` and `maps` entry is cheap; this many processes at once is not a burden either. */
 const PROC_CONCURRENCY = 16;
@@ -131,6 +141,10 @@ export interface ProcessScanOptions {
   procRoot?: string;
   /** The pid that must be readable for the scan to count as trustworthy. */
   selfPid?: number;
+  /** Folders whose environment variables only configure them: `NAME=<folder>`
+   *  (a cache location such as UV_CACHE_DIR) is not a use of it. A variable
+   *  naming something inside still counts. */
+  ignoreEnvValues?: ReadonlySet<string>;
 }
 
 /**
@@ -155,9 +169,12 @@ export async function scanProcessUsage(mentions: PathMentions, options: ProcessS
   }
   const self = String(options.selfPid ?? process.pid);
   let selfSeen = false;
+  const ignored = options.ignoreEnvValues;
 
   await mapLimit(pids, PROC_CONCURRENCY, async (pid) => {
     const base = path.join(procRoot, pid);
+    /** Empty when the process is gone or someone else's. */
+    const read = (name: string) => fs.promises.readFile(path.join(base, name), "utf8").catch(() => "");
     for (const name of ["cwd", "exe", "root"]) {
       try {
         mentions.addPath(await fs.promises.readlink(path.join(base, name)));
@@ -177,13 +194,10 @@ export async function scanProcessUsage(mentions: PathMentions, options: ProcessS
     } catch {
       // Someone else's process.
     }
-    for (const name of ["cmdline", "environ", "maps"]) {
-      try {
-        mentions.addText((await fs.promises.readFile(path.join(base, name))).toString("utf8"));
-      } catch {
-        // Gone, or someone else's process.
-      }
-    }
+    const environ = (await read("environ")).split("\0");
+    mentions.addText(environ.filter((entry) => !ignored?.has(entry.slice(entry.indexOf("=") + 1).replace(/\/+$/, ""))).join("\0"));
+    if (!environ.includes(`${ARGV_IS_TEXT_ENV}=1`)) mentions.addText(await read("cmdline"));
+    mentions.addText(await read("maps"));
   });
   if (!selfSeen) return false;
 
