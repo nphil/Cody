@@ -2,7 +2,7 @@
 
 /**
  * Settings › Providers › Anthropic › "API credits (backup)": the Claude API
- * key nphil saved for each signed-in Claude plan account. omp serves the same
+ * key Nphil saved for each signed-in Claude plan account. omp serves the same
  * models on those credits only when every plan has hit its limit (see
  * lib/claude-credits.ts), so the rows exist to say whose credits each key is —
  * not to bind a key to that account's plan.

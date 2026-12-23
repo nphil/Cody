@@ -29,7 +29,7 @@ import type { AgentMessage, ToolCallContent, ToolResultMessage } from "@/lib/typ
 /**
  * HomeLabber approvals in the chat.
  *
- * A HomeLabber tool that needs nphil's Face ID answers with a pending request
+ * A HomeLabber tool that needs Nphil's Face ID answers with a pending request
  * (flagged as an error by the MCP layer) and the agent then polls it with
  * `approval_wait`. `ToolCallBlock` draws the gated call as a card whose state
  * follows the request: the status row here while it waits, then approved,
@@ -278,7 +278,7 @@ function ApprovalItems({ items }: { items: readonly ApprovalItemOutcome[] }) {
   );
 }
 
-/** What a gated call is doing right now, under its header. While nphil has not
+/** What a gated call is doing right now, under its header. While Nphil has not
  *  answered it is the only thing the card needs to say, plus the two ways to
  *  answer: the HomeLabber app (the link opens it when Cody is open on the
  *  phone) and the web page that shows it in full (approving happens on the phone). */

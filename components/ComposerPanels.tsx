@@ -39,7 +39,7 @@ function SubagentStatusBadge({ subagent }: { subagent: SubagentInfo }) {
 function SubagentMetric({ icon: Icon, label, warn = false, children }: {
   icon: LucideIcon;
   label: string;
-  /** Warning colour: the figure is shown with a limit nphil set, not the model's own. */
+  /** Warning colour: the figure is shown with a limit Nphil set, not the model's own. */
   warn?: boolean;
   children: ReactNode;
 }) {

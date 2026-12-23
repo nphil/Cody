@@ -9,7 +9,7 @@ import { getAgentDir } from "./paths";
  * Which Claude plan account each saved API key belongs to.
  *
  * omp's credential store holds the keys themselves (under `anthropic-api`) but
- * a stored API key carries no label, so "this key is nphil's second account's"
+ * a stored API key carries no label, so "this key is Nphil's second account's"
  * is Cody's own record. It holds NO secret — a row id, the account's identity
  * text and a date — so a leak of this file leaks nothing spendable. The pairing
  * is for people (whose credits are these?); omp's routing never reads it.

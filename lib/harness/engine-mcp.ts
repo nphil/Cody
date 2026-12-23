@@ -15,7 +15,7 @@ import type { AcpMcpServer } from "./acp-session";
  *  3. The servers of Settings > Extensions > MCP (`<agent dir>/mcp.json`) that
  *     are switched on, as ACP descriptors. The engine starts or contacts them
  *     itself, so their credentials travel only over the ACP pipe to the engine
- *     nphil chose to run; they are never written to a file the engine reads.
+ *     Nphil chose to run; they are never written to a file the engine reads.
  *
  * Project-level `mcp.json` files are not carried: a repository would choose
  * which commands start when a chat opens. On-demand servers are not listed

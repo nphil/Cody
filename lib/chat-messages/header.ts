@@ -6,7 +6,7 @@ import { clipChars, singleLine } from "../notifications/compose";
  * It arrives in the chat as an ordinary user message, and a model gives a user
  * message a user's authority — so the line says, before anything else, that an
  * agent wrote it, which chat that was, and how to answer. Before this line
- * existed every sender typed its own "this is from another agent, not nphil"
+ * existed every sender typed its own "this is from another agent, not Nphil"
  * warning on top of its message, and the ones that forgot looked like the user.
  *
  * One line, so it can never swallow the message under it; the title is

@@ -2,7 +2,7 @@
  * What was asked for -> exactly one model in a chat's live catalog, and one
  * reasoning level that model really has. Pure: no engine, no I/O.
  *
- * nphil (or an agent speaking for him) says "opus 4.8", "gpt-5.5",
+ * Nphil (or an agent speaking for him) says "opus 4.8", "gpt-5.5",
  * "anthropic/claude-opus-4-8" or "extra high". The catalog holds ids like
  * `claude-opus-4-8` under a provider. Resolution is deliberately strict about
  * the one thing that matters: it NEVER guesses. A phrase that fits several

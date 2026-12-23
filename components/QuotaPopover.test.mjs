@@ -122,8 +122,8 @@ test("buildQuotaView lists every sibling account serving the selected model's pr
         provider: "anthropic",
         id: "acct-1",
         credentialId: 16,
-        identity: "1761280+nphil@users.noreply.github.com",
-        label: "Anthropic (1761280+nphil@users.noreply.github.com's Organization)",
+        identity: "nphil@users.noreply.github.com",
+        label: "Anthropic (nphil@users.noreply.github.com's Organization)",
         planType: "max",
         unlimited: false,
         windows: [usageWindow({

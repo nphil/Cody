@@ -1199,7 +1199,7 @@ const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sessionId, 
 const ToolCallBlock = memo(function ToolCallBlock({ block, result, duration, isStreaming, isActiveStreamBlock, activityDisplayMode = "compact", sessionId, blockIndex }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; isStreaming?: boolean; isActiveStreamBlock?: boolean; activityDisplayMode?: ActivityDisplayMode; sessionId?: string; blockIndex?: number }) {
   const { t } = useI18n();
   const rawError = result?.isError ?? false;
-  // HomeLabber answers a call that needs nphil's Face ID with a request that is
+  // HomeLabber answers a call that needs Nphil's Face ID with a request that is
   // still waiting, which the MCP layer flags as an error. It is not one: an
   // approval card draws its own state (waiting, approved, done, denied, …)
   // instead of the red error look, and is never auto-expanded as a failure.

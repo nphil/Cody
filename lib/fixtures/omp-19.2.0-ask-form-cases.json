@@ -8,7 +8,7 @@
     "other": "<form>\n  <fieldset><legend>Which database?</legend>\n    <label><input type=\"radio\" name=\"db\" value=\"sqlite\"> SQLite</label>\n    <label><input type=\"radio\" name=\"db\" value=\"pg\" checked> Postgres</label>\n    <label><input type=\"radio\" name=\"db\" value=\"mysql\"> MySQL</label>\n  </fieldset>\n  <fieldset><legend>Which languages?</legend>\n    <label><input type=\"checkbox\" name=\"langs\" value=\"ts\"> TypeScript</label>\n    <label><input type=\"checkbox\" name=\"langs\" value=\"py\"> Python</label>\n    <label><input type=\"checkbox\" name=\"langs\" value=\"other\"> Other (say which)</label>\n  </fieldset>\n  <fieldset><legend>Own Other option?</legend>\n    <label><input type=\"radio\" name=\"own\" value=\"a\"> Alpha</label>\n    <label><input type=\"radio\" name=\"own\" value=\"o\"> Other</label>\n  </fieldset>\n</form>",
     "many": "<form>\n  <p>Pick the region, then every feature you want. The list is long on purpose.</p>\n  <fieldset><legend>Which region should host it?</legend>\n    <label><input type=\"radio\" name=\"region\" value=\"r1\"> Region 1 (eu-west-1)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r2\"> Region 2 (eu-north-2)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r3\"> Region 3 (us-east-3)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r4\"> Region 4 (us-west-4)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r5\"> Region 5 (ap-south-5)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r6\"> Region 6 (ap-east-6)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r7\"> Region 7 (sa-east-7)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r8\"> Region 8 (eu-west-8)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r9\"> Region 9 (eu-north-9)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r10\"> Region 10 (us-east-10)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r11\"> Region 11 (us-west-11)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r12\"> Region 12 (ap-south-12)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r13\"> Region 13 (ap-east-13)</label>\n    <label><input type=\"radio\" name=\"region\" value=\"r14\"> Region 14 (sa-east-14)</label>\n  </fieldset>\n  <fieldset><legend>Which features should be enabled?</legend>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f1\"> Feature 1: audit log retention for regulated customers</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f2\"> Feature 2: single sign-on with SCIM provisioning</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f3\"> Feature 3: priority support with a four hour response time</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f4\"> Feature 4: private networking between regions</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f5\"> Feature 5: audit log retention for regulated customers</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f6\"> Feature 6: single sign-on with SCIM provisioning</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f7\"> Feature 7: priority support with a four hour response time</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f8\"> Feature 8: private networking between regions</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f9\"> Feature 9: audit log retention for regulated customers</label>\n    <label><input type=\"checkbox\" name=\"features\" value=\"f10\"> Feature 10: single sign-on with SCIM provisioning</label>\n  </fieldset>\n</form>",
     "matrix": "<form>\n  <p>Rate each option.</p>\n  <table><tr><th>Option</th><th>Keep</th><th>Drop</th></tr>\n    <tr><td>Feature A</td><td><input type=\"radio\" name=\"a\" value=\"keep\" aria-label=\"Keep A\"></td><td><input type=\"radio\" name=\"a\" value=\"drop\" aria-label=\"Drop A\"></td></tr>\n    <tr><td>Feature B</td><td><input type=\"radio\" name=\"b\" value=\"keep\" aria-label=\"Keep B\"></td><td><input type=\"radio\" name=\"b\" value=\"drop\" aria-label=\"Drop B\"></td></tr>\n  </table>\n</form>",
-    "loose": "<form>\n  <p>Before we start.</p>\n  <label for=\"nm\">Your name</label> <input id=\"nm\" name=\"name\" type=\"text\" value=\"nphil\">\n  <label><input type=\"checkbox\" name=\"consent\" value=\"yes\" required> I agree to the terms</label>\n  <label>Budget <input type=\"range\" name=\"budget\" min=\"0\" max=\"100\" value=\"40\"></label>\n  <label>Start date <input type=\"date\" name=\"start\"></label>\n</form>",
+    "loose": "<form>\n  <p>Before we start.</p>\n  <label for=\"nm\">Your name</label> <input id=\"nm\" name=\"name\" type=\"text\" value=\"Nphil\">\n  <label><input type=\"checkbox\" name=\"consent\" value=\"yes\" required> I agree to the terms</label>\n  <label>Budget <input type=\"range\" name=\"budget\" min=\"0\" max=\"100\" value=\"40\"></label>\n  <label>Start date <input type=\"date\" name=\"start\"></label>\n</form>",
     "long": "<form>\n  <h3>Choose a rollout</h3>\n  <p>This paragraph explains the rollout in a lot of words so it wraps over many lines on a phone and has to scroll. This paragraph explains the rollout in a lot of words so it wraps over many lines on a phone and has to scroll. This paragraph explains the rollout in a lot of words so it wraps over many lines on a phone and has to scroll. This paragraph explains the rollout in a lot of words so it wraps over many lines on a phone and has to scroll. </p>\n  <p>Source: https://example.com/a/really/long/path/that/never/breaks/segment-segment-segment-segment-segment-segment-segment-segment-segment-segment-segment-segment-segment-segment-end</p>\n  <p>A second paragraph follows with more background about why the choice matters and what each path costs. A second paragraph follows with more background about why the choice matters and what each path costs. A second paragraph follows with more background about why the choice matters and what each path costs. </p>\n  <fieldset><legend>Which rollout?</legend>\n    <label><input type=\"radio\" name=\"rollout\" value=\"canary\"> Canary first, then everyone after a day of metrics looks clean and the on-call engineer agrees</label>\n    <label><input type=\"radio\" name=\"rollout\" value=\"all\"> Everyone now</label>\n  </fieldset>\n</form>",
     "entities": "<form>\n  <p>Fish &amp; chips &mdash; &pound;5 &#8364; &lt;tag&gt; and &nbsp;spaced.</p>\n  <label>Caf&eacute; <input type=\"text\" name=\"cafe\" value=\"Caf&eacute; &amp; Bar\"></label>\n  <label><input type=\"radio\" name=\"r\" value=\"a&amp;b\"> A &amp; B</label>\n  <label><input type=\"radio\" name=\"r\" value=\"c\"> C</label>\n</form>",
     "pat": "<form>\n  <label>Code <input name=\"code\" pattern=\"[A-Z]{3}[0-9]+\"></label>\n  <label>Long <input name=\"long\" pattern=\"(alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa)+\"></label>\n  <label>Range <input type=\"range\" name=\"vol\" min=\"0\" max=\"10\"></label>\n  <label>When <input type=\"date\" name=\"when\"></label>\n</form>",
@@ -1349,20 +1349,20 @@
       "form": "loose",
       "cancel": false,
       "data": {
-        "name": "nphil",
+        "name": "Nphil",
         "consent": "yes",
         "budget": 55,
         "start": "2026-11-21"
       },
       "formRequested": true,
       "isError": false,
-      "text": "User answers:\n{\n  \"name\": \"nphil\",\n  \"consent\": \"yes\",\n  \"budget\": 55,\n  \"start\": \"2026-11-21\"\n}",
+      "text": "User answers:\n{\n  \"name\": \"Nphil\",\n  \"consent\": \"yes\",\n  \"budget\": 55,\n  \"start\": \"2026-11-21\"\n}",
       "details": {
         "answers": [
           {
             "name": "name",
             "question": "Your name",
-            "answer": "nphil"
+            "answer": "Nphil"
           },
           {
             "name": "consent",
@@ -1387,17 +1387,17 @@
       "form": "loose",
       "cancel": false,
       "data": {
-        "name": "nphil"
+        "name": "Nphil"
       },
       "formRequested": true,
       "isError": false,
-      "text": "User answers:\n{\n  \"name\": \"nphil\",\n  \"budget\": \"\",\n  \"start\": \"\"\n}",
+      "text": "User answers:\n{\n  \"name\": \"Nphil\",\n  \"budget\": \"\",\n  \"start\": \"\"\n}",
       "details": {
         "answers": [
           {
             "name": "name",
             "question": "Your name",
-            "answer": "nphil"
+            "answer": "Nphil"
           },
           {
             "name": "consent",
@@ -2208,19 +2208,19 @@
       "form": "loose",
       "cancel": false,
       "data": {
-        "name": "nphil",
+        "name": "Nphil",
         "budget": 40,
         "start": ""
       },
       "formRequested": true,
       "isError": false,
-      "text": "User answers:\n{\n  \"name\": \"nphil\",\n  \"budget\": 40,\n  \"start\": \"\"\n}",
+      "text": "User answers:\n{\n  \"name\": \"Nphil\",\n  \"budget\": 40,\n  \"start\": \"\"\n}",
       "details": {
         "answers": [
           {
             "name": "name",
             "question": "Your name",
-            "answer": "nphil"
+            "answer": "Nphil"
           },
           {
             "name": "consent",

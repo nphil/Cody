@@ -30,7 +30,7 @@ function ompResult(toolCallId, outcome) {
 function pending(expiresAt) {
   return {
     ok: false,
-    message: `Waiting for nphil to approve this on his phone (request ${ID}, expires 23:13). Call approval_wait with this id. Do not retry the call; a retry returns the same request.`,
+    message: `Waiting for Nphil to approve this on his phone (request ${ID}, expires 23:13). Call approval_wait with this id. Do not retry the call; a retry returns the same request.`,
     data: { approval: { id: ID, status: "pending", expiresAt } },
   };
 }
@@ -193,7 +193,7 @@ test("tool calls that are not HomeLabber approvals keep the card they always had
     role: "toolResult",
     toolCallId: "c9",
     isError: true,
-    content: [{ type: "text", text: "Error: Approvals for this token are paused by nphil; ask him to resume them in HomeLabber" }],
+    content: [{ type: "text", text: "Error: Approvals for this token are paused by Nphil; ask him to resume them in HomeLabber" }],
   };
   const refusedHtml = render([assistant(refusal)], [refused]);
   assert.match(refusedHtml, />error</, "a refusal is a real error and stays one");

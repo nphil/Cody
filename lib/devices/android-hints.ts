@@ -3,7 +3,7 @@
  *
  * Android's kernel binds its own drivers (`cdc_acm` for CDC-ACM serial devices, `ftdi_sio` for FTDI adapters) before
  * Chrome can claim an interface, asks for USB permission per plug, and gives a device with no USB serial number no
- * identity that survives an unplug. nphil's rooted tablet has Latch's "Hardware bridge", which auto-grants Chrome
+ * identity that survives an unplug. Nphil's rooted tablet has Latch's "Hardware bridge", which auto-grants Chrome
  * the listed devices, unbinds those kernel drivers, gives no-serial devices a stable synthetic serial inside Chrome
  * and disables USB autosuspend. These pure helpers pick the message; they run in the page and in tests.
  */

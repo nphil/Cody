@@ -1,10 +1,10 @@
 /**
  * HomeLabber approvals, read out of the chat transcript.
  *
- * HomeLabber (nphil's homelab admin server, an MCP server named `homelabber`)
+ * HomeLabber (Nphil's homelab admin server, an MCP server named `homelabber`)
  * gates some of its tools behind a Face ID approval on his phone. A gated call
  * does not act: it comes straight back with a PENDING request, HomeLabber asks
- * nphil, and after he approves it runs the stored action itself. The agent
+ * Nphil, and after he approves it runs the stored action itself. The agent
  * follows the request with `approval_wait` until it settles. To the engine all
  * of that is ordinary tool calls — and the pending answer is flagged as an
  * error (`ok:false` becomes `isError`), so unaided it reads as a red "Error:".
@@ -31,7 +31,7 @@
  *
  * A result that is not recognisably one of these is `null`, and the caller
  * keeps drawing the ordinary tool card. Nothing in here ever grants anything:
- * a card only describes; nphil approves on his phone.
+ * a card only describes; Nphil approves on his phone.
  */
 import type { AgentMessage, AssistantMessage, ToolCallContent, ToolResultMessage } from "./types";
 import { asNumber, isRecord } from "./type-guards";
@@ -423,7 +423,7 @@ export function buildApprovalIndex(messages: readonly AgentMessage[], toolResult
 }
 
 /**
- * When the last request among these tool calls that is still waiting on nphil
+ * When the last request among these tool calls that is still waiting on Nphil
  * closes (epoch ms), or null when none is. Only a request whose window is
  * known counts: without an expiry there is no moment to stop holding it open.
  * The chat uses it to keep a folded turn open while an answer is owed.

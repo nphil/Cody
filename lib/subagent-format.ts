@@ -15,7 +15,7 @@ export function formatTokens(tokens: number | undefined): string | null {
 /** A helper's context gauge as the chip and the transcript header show it. */
 export interface ContextGauge {
   used: string;
-  /** The model's window, or (when `limit` is set) the size nphil's setting holds the helper's history to. */
+  /** The model's window, or (when `limit` is set) the size Nphil's setting holds the helper's history to. */
   total: string;
   /** Present when the helper's history is capped below its model's window: the share of that window, and the window itself ("1000k"). */
   limit: { percent: number; window: string } | null;
