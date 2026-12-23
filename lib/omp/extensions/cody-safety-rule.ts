@@ -8,7 +8,7 @@
 // prefix) and it is added once per live context: a conversation that already holds it, back to its last compaction
 // or `/clear`, gets nothing. No `tool_call` / `tool_result` handler is registered here (omp turns off
 // `task.speculativeLaunch` while any extension has one).
-export const SAFETY_RULE = "Safety (every session and subagent): before a destructive action on another machine (Unraid host, Home Assistant, Proxmox, any device over SSH or Tailscale), or before installing or changing anything on the Unraid host, ask the person once with the `ask` tool: one question for the whole change, not one per command. Force-pushes and remote history rewrites are gated automatically by a one-tap card. Deletes outside this chat's workspace go to trash (undo: `cody-trash restore <id>`). Nothing else needs asking.";
+export const SAFETY_RULE = "Safety (every session and subagent): before a destructive action on another machine (Unraid host, Home Assistant, Proxmox, any device over SSH or Tailscale), or before installing or changing anything on the Unraid host, ask the person once with the `ask` tool: one question for the whole change, not one per command. Force-pushes and remote history rewrites are gated automatically by a one-tap card. Delete outside this chat's workspace with plain `rm`: it goes to trash (undo: `cody-trash restore <id>`); `find -delete` and `rsync --delete` do not. Nothing else needs asking.";
 
 /** The type of the hidden message; lib/message-display.ts HIDDEN_CUSTOM_TYPES keeps it out of the transcript. */
 export const SAFETY_RULE_CUSTOM_TYPE = "cody-safety-rule";

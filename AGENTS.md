@@ -291,7 +291,7 @@ lib/
   omp/agent-roster.ts  which helper agents exist (built-in unpacked from the binary + agent files); omp/agent-model-overrides.ts  `task.agentModelOverrides` read/write; omp/agent-switch.ts  move one running helper
   omp/extensions/cody-agent-switch.ts  one-shot model for the next helper start (`before_subagent_spawn`, omp 18.19+)
   omp/model-controls.test.mjs + omp/fixtures/model-controls/rpc-lab.mjs  omp 19.1 model-control proofs: recorded frames (`lib/fixtures/omp-19.1.0-{model,queue}-controls.json`, `omp-19.0.0-model-controls.json`) and a real omp child against a fake Anthropic server
-  omp/extensions/cody-safety-rule.ts  the standing safety rule as ONE hidden message (`cody-safety-rule`, ~512 bytes): ask once before destructive work on other machines or changes to the Unraid host
+  omp/extensions/cody-safety-rule.ts  the standing safety rule as ONE hidden message (`cody-safety-rule`, ~600 bytes): ask once before destructive work on other machines or changes to the Unraid host
   omp/extensions/cody-run-on-worker.ts  `run_on_worker` for the main chat AND helper agents (calls /api/internal/workers with CODY_WORKERS_*)
   omp/extensions/cody-shared-browser.ts  `shared_browser` for the main chat AND helper agents (calls /api/internal/display with CODY_SHARED_BROWSER_*); lib/display/shared-browser-definition.ts is its one definition
   omp/engine-db.ts  engine database health service (check, guarded repair, push)
@@ -787,7 +787,7 @@ Details: docs/agents/safety.md
 Details: docs/backups.md
 
 ### Delete guard (`docker/guard/`, `lib/guard/`; full rules in `docs/agents/safety.md`)
-- The image wraps `rm`/`find -delete`/`rsync --delete`/`git push --force`: protected paths (every direct child of `/data`, home, agent dir, workspace root) are blocked, deletes outside the chat's workspace go to `/data/.cody-trash` (3 days, `cody-trash restore`, `/api/trash`) and are logged to `<agent>/cody-guard/audit.jsonl`; force-push asks the owner. Python is covered by a sitecustomize hook. Tests use the `CODY_GUARD_<TOOL>_REAL` recorders, never a real delete. Agent text says `${CODY_SCRATCH:?}`, never bare `$CODY_SCRATCH`.
+- The image wraps `rm`/`find -delete`/`rsync --delete`/`git push --force`: protected paths (every direct child of `/data`, home, agent dir, workspace root) are blocked, deletes outside the chat's workspace go to `/data/.cody-trash` (3 days, `cody-trash restore`, `/api/trash`) and are logged to `<agent>/cody-guard/audit.jsonl`; force-push asks the owner. Python is covered by a sitecustomize hook. omp's shell has a built-in `rm` that runs before PATH: the image turns it off (`PI_DISABLE_RM_BUILTIN=1`, proved by `lib/omp/guard-shell.test.mjs`); `find -delete` and `rsync --delete` typed directly are NOT guarded. Tests use the `CODY_GUARD_<TOOL>_REAL` recorders, never a real delete. Agent text says `${CODY_SCRATCH:?}`, never bare `$CODY_SCRATCH`.
 
 ### Boot never depends on `/data` being whole (`docker/entrypoint.sh`)
 - Every folder Cody expects is recreated at every boot (`_ensure_dir`); a folder that cannot be made is a warning, never an exit. Optional parts (SSH, a broken SSH host key, missing authorized_keys, tools) never block the boot; sshd starts in `_start_sshd`, called from an `if` where `set -e` is off, so each step there needs `|| return 1`.

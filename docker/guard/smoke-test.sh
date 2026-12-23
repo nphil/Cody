@@ -19,6 +19,7 @@ echo keep > /data/home/smoke-keep/file
 
 check "rm is the guard wrapper" sh -c "head -c 300 \$(command -v rm) | grep -q Cody"
 check "real rm kept" test -x /usr/lib/cody-guard/rm.real
+check "omp's built-in rm is off" test "${PI_DISABLE_RM_BUILTIN:-}" = 1
 check "python hook installed" grep -q sitecustomize_cody /etc/python3.11/sitecustomize.py
 
 # 1. an empty variable turns into a glob of the root

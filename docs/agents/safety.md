@@ -8,6 +8,16 @@ An agent that runs `rm -rf $VAR/x` with an empty `$VAR` must not erase the machi
 upgrades keep the wrappers). `docker/guard/cody_guard.py` is the ONE rules module; wrappers and the Python
 hook both call it.
 
+**omp's own shell:** omp's bash tool runs built-in copies of about 90 commands before it looks at `PATH`, `rm`,
+`find` and `rsync` among them, so until 0.102.1 a delete an agent typed skipped the guard (scripts, Python and
+`git push` never did). The image sets `PI_DISABLE_RM_BUILTIN=1`, which turns off that one built-in: `rm` typed
+directly, through `xargs`, `find -exec` or a nested shell reaches the wrapper (`rm` with a `local://` path no longer
+works). omp has no switch for `find` or `rsync` alone (`PI_DISABLE_UUTILS_DESTRUCTIVE` also takes `cp`, `mv`, `ln`,
+`tar` and `dd` away, `PI_DISABLE_UUTILS_BUILTINS` nearly everything), so **`find -delete` and `rsync --delete` typed
+directly are NOT guarded**; the safety note tells every agent to use `rm`. `lib/omp/guard-shell.test.mjs` proves the
+switch on the real engine, the smoke test that the image sets it. Engines that use the system's bash (Claude Code,
+Codex) are covered by the wrappers alone.
+
 **Rules for `rm` / `find -delete` / `rsync --delete*`**, in order (every target is resolved with symlinks):
 1. **Blocked**: a disk root, `/`, `/data` and EVERY direct child of it (`/data/ssh`, `/data/.tailscale_state`, `/data/home`, `/data/agent`, `/data/.zfs`, the trash), everything under `/data/ssh` and `/data/.tailscale_state`, `$HOME`, the agent dir, `agent.db*`, the trash, the
    workspace root itself, anything shallower than depth 2, `.git` of a workspace, and a `$VAR` path that came out
@@ -173,14 +183,15 @@ the work. The rest of the guard lives in the sections above and below.
   kind, outcome, reason. Titles and details are not logged.
 - **The standing rule for agents** is Cody-shipped text, never the owner's
   RULES files: `lib/omp/extensions/cody-safety-rule.ts` adds ONE hidden message
-  (`cody-safety-rule`, 512 bytes, the same text at every spawn, once per live
+  (`cody-safety-rule`, about 600 bytes, the same text at every spawn, once per live
   context, never a `systemPrompt`, no `tool_call` handler) to every omp chat and
   helper. It says: before a destructive action on another machine (Unraid host,
   Home Assistant, Proxmox, any device over SSH or Tailscale), or before
   installing or changing anything on the Unraid host, ask once with the `ask`
   tool; force-pushes and remote history rewrites are gated automatically;
-  deletes outside the chat's workspace go to trash (`cody-trash restore <id>`);
-  nothing else needs asking. ACP engines (Claude Code, Codex) receive no
+  a plain `rm` outside the chat's workspace goes to trash (`cody-trash restore
+  <id>`), `find -delete` and `rsync --delete` do not; nothing else needs asking.
+  ACP engines (Claude Code, Codex) receive no
   Cody-written notes, so they get the gate only through the guard itself.
 - **Tests:** `lib/approvals/broker.test.mjs` (broker, token, card list),
   `lib/approvals/route.test.mjs` (both routes end to end with a fake live chat),

@@ -308,6 +308,9 @@ RUN set -eu; \
   python3 -m compileall -q "$G"; \
   python3 -c 'import sys; sys.exit(0)'; \
   rm -rf /tmp/cody-guard-src
+# omp's bash tool has a built-in rm that runs before anything on PATH, so a delete an agent typed skipped the guard.
+# This omp switch turns that one built-in off (lib/omp/guard-shell.test.mjs runs a real engine with it).
+ENV PI_DISABLE_RM_BUILTIN=1
 
 # 30177 = WebUI (PORT env), 2222 = SSH (CODY_SSH_PORT env; the daemon only
 # starts when CODY_SSH_PASSWORD is set or authorized keys exist — see
