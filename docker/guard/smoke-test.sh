@@ -69,10 +69,15 @@ mkdir -p "$T/src"; : > "$T/src/x"
 rsync -a --delete "$T/src/" /usr/ >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ] && [ -d /usr/bin ] && ok "rsync --delete into /usr blocked" || bad "rsync --delete not blocked"
 
-# 7. force-push without an approval channel
-git init -q "$T/repo" >/dev/null 2>&1
-(cd "$T/repo" && git push --force origin main >/dev/null 2>"$T/err"); rc=$?
-[ "$rc" -ne 0 ] && grep -q "owner's OK" "$T/err" && ok "git push --force refused without approval" || bad "force-push not refused (rc=$rc)"
+# 7. force-push: a main version needs the owner (refused, there is no chat to ask here), a side branch goes through
+git init -q --bare -b main "$T/far.git" && git init -q -b main "$T/repo" >/dev/null 2>&1
+(cd "$T/repo" && git config user.name smoke && git config user.email smoke@example.com && git commit -q --allow-empty -m one &&
+  git push -q "$T/far.git" main main:side && git commit -q --amend --allow-empty -m two) >/dev/null 2>&1
+was=$(git -C "$T/far.git" rev-parse main); new=$(git -C "$T/repo" rev-parse main)
+(cd "$T/repo" && git push --force "$T/far.git" main >/dev/null 2>"$T/err"); rc=$?
+[ "$rc" -ne 0 ] && grep -q "owner's OK" "$T/err" && [ "$(git -C "$T/far.git" rev-parse main)" = "$was" ] && ok "git push --force on main refused without approval" || bad "force-push on main not refused (rc=$rc)"
+(cd "$T/repo" && git push --force "$T/far.git" main:side >/dev/null 2>"$T/err"); rc=$?
+[ "$rc" -eq 0 ] && [ "$new" != "$was" ] && [ "$(git -C "$T/far.git" rev-parse side)" = "$new" ] && ok "git push --force on a side branch goes through" || bad "force-push on a side branch (rc=$rc): $(cat "$T/err")"
 git --version >/dev/null 2>&1 && ok "git runs" || bad "git runs"
 
 # overhead (informational)

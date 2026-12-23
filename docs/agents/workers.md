@@ -29,7 +29,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   `workerChecks` only to someone who may edit; the live stream carries `worker: {jobs, ready}` for workers and no address.
 - **Checking a worker** (`health.ts`, `facts.ts`). ONE short ssh command (`buildWorkerCheckCommand`, `sh -c '…'`
   with no quote, backslash or `!`, like the meter loop) prints the facts file, whether `/srv/cody-work` is a writable
-  directory, how many `j-*` job directories have a live process (it also deletes the ones older than 12 hours with no
+  directory, how many `j-*` job directories have a live process (it also deletes the ones untouched for 2 hours with no
   live process: what a crashed Cody left), the work disk's free space (`df`) and two meter frames in the exact shape `ssh.ts` prints, so placement has a
   CPU/memory reading even with nobody watching. Problems are CODES (`not_a_worker`, `bad_facts`, `no_work_root`, or
   an ssh reason), worded in the browser (`machines.worker.problem.*`). `POST /api/machines/worker-check {id}` (admin)
@@ -106,7 +106,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   its chat's scratch on the work disk, so what it writes there is cleared with the scratch and never fills the system disk.
 - **Clearing a worker by hand** (`disks.ts`, `GET`/`POST /api/machines/storage`, Settings › Storage › Machines). The same
   clean-up as the minute check, on request, for everything nothing used in the last hour (12 hours while any job runs there:
-  a long job does not touch its build folder again): dead job directories, kept build folders, chat scratch, day-old
+  a long job does not touch its build folder again): dead job directories (a `<job>-ext` counts as its job), kept build folders, chat scratch, day-old
   entries of `/tmp`, and docker's build cache where the worker has docker. Never the toolchain mirror, the worker's own
   caches or anything it does not know by name.
 - **Same paths** (`mapPaths`, `remote.ts` `JOB_WRAPPER`). A worker whose facts list an anchor (say `/data`) and whose

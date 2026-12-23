@@ -173,7 +173,7 @@ export function listVersions(input: string, access?: SnapshotAccess, roots: Snap
   const seen = new Set<string>();
   if (now) seen.add(now.fingerprint);
   const versions: SnapshotVersion[] = [];
-  for (const snapshot of listSnapshotNames(root)) {
+  for (const snapshot of root.openable === false ? [] : listSnapshotNames(root)) {
     const found = describe(path.join(root.snapshotDir, snapshot.name, datasetRel));
     if (!found || seen.has(found.fingerprint)) continue;
     seen.add(found.fingerprint);
@@ -249,6 +249,7 @@ export async function restore(
   roots: SnapshotRoot[] = discoverSnapshotRoots(),
 ): Promise<RestoreResult> {
   const { target, root, datasetRel } = locate(input, access, roots);
+  if (root.openable === false) throw new SnapshotError("Cody can't read inside the snapshots here: mount its data folder with RW/Slave access", "not_readable", 409);
   const snapshot = listSnapshotNames(root).find((item) => item.name === snapshotName);
   if (!snapshot) throw new SnapshotError("That snapshot is not available", "snapshot_not_found", 404);
   const source = path.join(root.snapshotDir, snapshot.name, datasetRel);
@@ -298,7 +299,16 @@ function hasEntries(directory: string): boolean {
   }
 }
 
-/** Is there a recent snapshot Cody can see, and can it read inside it. Cheap: a directory listing and one stat per snapshot. */
+/** Snapshot folders that have shown files. What a mount shows is settled when Cody starts, so one look per run is enough. */
+const readableDirs = new Set<string>();
+
+function canReadInside(root: SnapshotRoot, name: string): boolean {
+  if (root.openable === false) return false;
+  if (!readableDirs.has(root.snapshotDir) && hasEntries(path.join(root.snapshotDir, name))) readableDirs.add(root.snapshotDir);
+  return readableDirs.has(root.snapshotDir);
+}
+
+/** Is there a recent snapshot Cody can see, and can it read inside it. Pages ask every ten minutes, so it lists names and looks into one snapshot per run. */
 export function getSnapshotHealth(now: number = Date.now(), roots: SnapshotRoot[] = discoverSnapshotRoots()): SnapshotHealth {
   let count = 0;
   let newest: (SnapshotName & { root: SnapshotRoot }) | null = null;
@@ -318,7 +328,7 @@ export function getSnapshotHealth(now: number = Date.now(), roots: SnapshotRoot[
   const ageMs = Math.max(0, now - newest.takenAt);
   return {
     visible: true,
-    readable: hasEntries(path.join(newest.root.snapshotDir, newest.name)),
+    readable: canReadInside(newest.root, newest.name),
     count,
     newestAt: newest.takenAt,
     newestName: newest.name,

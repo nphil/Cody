@@ -561,7 +561,16 @@ def rsync_main(args):
 # ---------------------------------------------------------------- git push
 GIT_GLOBAL_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path",
                               "--config-env", "--attr-source"})
-PUSH_VALUE = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"})
+PUSH_VALUE = frozenset({"--push-option", "--repo", "--receive-pack", "--exec", "--recurse-submodules"})
+PUSH_FORCE = frozenset({"--force", "--force-with-lease", "--force-if-includes", "--delete"})
+PUSH_BULK = frozenset({"--mirror", "--prune", "--all", "--branches"})
+PUSH_TAGS = frozenset({"--tags", "--follow-tags"})
+PUSH_OTHER = frozenset({"--dry-run", "--quiet", "--verbose", "--porcelain", "--progress", "--verify", "--thin", "--atomic",
+                        "--set-upstream", "--signed", "--ipv4", "--ipv6"})
+PUSH_KNOWN = PUSH_VALUE | PUSH_FORCE | PUSH_BULK | PUSH_TAGS | PUSH_OTHER
+# Branches that hold a main version or a release, whatever the server calls its default.
+MAIN_BRANCH = re.compile(r"(main|master|trunk|production|stable)$", re.I)
+RELEASE_BRANCH = re.compile(r"(releases?([/_-].*)?|v?\d+(\.(\d+|x))*)$", re.I)
 
 
 def git_parse(args):
@@ -582,66 +591,238 @@ def git_parse(args):
     return None, len(args), workdir
 
 
-def push_is_risky(rest):
-    skip = False
-    positional = 0
-    end = False
-    for a in rest:
-        if skip:
-            skip = False
-        elif end or not a.startswith("-"):
-            positional += 1
-            if positional >= 2 and a[:1] in ("+", ":"):
-                return True
-        elif a == "--":
-            end = True
-        elif a in PUSH_VALUE:
-            skip = True
-        elif a.startswith("--"):
-            if a.split("=", 1)[0] in ("--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete", "--prune"):
-                return True
-        elif not a.startswith("-o") and ("f" in a[1:] or "d" in a[1:]):
-            return True
-    return False
+class Push:
+    """What the arguments of `git push` ask for."""
+
+    def __init__(self, rest):
+        self.force = False    # it may overwrite or delete something
+        self.bulk = False     # every branch, not named ones
+        self.tags = False
+        self.dry = False
+        self.doubt = False    # something this does not understand
+        self.probe = []       # the same arguments without --quiet, for the dry run
+        self.repo = None
+        words = []
+        i = 0
+        end = False
+        while i < len(rest):
+            a = rest[i]
+            i += 1
+            if end or a == "-" or not a.startswith("-"):
+                words.append(a)
+                self.probe.append(a)
+            elif a == "--":
+                end = True
+                self.probe.append(a)
+            elif a.startswith("--"):
+                i = self.long(a, rest, i)
+            else:
+                i = self.short(a, rest, i)
+        self.remote = words[0] if words else self.repo
+        self.refs = words[1:]
+        for ref in self.refs:
+            if ref[:1] in ("+", ":"):
+                self.force = True
+            if "*" in ref or ref in (":", "+:"):
+                self.bulk = True
+
+    def long(self, a, rest, i):
+        name, eq, value = a.partition("=")
+        if name.startswith("--no-"):
+            self.probe.append(a)
+            if name.startswith("--no-d"):  # --no-dry-run would make the dry run a real push
+                self.doubt = True
+            return i
+        if name not in PUSH_KNOWN:  # git takes any unique beginning of an option
+            fits = [k for k in PUSH_KNOWN if k.startswith(name)]
+            if len(fits) != 1:
+                self.probe.append(a)
+                self.doubt = True
+                return i
+            name = fits[0]
+        if name == "--quiet":
+            return i
+        self.probe.append(a)
+        if name in PUSH_VALUE and not eq:
+            value = rest[i] if i < len(rest) else ""
+            self.probe += rest[i:i + 1]
+            i += 1
+        if name == "--repo":
+            self.repo = value
+        elif name == "--recurse-submodules" and value not in ("no", "check"):
+            self.doubt = True
+        elif name == "--dry-run":
+            self.dry = True
+        elif name in PUSH_FORCE:
+            self.force = True
+        elif name in PUSH_TAGS:
+            self.tags = True
+        elif name in PUSH_BULK:
+            self.bulk = True
+            if name in ("--mirror", "--prune"):
+                self.force = True
+                self.tags = self.tags or name == "--mirror"
+        return i
+
+    def short(self, a, rest, i):
+        kept = "-"
+        for at, letter in enumerate(a[1:], 1):
+            if letter == "o":  # the rest of the word, or the next word, is its value
+                kept += a[at:]
+                self.probe.append(kept)
+                if at == len(a) - 1:
+                    self.probe += rest[i:i + 1]
+                    i += 1
+                return i
+            if letter == "q":
+                continue
+            kept += letter
+            if letter in "fd":
+                self.force = True
+            elif letter == "n":
+                self.dry = True
+            elif letter not in "uv46":
+                self.doubt = True
+        if kept != "-":
+            self.probe.append(kept)
+        return i
+
+
+def hide_login(text):
+    """A web address may carry a password or token before the @."""
+    return re.sub(r"(\w://)[^/@\s]+@", r"\1", text)
+
+
+def git_ask(base, args, timeout=60):
+    """Run the real git quietly, never asking for a password. -> (exit code, stdout, stderr)"""
+    import subprocess
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    r = subprocess.run([real_bin("git")] + base + args, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       errors="replace", timeout=timeout, env=env)
+    return r.returncode, r.stdout, r.stderr
+
+
+def push_urls(base, remote):
+    """The addresses a push goes to; [] when there is no telling."""
+    def config(key):
+        return git_ask(base, ["config", "--get", key], 10)[1].strip()
+    if not remote:
+        branch = git_ask(base, ["symbolic-ref", "--short", "-q", "HEAD"], 10)[1].strip()
+        remote = (branch and config("branch.%s.pushRemote" % branch)) or config("remote.pushDefault") \
+            or (branch and config("branch.%s.remote" % branch)) or "origin"
+    code, out, _ = git_ask(base, ["remote", "get-url", "--push", "--all", remote], 10)
+    return out.split("\n")[:-1] if code == 0 else [remote]
+
+
+def project_name(url):
+    """'LumaBrowser on git.nateshome.net' for a remote's address."""
+    m = re.match(r"\w+://(?:[^/@]*@)?([^/:]+)(?::\d+)?/(.*)$", url) or re.match(r"(?:[^/@:]+@)?([^/:]+):(?!/)(.*)$", url)
+    host, path = m.groups() if m else ("", url)
+    name = os.path.basename(path.rstrip("/"))
+    name = name[:-4] if name.endswith(".git") else name
+    return (name or "this project") + (" on " + host if host else "")
+
+
+def judge_push(base, push):
+    """What a push that may overwrite something would really do, from git's own dry run and the server.
+    -> ("run", None): nothing is lost. ("side", {ref: commit}): named side branches only, with what they hold now.
+       ("fail", (code, text)): git refuses it anyway. ("ask", title): a main version, a release, a whole project, or no telling."""
+    unsure = ("ask", "Allow this force-push?")
+    try:
+        if push.dry and not push.doubt:
+            return "run", None
+        urls = push_urls(base, push.remote)
+        of = " of " + project_name(urls[0])
+        if push.bulk:
+            both = push.tags or any("refs/tags/" in r or r.lstrip("+").startswith("refs/*") for r in push.refs)
+            return "ask", "Overwrite every branch%s%s?" % (" and version tag" if both else "", of)
+        if push.tags:
+            return "ask", "Overwrite version tags%s?" % of
+        if push.doubt:
+            return unsure
+        code, out, err = git_ask(base, ["push", "--dry-run", "--porcelain", "--no-verify"] + push.probe)
+        changes = []
+        for line in out.split("\n"):
+            part = line.split("\t")
+            if len(part) >= 3 and len(part[0]) == 1 and ":" in part[1]:
+                changes.append((part[0], part[1].rsplit(":", 1)[1]))
+        if code != 0 and not any(flag in " +-" for flag, _ in changes):
+            return "fail", (code, out + err)
+        if code == 0 and "Done" not in out.split("\n"):
+            return unsure
+        losing = [(flag, ref) for flag, ref in changes if flag not in "=*"]  # = is up to date, * is new
+        if not losing:
+            return "run", None
+        before = {}
+        for url in urls:
+            code, out, _ = git_ask(base, ["ls-remote", "--symref", url, "HEAD"] + [ref for _, ref in losing])
+            held = dict(reversed(line.split("\t", 1)) for line in out.split("\n") if "\t" in line and not line.startswith("ref: "))
+            head = re.search(r"^ref: refs/heads/(.+)\tHEAD$", out, re.M)
+            if code != 0 or not head:
+                return unsure
+            for flag, ref in losing:
+                verb = "Delete" if flag == "-" else "Overwrite"
+                of = " of " + project_name(url)
+                name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ""
+                if ref.startswith("refs/tags/"):
+                    return "ask", "%s the version tag %s%s?" % (verb, ref[len("refs/tags/"):], of)
+                if not name:
+                    return "ask", "%s %s%s?" % (verb, ref, of)
+                if name == head.group(1) or MAIN_BRANCH.match(name):
+                    return "ask", "%s the main version%s%s?" % (verb, "" if name in ("main", "master") else " (%s)" % name, of)
+                if RELEASE_BRANCH.match(name):
+                    return "ask", "%s the release branch %s%s?" % (verb, name, of)
+                if ref not in held:
+                    return unsure
+                before[ref if len(urls) == 1 else "%s %s" % (hide_login(url), ref)] = held[ref]
+        return "side", before
+    except Exception:  # a guard bug or a server that does not answer: the person decides
+        return unsure
 
 
 def git_main(args):
     sub, first, workdir = git_parse(args)
-    if sub != "push" or not push_is_risky(args[first:]):
+    if sub != "push":
         run_real("git", args)
+    push = Push(args[first:])
+    if not push.force:
+        run_real("git", args)
+    verdict, found = judge_push(args[:first - 1], push)
+    if verdict == "run":
+        run_real("git", args)
+    if verdict == "fail":
+        sys.stderr.write(found[1])
+        sys.exit(found[0])
     c = Cfg()
+    shown = [hide_login(a) for a in args]
+    where = os.path.realpath(workdir or os.getcwd())
+    if verdict == "side":
+        audit(c, "git", shown, [where], "allowed", "side branch", extra={"before": found})
+        for ref, commit in found.items():
+            sys.stderr.write("git: %s was at %s before this push (kept in Cody's guard log).\n" % (ref, commit))
+        run_real("git", args)
     token = os.environ.get("CODY_APPROVAL_TOKEN", "")
     endpoint = os.environ.get("CODY_APPROVAL_ENDPOINT", "")
-    where = os.path.realpath(workdir or os.getcwd())
-    summary = "git " + " ".join(args)
     if not token or not endpoint:
-        sys.stderr.write("git: blocked: force-push needs the owner's OK; run it from a Cody chat so Cody can ask.\n")
-        audit(c, "git", args, [where], "denied", "no approval channel")
+        sys.stderr.write("git: blocked: this force-push needs the owner's OK (%s) Run it from a Cody chat so Cody can ask.\n" % found)
+        audit(c, "git", shown, [where], "denied", "no approval channel")
         sys.exit(1)
-    approved, reason = ask_approval(endpoint, token, where, summary, args)
+    detail = "Folder: %s\nCommand: git %s" % (where, " ".join(shown))
+    if found == "Allow this force-push?":
+        detail = "Cody could not tell what it would overwrite.\n" + detail
+    approved, reason = ask_approval(endpoint, token, found, detail)
     if approved:
-        audit(c, "git", args, [where], "approved", "owner tapped Yes")
+        audit(c, "git", shown, [where], "approved", "owner tapped Yes")
         run_real("git", args)
-    audit(c, "git", args, [where], "denied", reason)
+    audit(c, "git", shown, [where], "denied", reason)
     sys.stderr.write("git: blocked: the force-push was not approved (%s). Nothing was pushed.\n" % reason)
     sys.exit(1)
 
 
-def ask_approval(endpoint, token, where, summary, args):
+def ask_approval(endpoint, token, title, detail):
     import json
     import urllib.request
-    remote = ""
-    try:
-        import subprocess
-        sub, first, workdir = git_parse(args)
-        names = [a for a in args[first:] if not a.startswith("-")]
-        if names:
-            remote = subprocess.run([real_bin("git"), "-C", where, "remote", "get-url", names[0]], capture_output=True,
-                                    text=True, timeout=5).stdout.strip()
-    except Exception:
-        pass
-    detail = "Folder: %s\nCommand: %s%s" % (where, summary, ("\nRemote: " + remote) if remote else "")
-    body = json.dumps({"kind": "force_push", "title": "Allow this force-push?", "detail": detail}).encode()
+    body = json.dumps({"kind": "force_push", "title": title[:160], "detail": detail}).encode()
     request = urllib.request.Request(endpoint, data=body, method="POST",
                                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     try:

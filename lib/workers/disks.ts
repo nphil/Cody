@@ -7,9 +7,10 @@ import { DEFAULT_WORK_ROOT } from "./types";
 /**
  * The workers' disks for Settings › Storage › Machines: how full they are, how
  * much of what they hold finished jobs left behind, and a clear for exactly
- * that. The check that runs every minute (facts.ts) already removes what is two
- * weeks old, or sooner when the disk fills up; this is the same clean-up on
- * request, for everything nothing used in the last hour.
+ * that. The check that runs every minute (facts.ts) already removes dead jobs
+ * after two hours and caches after two weeks, or sooner when the disk fills up;
+ * this is the same clean-up on request, for everything nothing used in the last
+ * hour.
  */
 
 const SAFE_PATH = /^\/[A-Za-z0-9_./-]*$/;
@@ -23,7 +24,8 @@ const SYSTEM_LOW_KB = 2 * 1024 * 1024;
  * One script for both: it prints `@DISK total free` (KiB, the work disk),
  * `@SYSTEM free` (only for a nearly full system disk of its own), `@JOBS n`,
  * `@LEFTOVERS KiB` and `@END`; with `clear` it removes the leftovers in between
- * and prints `@LEFT KiB`. Leftovers are job directories nothing runs in, build
+ * and prints `@LEFT KiB`. Leftovers are job directories nothing runs in (a
+ * `<job>-ext` is in use as long as its job runs), build
  * folders and chat scratch untouched for an hour (12 hours while any job runs:
  * a long one does not touch its folder again), and entries of the temp folder
  * a day old.
@@ -35,10 +37,10 @@ export function buildWorkerDiskCommand(options: { clear?: boolean; workRoot?: st
   const lines = [
     `R=${workRoot} T=${tmpDir}`,
     'cd "$R" 2>/dev/null || { echo "@NOROOT"; exit 0; }',
-    'n=0; for d in "$R"/j-*; do p=$(cat "$d/.pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && n=$((n+1)); done',
+    'n=0; for d in "$R"/j-*; do [ "$d" = "${d%-ext}" ] || continue; p=$(cat "$d/.pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && n=$((n+1)); done',
     'M=60; [ "$n" -gt 0 ] && M=720',
     'leftovers() {',
-    '  for d in "$R"/j-*; do [ -d "$d" ] || continue; p=$(cat "$d/.pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && continue; find "$d" -maxdepth 0 -mmin +60 2>/dev/null; done',
+    '  for d in "$R"/j-*; do [ -d "$d" ] || continue; p=$(cat "${d%-ext}/.pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && continue; find "$d" -maxdepth 0 -mmin +60 2>/dev/null; done',
     '  for d in "$R"/keep/* "$R"/scratch/*; do [ -d "$d" ] && find "$d" -maxdepth 0 -mmin "+$M" 2>/dev/null; done',
     '  find "$T" -mindepth 1 -maxdepth 1 -mmin +1440 ! -name ".*" 2>/dev/null',
     "}",

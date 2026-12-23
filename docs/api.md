@@ -1107,6 +1107,7 @@ moved to Recently deleted first, `/api/trash`) or `in-place` (only when nothing
 is there). Returns `{"path","mode","snapshot","trashId?","files","bytes"}`.
 Errors: `400 invalid_body | invalid_mode | invalid_path`, `403 access_denied`,
 `404 snapshot_not_found | not_in_snapshot | not_snapshotted`, `409 exists`,
+`409 not_readable` (Cody's data folder is not mounted RW/Slave),
 `500 copy_failed | trash_failed`, `507 too_many_copies`. Nothing is written into
 a snapshot, and a failed restore leaves the current copy untouched.
 

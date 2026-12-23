@@ -254,7 +254,11 @@ container the snapshot **names** list but their **contents are unreadable**
 (reading a file fails) unless the `/data` mount is set to
 **RW/Slave** (Docker `rslave`): ZFS mounts a snapshot on first access in the
 host's mount namespace, and a mount with private propagation never sees it.
-The bundled template sets `Mode="rw,slave"` on App Data.
+The bundled template sets `Mode="rw,slave"` on App Data. Without it Cody does
+not look inside snapshots at all, because each one opened from such a container
+stays attached on the server and can no longer be deleted ("dataset is busy").
+If that already happened (Cody up to 0.102.1): on the server, `umount
+<App Data>/.zfs/snapshot/<name>`, then `zfs destroy <dataset>@<name>`.
 
 On an existing install: Docker tab → Cody → **Edit** → App Data row → **Access
 Mode: RW/Slave** → **Apply** (this recreates the container; `/data` is a volume,

@@ -30,8 +30,9 @@ const MIB = 1024 * 1024;
  * - `@NOFILE` alone when the machine has no facts file (not a worker);
  * - `@FACTS` the file; `@ROOT` `yes`/`no`: the work root is a writable
  *   directory; `@JOBS` how many job directories have a live process (it also
- *   removes the ones a crashed Cody left behind, older than 12 hours and not
- *   running, and tidies the warm caches jobs leave under `keep/` and
+ *   removes the ones a crash left behind, untouched for two hours and not
+ *   running (`<job>-ext` belongs to its job and lives as long as it), and
+ *   tidies the warm caches jobs leave under `keep/` and
  *   `scratch/`: anything untouched for two weeks, and the oldest first when
  *   the disk is over 85% full; a cache used in the last hour is never taken;
  *   and it ends processes of jobs whose directory is already gone);
@@ -59,9 +60,9 @@ export function buildWorkerCheckCommand(
     'echo @FACTS; cat "$F"; echo',
     'echo @ROOT; if [ -d "$R" ] && [ -w "$R" ]; then echo yes; else echo no; fi',
     "echo @JOBS; n=0",
-    'for d in "$R"/j-*; do [ -d "$d" ] || continue; p=$(cat "$d/.pid" 2>/dev/null); '
-    + 'if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then n=$((n+1)); '
-    + 'elif [ -n "$(find "$d" -maxdepth 0 -mmin +720 2>/dev/null)" ]; then wipe "$d"; fi; done',
+    'for d in "$R"/j-*; do [ -d "$d" ] || continue; p=$(cat "${d%-ext}/.pid" 2>/dev/null); '
+    + 'if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then [ "$d" = "${d%-ext}" ] && n=$((n+1)); '
+    + 'elif [ -n "$(find "$d" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then wipe "$d"; fi; done',
     "echo $n",
     // A job whose directory is gone has ended, however it ended: whatever still runs of it is a leftover.
     'grep -aoHs "CODY_JOB_DIR=[^[:cntrl:]]*" /proc/[0-9]*/environ 2>/dev/null | while IFS=: read f v; do [ -d "${v#*=}" ] && continue; f=${f#/proc/}; kill -KILL "${f%/environ}" 2>/dev/null; done',

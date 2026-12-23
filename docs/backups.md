@@ -118,7 +118,9 @@ Hourly (sanoid) snapshots show up at
 **contents are only readable in the container if `/data` is mounted
 RW/Slave** (Docker `rslave`): ZFS mounts a snapshot lazily in the host's mount
 namespace and a private mount never sees it, so the names list but reading
-fails. The shipped Unraid template sets this; on an existing install edit the
+fails. Any container that opens a snapshot through a private mount (a backup app
+too) also leaves it attached on the host, where it can no longer be deleted. The
+shipped Unraid template sets RW/Slave; on an existing install edit the
 container, set App Data to **Access Mode: RW/Slave**, Apply (recreates the
 container, nothing is lost). Details and the check: `docs/unraid.md`.
 

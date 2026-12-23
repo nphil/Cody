@@ -33,10 +33,24 @@ Codex) are covered by the wrappers alone.
 Unknown flags and `rm -i` pass through to the real `rm` after the block check, with a log line.
 `find`, `rsync` and `git` take a shell fast path (no Python) unless `-delete` / `--del*` / `push` is present.
 
-**git push**: `--force`, `-f`, `--delete`, `--mirror`, `--prune`, `+refspec` and `:ref` pushes ask the owner
-first: POST `$CODY_APPROVAL_ENDPOINT` (`/api/internal/approvals`, `Bearer $CODY_APPROVAL_TOKEN`, body
-`{kind:"force_push",title,detail}`), waits up to 11 minutes. No token/endpoint (run outside a Cody chat) means
-refused. Every outcome is logged as asked / approved / denied.
+**git push**: a push that may overwrite or delete something (`--force*`, `-f`, `--delete`, `-d`, `--mirror`,
+`--prune`, `+refspec`, `:ref`, and their short or abbreviated forms) is judged by WHAT it would overwrite
+(`Push` and `judge_push` in `cody_guard.py`; the owner's rule, 23 Dec 2026: 13 of the first 14 cards were about side
+branches). Git itself says what that is: the guard runs the same push as `--dry-run --porcelain --no-verify`, then
+`ls-remote --symref` for the server's default branch and the present commits.
+- **The owner is asked** when a forced push touches the server's default branch, `main`, `master`, `trunk`,
+  `production`, `stable`, a release branch (`release/*`, `release-*`, `v1`, `1.2.x`), any tag, any ref that is not
+  a branch, or goes in bulk (`--mirror`, `--prune`, `--all`, `--branches`, `*`, `--tags`, `--follow-tags`). Also
+  whenever there is doubt: an option the guard does not know, a server that names no default branch, no answer in 60
+  seconds, an error in the guard. The card's title says what would be lost ("Overwrite the main version of
+  LumaBrowser on git.nateshome.net?").
+- **It goes through without a card** when every branch it overwrites or deletes is a named side branch. First the
+  audit line `action:"allowed", reason:"side branch"` records `before: {ref: commit}`, and the same is printed, so
+  the branch can be put back. Also when nothing is lost: a new branch, an up-to-date one, the caller's own
+  `--dry-run`. A push git refuses anyway (no such branch, stale lease, no access) just shows git's error.
+- **Asking**: POST `$CODY_APPROVAL_ENDPOINT` (`/api/internal/approvals`, `Bearer $CODY_APPROVAL_TOKEN`, body
+  `{kind:"force_push",title,detail}`), waits up to 11 minutes. No token/endpoint (run outside a Cody chat) means
+  refused. The outcome is logged as approved / denied. A login inside an address is never shown or logged.
 
 **Python hook**: `sitecustomize_cody.py` is imported from `/etc/python3.11/sitecustomize.py` and wraps
 `os.remove`, `os.rmdir`, `shutil.rmtree` (outside-workspace trees go to the trash; single files only block
@@ -87,9 +101,9 @@ subfolder (`/workspace` here) is mapped to the dataset's own root mount, and the
 path inside the snapshot is the path relative to that root (`datasetRoot`).
 `CODY_SNAPSHOT_ROOTS` (JSON `[{"mountpoint","snapshotDir","datasetRoot?"}]`)
 replaces discovery; tests use it with temp dirs. Names are sanoid's
-`autosnap_YYYY-MM-DD_HH:MM:SS_<hourly|daily|…>` in server-local time; the
-snapshot directory's mtime (ZFS creation time) is the timestamp, the name only
-the fallback.
+`autosnap_YYYY-MM-DD_HH:MM:SS_<hourly|daily|…>` in server-local time. The time
+comes from the name; only a name without one is dated by its folder's mtime (ZFS
+creation time), read once per run.
 
 **Versions.** `listVersions(path)` looks the path up in every snapshot, newest
 first (max 200), and drops copies identical to the current one (a file: same
@@ -114,15 +128,31 @@ chat's working folder).
 **Health.** `getSnapshotHealth()`: `visible` (a snapshot is listed), `readable`
 (one can be opened), `count`, `newest*`, `ageMs`, `stale` (newest older than
 `STALE_AFTER_MS` = 2 h, or none). Hourly snapshots plus sanoid's schedule mean
-2 h is "missed at least one". Other slices import this exact name.
+2 h is "missed at least one". Other slices import this exact name. Every open
+page asks every ten minutes, so it lists names and opens ONE snapshot per run of
+Cody (once one was readable, the mount is known to work).
 
-**Known limit in the Unraid container.** The `/data/.zfs/snapshot/*` directories
-are listed but EMPTY inside the container (the bind mount does not carry the
-host's snapshot automounts; `stat -f` gives EIO). Health then reports
+**Looking inside a snapshot attaches it on the host.** Any look does it, also a
+`stat` of the snapshot's folder (Node's `statSync`/`lstatSync` do not ask the
+kernel to leave automounts alone); listing `.zfs/snapshot` does not. What follows
+depends on how `/data` is mounted into the container:
+- **RW/Slave** (`master:` or `shared:` in `/proc/self/mountinfo`): the files show,
+  ZFS keeps track of the snapshot, detaches it after five minutes without use, and
+  can delete it at any time.
+- **Private** (Docker's default): the container sees an empty folder, and ZFS
+  forgets that it attached the snapshot (`zfsctl_snapshot_mount` drops its entry
+  when it cannot follow the new mount). It stays attached on the host for good and
+  `zfs destroy` answers "dataset is busy". On 20 Dec 2026 thirteen snapshots were
+  opened that way while this feature was being built; from 21 to 23 Dec they could
+  not be pruned and held 35 GB, until `/data` was full and Cody refused new work.
+  Cure on the host, per snapshot: a plain `umount` of its folder, then `zfs destroy`.
+
+So `rootsFromMountinfo` marks a private mount inside a container
+`openable: false`, and then nothing opens a snapshot: health says
 `visible: true, readable: false`, the banner and Settings card say "Cody can't
-read inside snapshots yet", and `listVersions` finds nothing. The fix is on the
-host: mount `/data` with RW/Slave propagation in the Unraid template. Until then
-restore is untested against real snapshots (the tests use temp dirs).
+read inside snapshots yet", `listVersions` finds nothing and `restore` answers
+`409 not_readable`. The fix is on the host: mount `/data` RW/Slave
+(docs/unraid.md). Agents must not `ls` into `.zfs/snapshot/<name>` there either.
 
 **Agent tool.** `restore_from_snapshot` (definition in `lib/snapshots/tool.ts`,
 registered for omp in `lib/rpc-manager.ts` and for ACP engines through
@@ -140,7 +170,8 @@ clears), re-checked on page wake and every 10 minutes.
 
 ## Approvals (force-push)
 
-The guard asks the person before a force-push or a remote history rewrite. It is
+The guard asks the person before a force-push that could overwrite a main version,
+a release, a tag or a whole project (which pushes: "git push" above). It is
 one tap, with no codes and no Face ID, and it comes to the chat that is running
 the work. The rest of the guard lives in the sections above and below.
 
@@ -188,7 +219,7 @@ the work. The rest of the guard lives in the sections above and below.
   helper. It says: before a destructive action on another machine (Unraid host,
   Home Assistant, Proxmox, any device over SSH or Tailscale), or before
   installing or changing anything on the Unraid host, ask once with the `ask`
-  tool; force-pushes and remote history rewrites are gated automatically;
+  tool; force-pushes are checked automatically, side branches need no card;
   a plain `rm` outside the chat's workspace goes to trash (`cody-trash restore
   <id>`), `find -delete` and `rsync --delete` do not; nothing else needs asking.
   ACP engines (Claude Code, Codex) receive no
