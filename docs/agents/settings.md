@@ -461,6 +461,9 @@ setting added upstream appears without a Cody change.
 ### Settings in omp 19.7.1 (708 definitions by Cody's loader; 19.7.0 had 707)
 - Audited with `loadOmpRegistrySettings` on both real packages: one added, none removed. **Added:** `providers.antigravity-cli.conversationSweep` (boolean, default true; config-file only, no `ui` block, so Cody's page does not show it). **Text only:** `speech.cloud` now names `xiaomi-tts`; `context.applyToolChangesImmediately` says `/reload` where it said `/refresh`. No type or default changed.
 
+### Settings in omp 19.8.12
+- **Added (four, none shown as a row):** `auth.broker.extensions`, `auth.gateway.extensions`, `plugins.doctor.loadExtensions` (each only for an omp command line) and `tools.textToolCallModels` (written by omp's own question, see session-runtime.md "omp 19.8.12"). **Changed defaults:** `tools.textToolCalls` false, `steeringTarget` `aside`, `btw.inject` true (the last two are terminal-only here).
+
 ### Settings in omp 19.8.9 (530 definitions by Cody's loader; 19.8.2 had 523)
 - Audited with `getOmpSettingsSchema` on both real packages. **Added:** `display.requestStatusDelaySeconds` and `live.idleStopMinutes` (terminal-only by prefix), `paste.autoFileThreshold` (terminal paste handling; added to the terminal-only list), `thinkingTitles`, `tools.agentCursorStyle`, `task.capEffortAtParent` (default true; subagents.md), `task.promptCacheFanout` (default false), `providers.deltaTunnel`. **Removed:** `providers.stencilDeltaTunnel` (renamed to `providers.deltaTunnel`; Cody hand-lists neither). Other changes are text only.
 

@@ -95,7 +95,7 @@ const TERMINAL_ONLY_KEYS = new Set([
   "composer.bar",
   "composer.predictionTimeoutMs",
   // omp 19.8.0: whether a message typed while the agent works steers it (`steer`) or goes to the /btw aside topic
-  // (`aside`). Read only by the TUI (input-controller.ts, btw-controller.ts, ui/shell/dock.ts); session/btw-turn.ts
+  // (`aside`, the default since 19.8.12). Read only by the TUI (input-controller.ts, btw-controller.ts, ui/shell/dock.ts); session/btw-turn.ts
   // mentions it in a comment, and nothing under modes/rpc does. Cody's own /btw sends `btw` over RPC and its composer
   // steers through its own queue, so the setting reaches nothing here.
   "steeringTarget",
@@ -129,7 +129,7 @@ const TERMINAL_ONLY_KEYS = new Set([
   //    supplied by the TUI, and the renderers are only asked for by its
   //    transcript;
   //  - `btw.inject`: `/btw` drafting an <inject> prompt for Alt+I in the TUI (19.8.3+
-  //    would apply it to RPC `btw` too, so Cody sends `inject: false`);
+  //    would apply it to RPC `btw` too, so Cody sends `inject: false`; on by default since 19.8.12);
   //  - `async.printWake`: makes print mode (`-p`) wait for background jobs (default true since omp 19.4). Cody's own `-p` children run with `--no-tools` or `--tools=web_search`, where nothing can be left running (checked on 19.4.0), so a chat never meets it.
   "update.auto",
   "session.worktreeScope",

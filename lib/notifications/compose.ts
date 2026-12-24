@@ -213,6 +213,16 @@ export function toolApprovalSelect(event: Record<string, unknown>): ToolApproval
 }
 
 /**
+ * An engine `select` that offers to switch a protection off for good. omp 19.8.12 asks "Dangerously enable in-band
+ * text tool calls?" with "Dangerously enable for this model (saved)", which then holds in every later session
+ * (lib/fixtures/omp-19.8.12-text-tools-consent.json). A notification can grant something once and nothing broader,
+ * so such a dialog gets no buttons and no token answers it: the person reads it in the chat.
+ */
+export function isLastingGrantSelect(event: Record<string, unknown>): boolean {
+  return event.method === "select" && [event.title, ...strings(event.options)].some((text) => typeof text === "string" && /^\s*dangerously\b/i.test(text));
+}
+
+/**
  * The reply Cody's "Extension Tool Requests: Auto approve" setting sends for a tool approval, or null when the
  * request must stay with the person. It allows THIS call once and nothing broader: the `select` form (what omp
  * 18.8.3 and 18.19.0 really send) answers the single-call option picked out by {@link toolApprovalSelect}, and a
@@ -295,7 +305,8 @@ function choicesFromLabels(labels: string[], answer: (label: string) => Record<s
  *    approval gets exactly "Allow once" and "Deny" (never a session-wide or
  *    remembered approval), and the "Other (type your own)" row of omp's
  *    field-by-field `ask` is no button. A multi-choice field of that walk gets
- *    none: a tap would tick the box, not answer.
+ *    none: a tap would tick the box, not answer. Neither does a dialog that
+ *    offers a lasting grant ({@link isLastingGrantSelect}).
  *  - ask: one per option, when it is a single question that takes one answer
  *    and has at most three options.
  * Anything else (typed input, an editor, a link, a form, a long list) needs the
@@ -326,7 +337,7 @@ export function answerOfferForUiRequest(event: Record<string, unknown>): AnswerO
             { label: "Deny", answer: { value: approval.deny } },
           ];
         }
-      } else if (!isAskMultiStep({ title: event.title, options, selectionMarker: event.selectionMarker })) {
+      } else if (!isLastingGrantSelect(event) && !isAskMultiStep({ title: event.title, options, selectionMarker: event.selectionMarker })) {
         choices = choicesFromLabels(options.filter((option) => !isAskOtherRow(option)), (value) => ({ value }));
       }
     }
@@ -404,6 +415,7 @@ export function summarizeUiRequest(event: Record<string, unknown>): UiRequestSum
         const more = !approval || approval.broader ? "Open the chat to choose how long to allow it." : "";
         return { event: "approval", body: [tool ? `Tool: ${tool}` : "A tool wants to run.", details, more].filter(Boolean).join("\n") };
       }
+      if (isLastingGrantSelect(event)) return { event: "approval", body: [title, "Open the chat to answer."].filter(Boolean).join("\n") };
       if (isAskMultiStep({ title, options, selectionMarker: event.selectionMarker })) {
         // A multi-choice field of omp's `ask`: ticking is a chat job, so say so rather than list its control rows.
         return { event: "question", body: [title, optionList(options.filter((option) => !isAskDoneRow(option))), "Open the chat to continue."].filter(Boolean).join("\n") };

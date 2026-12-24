@@ -1,0 +1,19 @@
+{
+  "type": "extension_ui_request",
+  "id": "1600ccf1ac3c14a6",
+  "method": "select",
+  "title": "Dangerously enable in-band text tool calls?\n\nmock/claude-opus-5-5 is set to call tools by writing them as plain text. It has no tools while this is off.\n\nAnything the model reads (a file, a web page, an image) can get it to write out a tool call, and omp cannot tell that from a call it meant to make. If enabled, such calls from this model run like any other, under your approval mode, in this and every later session.",
+  "options": [
+    "Keep off (recommended)",
+    "Dangerously enable for this model (saved)"
+  ],
+  "optionDetails": [
+    {
+      "description": "Refuse such calls; do not ask again this session."
+    },
+    {
+      "description": "Saved for every session; undo with /text-tools off."
+    }
+  ],
+  "timeout": 300000
+}

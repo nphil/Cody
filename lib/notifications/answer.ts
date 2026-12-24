@@ -3,7 +3,7 @@ import { parseNoticeForm, simpleChoice } from "../ask-form-view";
 import type { EngineEvent, EngineSession } from "../harness/types";
 import { readPermissionOptions } from "../permission-request";
 import { isRecord } from "../type-guards";
-import { askQuestions, permissionDigest, strings, toolApprovalSelect, uiRequestDigest } from "./compose";
+import { askQuestions, isLastingGrantSelect, permissionDigest, strings, toolApprovalSelect, uiRequestDigest } from "./compose";
 import { recipientForSession } from "./recipients";
 import { isConfigured } from "./store";
 import { claimAnswerToken, releaseAnswerToken, verifyAnswerToken, type AnswerTokenPayload } from "./tokens";
@@ -58,7 +58,7 @@ function cleanUiAnswer(pending: EngineEvent, answer: Record<string, unknown>): R
     case "confirm":
       return typeof answer.confirmed === "boolean" ? { confirmed: answer.confirmed } : null;
     case "select": {
-      if (typeof answer.value !== "string") return null;
+      if (typeof answer.value !== "string" || isLastingGrantSelect(pending)) return null;
       if (isToolApprovalTitle(pending.title)) {
         // A tap approves THIS call or denies it. omp's list also holds "for this session" and remembered grants; a
         // token never answers one, and a dialog whose narrow option cannot be told apart answers nothing.
