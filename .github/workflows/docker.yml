@@ -101,7 +101,8 @@ jobs:
 
           wait_ready() {
             last=000
-            for _ in $(seq 1 30); do
+            # A healthy image answers in seconds; a build host at load 100 needed over a minute.
+            for _ in $(seq 1 100); do
               last=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:30177/login || echo 000)
               if [ "$last" = "200" ]; then return 0; fi
               sleep 2
