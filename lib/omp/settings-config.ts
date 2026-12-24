@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { dirname } from "path";
 import { type Document, isMap, parseDocument, stringify } from "yaml";
-import { COMPACTION_METHODS, DEFAULT_COMPACTION_METHOD_ORDER, type CompactionMethod } from "./compaction-methods";
+import { COMPACTION_METHODS, defaultCompactionMethodOrder, type CompactionMethod } from "./compaction-methods";
+import { installedOmpVersion } from "./package-source";
 import { getSettingsPath } from "./paths";
 import { isRecord } from "../type-guards";
 
@@ -135,7 +136,7 @@ function readCompactionMethodOrder(compaction: Record<string, unknown>): Compact
     case "off": return [];
     default:
       return compaction.remoteEnabled === false
-        ? DEFAULT_COMPACTION_METHOD_ORDER.filter((method) => method !== "remote")
+        ? defaultCompactionMethodOrder(installedOmpVersion()).filter((method) => method !== "remote")
         : undefined;
   }
 }

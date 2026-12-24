@@ -9,8 +9,18 @@
  * part of its default order); an older engine ignores names it does not know,
  * as omp itself filters malformed entries.
  */
+import { engineAtLeast } from "../model-kinds";
+
 export const COMPACTION_METHODS = ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"] as const;
 export type CompactionMethod = (typeof COMPACTION_METHODS)[number];
 
-/** omp's own default order (session/compaction/registry.ts DEFAULT_COMPACTION_METHOD_ORDER). */
-export const DEFAULT_COMPACTION_METHOD_ORDER: readonly CompactionMethod[] = COMPACTION_METHODS;
+/** omp 19.8.13 tries `handoff` before `snapcompact`: it reads the warm prompt cache in the background. */
+const HANDOFF_FIRST_ORDER: readonly CompactionMethod[] = ["remote", "handoff", "snapcompact", "spotlight", "shake", "smolscan", "soft"];
+
+/**
+ * The default order of the engine that is running (its session/compaction/registry.ts
+ * DEFAULT_COMPACTION_METHOD_ORDER; `compaction-methods.test.mjs` compares the two on the installed omp).
+ */
+export function defaultCompactionMethodOrder(engineVersion: string | null | undefined): readonly CompactionMethod[] {
+  return engineAtLeast(engineVersion, "19.8.13") ? HANDOFF_FIRST_ORDER : COMPACTION_METHODS;
+}

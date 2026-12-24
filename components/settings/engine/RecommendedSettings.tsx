@@ -20,7 +20,8 @@ import { AlertCircle, ArrowDown, ArrowUp, RotateCcw, Sparkles, X } from "lucide-
 import { type CSSProperties, type ReactNode } from "react";
 import { Select } from "@/components/ui/Select";
 import { useConfigWriter, useNativeSettings, type NativeSettings, type NativeSettingsHandle } from "@/hooks/useConfigWriter";
-import { DEFAULT_COMPACTION_METHOD_ORDER, type CompactionMethod } from "@/lib/omp/compaction-methods";
+import { useEngineVersion } from "@/hooks/useEngineVersion";
+import { defaultCompactionMethodOrder, type CompactionMethod } from "@/lib/omp/compaction-methods";
 import { useSchemaIndex, type SchemaIndex, type SchemaRow, type SchemaValue } from "@/hooks/useSchemaIndex";
 import { isBadgedRow, useSettingsNewBadges } from "../new-badges";
 import { NativeSetting, TERMINAL_ONLY_BADGE, ToggleSwitch, chipStyle } from "../primitives";
@@ -50,10 +51,11 @@ export function CompactionMethodOrderEditor({ value, onChange }: {
   value: CompactionMethod[] | undefined;
   onChange: (methodOrder: CompactionMethod[]) => void;
 }) {
-  const order = value ?? [...DEFAULT_COMPACTION_METHOD_ORDER];
-  const remaining = DEFAULT_COMPACTION_METHOD_ORDER.filter((method) => !order.includes(method));
-  const isDefault = order.length === DEFAULT_COMPACTION_METHOD_ORDER.length
-    && order.every((method, index) => method === DEFAULT_COMPACTION_METHOD_ORDER[index]);
+  const defaultOrder = defaultCompactionMethodOrder(useEngineVersion());
+  const order = value ?? [...defaultOrder];
+  const remaining = defaultOrder.filter((method) => !order.includes(method));
+  const isDefault = order.length === defaultOrder.length
+    && order.every((method, index) => method === defaultOrder[index]);
   const move = (index: number, delta: number) => {
     const target = index + delta;
     if (target < 0 || target >= order.length) return;
@@ -94,7 +96,7 @@ export function CompactionMethodOrderEditor({ value, onChange }: {
         {!isDefault && (
           <button
             type="button"
-            onClick={() => onChange([...DEFAULT_COMPACTION_METHOD_ORDER])}
+            onClick={() => onChange([...defaultOrder])}
             style={{ padding: "3px 8px", minHeight: 28, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text-muted)", fontSize: 11, cursor: "pointer" }}
           >
             Default order

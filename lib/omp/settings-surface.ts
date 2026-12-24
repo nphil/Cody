@@ -95,7 +95,7 @@ const TERMINAL_ONLY_KEYS = new Set([
   "composer.bar",
   "composer.predictionTimeoutMs",
   // omp 19.8.0: whether a message typed while the agent works steers it (`steer`) or goes to the /btw aside topic
-  // (`aside`, the default since 19.8.12). Read only by the TUI (input-controller.ts, btw-controller.ts, ui/shell/dock.ts); session/btw-turn.ts
+  // (`aside`, the default in 19.8.12 only; `steer` again from 19.8.13). Read only by the TUI (input-controller.ts, btw-controller.ts, ui/shell/dock.ts); session/btw-turn.ts
   // mentions it in a comment, and nothing under modes/rpc does. Cody's own /btw sends `btw` over RPC and its composer
   // steers through its own queue, so the setting reaches nothing here.
   "steeringTarget",
