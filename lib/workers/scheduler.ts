@@ -165,7 +165,7 @@ export class WorkerScheduler {
   private readonly leases = new Map<string, Set<LeaseRecord>>();
   private readonly probes = new Map<string, CachedProbe>();
   /** When each machine's disk was last asked about, and its free space; outlives the probe cache because meters do not carry it. */
-  private readonly disks = new Map<string, { at: number; freeMB: number | undefined }>();
+  private readonly disks = new Map<string, { at: number; diskFreeMB: number | undefined; systemFreeMB: number | undefined }>();
   private readonly inflight = new Map<string, Promise<void>>();
   private queue: Waiter[] = [];
   private dispatching = false;
@@ -297,7 +297,7 @@ export class WorkerScheduler {
       }
       const at = this.deps.clock.now();
       this.probes.set(machine.id, { at, outcome });
-      if (outcome.ok) this.disks.set(machine.id, { at, freeMB: outcome.load?.diskFreeMB });
+      if (outcome.ok) this.disks.set(machine.id, { at, diskFreeMB: outcome.load?.diskFreeMB, systemFreeMB: outcome.load?.systemFreeMB });
     })().finally(() => this.inflight.delete(machine.id));
     this.inflight.set(machine.id, task);
     return task;
@@ -453,7 +453,8 @@ export class WorkerScheduler {
         load,
         ...(cooling ? { cooling } : {}),
         ...(load?.bootId && local?.bootId === load.bootId ? { sameHost: true } : {}),
-        ...(this.disks.get(machine.id)?.freeMB !== undefined ? { diskFreeMB: this.disks.get(machine.id)!.freeMB } : {}),
+        diskFreeMB: this.disks.get(machine.id)?.diskFreeMB,
+        systemFreeMB: this.disks.get(machine.id)?.systemFreeMB,
       };
     });
   }

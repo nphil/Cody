@@ -20,6 +20,8 @@ export const CACHE_MAX_AGE_DAYS = 14;
 /** When the work disk is fuller than this, the oldest caches go first, until it is under {@link CACHE_RELIEF_PERCENT}. */
 export const CACHE_PRESSURE_PERCENT = 85;
 export const CACHE_RELIEF_PERCENT = 70;
+/** With less than this free on a system disk of its own (KiB), docker's leftovers there are cleared. */
+export const SYSTEM_PRUNE_KB = 4 * 1024 * 1024;
 const MIB = 1024 * 1024;
 
 /**
@@ -44,12 +46,13 @@ const MIB = 1024 * 1024;
  *   still read.
  */
 export function buildWorkerCheckCommand(
-  options: { factsPath?: string; workRoot?: string; cachePressure?: number; cacheRelief?: number } = {},
+  options: { factsPath?: string; workRoot?: string; cachePressure?: number; cacheRelief?: number; systemPruneKB?: number } = {},
 ): string {
   const factsPath = options.factsPath ?? WORKER_FACTS_PATH;
   const workRoot = options.workRoot ?? DEFAULT_WORK_ROOT;
   const pressure = options.cachePressure ?? CACHE_PRESSURE_PERCENT;
   const relief = options.cacheRelief ?? CACHE_RELIEF_PERCENT;
+  const systemPruneKB = options.systemPruneKB ?? SYSTEM_PRUNE_KB;
   if (!SAFE_PATH.test(factsPath) || !SAFE_PATH.test(workRoot)) throw new Error("Refusing to build a worker check around an unsafe path");
   if (![pressure, relief].every((value) => Number.isInteger(value) && value >= 0 && value <= 100)) throw new Error("Refusing a cache threshold outside 0-100");
   const script = [
@@ -72,7 +75,13 @@ export function buildWorkerCheckCommand(
     + '[ -n "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue; wipe "$d"; '
     + 'u=$(df -P "$R" 2>/dev/null | tail -n 1); u=${u%%%*}; u=${u##* }; '
     + `[ "\${u:-100}" -le ${relief} ] && break; done; fi`,
+    // A system disk of its own (docker's images live there, whatever its data folder is): its free space, and docker's
+    // leftovers go in the background when it runs short: containers of yesterday, build cache, untagged images.
+    'y=; if [ "$(df -P / 2>/dev/null | tail -n 1 | cut -d" " -f1)" = "$(df -P "$R" 2>/dev/null | tail -n 1 | cut -d" " -f1)" ]; then :; else y=$(df -Pk / 2>/dev/null | tail -n 1 | { read d t u a x; echo "$a"; }); fi',
+    `if [ "\${y:-${systemPruneKB}}" -lt ${systemPruneKB} ] 2>/dev/null && command -v docker >/dev/null 2>&1; then `
+    + "( docker container prune -f --filter until=24h; docker builder prune -f --filter until=1h; docker image prune -f ) </dev/null >/dev/null 2>&1 & fi",
     "echo @MEM; g=/sys/fs/cgroup",
+    'echo "system $y"',
     // Free space after the cleanup above: `df -P` prints filesystem, total, used, available (1K blocks).
     'df -Pk "$R" 2>/dev/null | tail -n 1 | { read d t u a x; echo "disk $a"; }',
     'echo "boot $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
@@ -145,6 +154,8 @@ export function memoryFromProbe(lines: readonly string[], memTotalBytes: number 
   if (oom !== null) memory.oomKills = oom;
   const disk = whole(value("disk"));
   if (disk !== null) memory.diskFreeMB = Math.floor(disk / 1024);
+  const system = whole(value("system"));
+  if (system !== null) memory.systemFreeMB = Math.floor(system / 1024);
   if (/^\d+(?:\.\d+)?$/.test(psi)) memory.pressure = Number(psi);
   return memory;
 }

@@ -5,7 +5,7 @@ import { notifyMachinesChanged } from "../machines/sampler";
 import { listMachineConfigs, saveWorkerFacts } from "../machines/store";
 import type { WorkerCheckResult } from "../machines/types";
 import { buildWorkerCheckCommand, parseWorkerProbe } from "./facts";
-import { MIN_FREE_DISK_MB } from "./placement";
+import { MIN_FREE_DISK_MB, MIN_FREE_SYSTEM_MB } from "./placement";
 import { forgetWorker } from "./scheduler";
 import { describeRemoteFailure, runRemote, sshShell, type RemoteShell } from "./shell";
 import type { ProbeOutcome } from "./types";
@@ -66,10 +66,18 @@ export function recordProbe(
 ): WorkerCheckResult {
   let result: WorkerCheckResult;
   if (outcome.ok) {
-    const free = outcome.load?.diskFreeMB;
-    const low = free !== undefined && free < MIN_FREE_DISK_MB;
+    const work = outcome.load?.diskFreeMB;
+    const system = outcome.load?.systemFreeMB;
+    const workLow = work !== undefined && work < MIN_FREE_DISK_MB;
+    const systemLow = system !== undefined && system < MIN_FREE_SYSTEM_MB;
+    const low = workLow || systemLow;
+    // The disk that stops jobs is the one to show.
+    const free = systemLow && !workLow ? system : work;
     const disk = free === undefined ? {} : { diskFreeMB: free, ...(low ? { diskLow: true as const } : {}) };
-    if (free !== undefined) tellDiskLow(machine, free, low);
+    // Told again only after clear room on both, so a disk hovering at the floor does not notify over and over.
+    const roomy = (work ?? Infinity) >= MIN_FREE_DISK_MB * 2 && (system ?? Infinity) >= MIN_FREE_SYSTEM_MB * 2;
+    if (roomy) health().diskTold.delete(machine.id);
+    else if (low && free !== undefined) tellDiskLow(machine, free, workLow ? "work" : "system");
     recordWorkerCheck(machine.id, { ok: true, at, ...disk });
     try {
       saveWorkerFacts(machine.id, machine.destination, outcome.facts);
@@ -88,17 +96,12 @@ export function recordProbe(
 }
 
 /** One push when a worker's disk first gets too full for jobs; again only after it had room. */
-function tellDiskLow(machine: { id: string; name?: string }, freeMB: number, low: boolean): void {
+function tellDiskLow(machine: { id: string; name?: string }, freeMB: number, which: "work" | "system"): void {
   const told = health().diskTold;
-  if (!low) {
-    // Cleared only with clear room, so a disk hovering at the floor does not notify over and over.
-    if (freeMB >= MIN_FREE_DISK_MB * 2) told.delete(machine.id);
-    return;
-  }
   if (told.has(machine.id)) return;
   told.add(machine.id);
   const name = machine.name ?? "A build worker";
-  void notifyMachineEvent("workerDiskLow", `${name}: disk nearly full`, `${name} has ${gigabytes(freeMB * 1024 * 1024)} GB free on its work disk, so Cody sends it no new jobs until there is room.`).catch((error: unknown) => {
+  void notifyMachineEvent("workerDiskLow", `${name}: disk nearly full`, `${name} has ${gigabytes(freeMB * 1024 * 1024)} GB free on its ${which} disk, so Cody sends it no new jobs until there is room.`).catch((error: unknown) => {
     console.warn(`[workers] the disk notification failed: ${error instanceof Error ? error.message : String(error)}`);
   });
 }

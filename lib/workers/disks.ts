@@ -53,7 +53,7 @@ export function buildWorkerDiskCommand(options: { clear?: boolean; workRoot?: st
       ? [
         WIPE_FUNCTION,
         'leftovers | while IFS= read -r d; do wipe "$d" </dev/null; done',
-        "if command -v docker >/dev/null 2>&1; then docker builder prune -f --filter until=24h </dev/null >/dev/null 2>&1; docker image prune -f </dev/null >/dev/null 2>&1; fi",
+        "if command -v docker >/dev/null 2>&1; then docker container prune -f --filter until=24h </dev/null >/dev/null 2>&1; docker builder prune -f --filter until=24h </dev/null >/dev/null 2>&1; docker image prune -f </dev/null >/dev/null 2>&1; fi",
         'echo "@LEFT $(size)"',
       ]
       : []),

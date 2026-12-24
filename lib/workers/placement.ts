@@ -32,6 +32,10 @@ export const SAME_HOST_CORES = 2;
 export const MIN_FREE_MEM_MB = 512;
 /** A worker whose work disk has less free than this (plus the job's copy) takes no new job: builds would fail with no space left. */
 export const MIN_FREE_DISK_MB = 3 * 1024;
+/** The same for a system disk of its own: without room there nothing starts at all. */
+export const MIN_FREE_SYSTEM_MB = 1024;
+/** Docker keeps images and containers on the system disk, so a job that asks for `docker` needs more there. */
+export const MIN_FREE_SYSTEM_DOCKER_MB = 2 * 1024;
 
 /** How busy the CPU is, 0–100: the reading when there is one, else the load average against the core count. */
 function busyPercent(candidate: WorkerCandidate): number | null {
@@ -98,9 +102,13 @@ function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refu
     const cap = memoryCapMB(candidate);
     if (cap !== null && cap <= request.minCapMB) return permanent(`it has ${megabytes(cap)} of memory, and the job already ran out of memory on a worker with ${megabytes(request.minCapMB)}`);
   }
-  const needDisk = MIN_FREE_DISK_MB + (request.copyMB ?? 0);
-  if (candidate.diskFreeMB !== undefined && candidate.diskFreeMB < needDisk) {
-    const why = `its work disk has only ${megabytes(candidate.diskFreeMB)} free (a job needs ${megabytes(needDisk)})`;
+  const disks = [
+    { name: "work", free: candidate.diskFreeMB, need: MIN_FREE_DISK_MB + (request.copyMB ?? 0) },
+    { name: "system", free: candidate.systemFreeMB, need: request.tools.includes("docker") ? MIN_FREE_SYSTEM_DOCKER_MB : MIN_FREE_SYSTEM_MB },
+  ];
+  for (const { name, free, need } of disks) {
+    if (free === undefined || free >= need) continue;
+    const why = `its ${name} disk has only ${megabytes(free)} free (a job needs ${megabytes(need)})`;
     // Running jobs give their space back when they end; with none, only a cleanup by the owner helps.
     return candidate.running > 0 ? busy(why) : permanent(why);
   }

@@ -41,6 +41,11 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   (`CACHE_MAX_AGE_DAYS`, `CACHE_PRESSURE_PERCENT`, `CACHE_RELIEF_PERCENT` in `facts.ts`). Jobs that ran docker with bind
   mounts leave root-owned files the ssh user cannot delete: where the worker has docker, `wipe` (`WIPE_FUNCTION` in
   `remote.ts`, also used by a job's own cleanup) empties them with a throwaway container from an image already there.
+- **System disk.** Where `/` is another disk than the work root's, the check reads that one too (`systemFreeMB`). Docker 29
+  keeps images and containers in containerd's folder on `/`, whatever its own data folder is, so that disk can fill up while
+  the work disk has room, and then nothing starts. Below `MIN_FREE_SYSTEM_MB` (1 GB; 2 GB for a job that lists `docker` in
+  `tools`) the worker takes no new job; below `SYSTEM_PRUNE_KB` (4 GB) the check clears docker's leftovers in the background:
+  containers made over 24 h ago that are stopped, build cache unused for an hour, untagged images. Tagged images stay.
 - **Disk.** A worker with less than `MIN_FREE_DISK_MB` (3 GB) plus the job's copy free takes no new job: `busy` while a
   job runs there (its space comes back), else refused with the free and needed figures. The scheduler re-reads the disk
   by probe at most once a minute (live meters do not carry it). Settings shows the free space on the machine's row
@@ -107,7 +112,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Clearing a worker by hand** (`disks.ts`, `GET`/`POST /api/machines/storage`, Settings › Storage › Machines). The same
   clean-up as the minute check, on request, for everything nothing used in the last hour (12 hours while any job runs there:
   a long job does not touch its build folder again): dead job directories (a `<job>-ext` counts as its job), kept build folders, chat scratch, day-old
-  entries of `/tmp`, and docker's build cache where the worker has docker. Never the toolchain mirror, the worker's own
+  entries of `/tmp`, and docker's day-old stopped containers and build cache where the worker has docker. Never the toolchain mirror, the worker's own
   caches or anything it does not know by name.
 - **Same paths** (`mapPaths`, `remote.ts` `JOB_WRAPPER`). A worker whose facts list an anchor (say `/data`) and whose
   `<work root>/root<anchor>` holds a mirror of the server's toolchains and caches runs a project that lives under that anchor

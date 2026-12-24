@@ -34,6 +34,8 @@ export interface WorkerLoad {
   oomKills?: number;
   /** Free space on the work root's disk, MB (read by the ssh probe only; live meters do not have it). */
   diskFreeMB?: number;
+  /** Free space on `/`, MB, when that is another disk than the work root's (ssh probe only). */
+  systemFreeMB?: number;
 }
 
 /** One worker as the placement sees it. */
@@ -57,6 +59,8 @@ export interface WorkerCandidate {
   sameHost?: boolean;
   /** Free space on its work disk, MB, from the newest probe; absent when never read. */
   diskFreeMB?: number;
+  /** Free space on its system disk, MB, when it has one of its own. */
+  systemFreeMB?: number;
 }
 
 export interface PlacementRequest {
