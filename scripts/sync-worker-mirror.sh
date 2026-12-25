@@ -21,7 +21,8 @@ DEST="$WORKER:$WORK_ROOT/root$ANCHOR/home"
 CACHES=${CACHES:-"reprise-venv hazel-venv sbx-venv speechdock-vad-venv jdk-17-temurin cody-build-tools"}
 TC="$SRC_HOME/.cache/toolchains"
 
-rs() { rsync -aH --no-o --no-g --mkpath --partial --info=stats1 -e ssh "$@"; }
+# 24: a file was deleted here while it was being copied, which is fine on a server in use.
+rs() { rsync -aH --no-o --no-g --mkpath --partial --info=stats1 -e ssh "$@" || [ $? = 24 ]; }
 step() { echo "=== $(date +%T) $*"; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -29,6 +30,9 @@ trap 'rm -rf "$tmp"' EXIT
 step cargo-bin;     rs "$@" "$SRC_HOME/.cargo/bin/" "$DEST/.cargo/bin/"
 step rustup;        rs "$@" --exclude=downloads --exclude=tmp --exclude='toolchains/*/share/doc' "$SRC_HOME/.rustup/" "$DEST/.rustup/"
 step local-bin;     rs "$@" --exclude=__pycache__ "$SRC_HOME/.local/bin/" "$DEST/.local/bin/"
+if [ -d "$SRC_HOME/.local/lib" ]; then
+  step local-lib;   rs "$@" --exclude=__pycache__ "$SRC_HOME/.local/lib/" "$DEST/.local/lib/"
+fi
 step uv;            rs "$@" "$SRC_HOME/.local/share/uv/" "$DEST/.local/share/uv/"
 if [ -d "$SRC_HOME/.local/go" ]; then
   step go;          rs "$@" "$SRC_HOME/.local/go/" "$DEST/.local/go/"

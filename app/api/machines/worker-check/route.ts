@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { jsonError, requireAdminOrOpenInstance } from "@/lib/auth/http";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { isRecord } from "@/lib/type-guards";
-import { checkWorkerMachine, WorkerCheckBusyError, WorkerCheckUnknownError } from "@/lib/workers/health";
+import { checkWorkerMachine, WorkerCheckBusyError, WorkerCheckNotReadyError, WorkerCheckUnknownError } from "@/lib/workers/health";
 
 /**
  * The "Check" button next to "Use as worker": read /etc/cody-worker.json of one
@@ -16,6 +16,7 @@ import { checkWorkerMachine, WorkerCheckBusyError, WorkerCheckUnknownError } fro
  *
  * A machine that cannot be reached, or that has no worker file, is an answer
  * (HTTP 200 with `ok:false`, a reason and ssh's own first line), not a fault.
+ * A machine on call is not connected to unless the workers page says it is ready (409).
  */
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,7 @@ export async function POST(request: Request) {
     return NextResponse.json(await checkWorkerMachine(body.id), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof WorkerCheckUnknownError) return jsonError("That machine is not in the list.", 404, "machine_unknown");
+    if (error instanceof WorkerCheckNotReadyError) return jsonError("That machine is on call and not ready, so Cody does not connect to it.", 409, "worker_on_call_not_ready");
     if (error instanceof WorkerCheckBusyError) return jsonError("Another worker check is still running. Try again in a moment.", 429, "worker_check_busy");
     throw error;
   }

@@ -2,6 +2,7 @@ import { pipeline } from "node:stream/promises";
 import { firstStderrLine } from "../machines/ssh";
 import type { MachineReason } from "../machines/types";
 import type { Tree } from "./files";
+import type { Pause } from "./pause";
 import { buildCopyBackCommand, buildCopyInCommand, copyBackMarker } from "./remote";
 import { describeRemoteFailure, type RemoteExit, type RemoteShell } from "./shell";
 import { createArchive, HeadSplitter, TarExtractor, TarProtocolError, type ExtractReport } from "./tarball";
@@ -45,7 +46,14 @@ export function onlyDestinationWriteErrors(stderr: string): boolean {
 
 // ── Out ──────────────────────────────────────────────────────────────────────
 
-export interface CopyInOptions {
+/** What copying to and from a machine on call needs besides the rest (see `pause.ts`). */
+export interface OnCallTransfer {
+  /** The machine stands still: silence does not count. */
+  pause?: Pause;
+  patient?: boolean;
+}
+
+export interface CopyInOptions extends OnCallTransfer {
   shell: RemoteShell;
   destination: string;
   /** The job directory on the worker. */
@@ -80,7 +88,7 @@ export async function copyIn(options: CopyInOptions): Promise<CopyInResult> {
   }
 
   const startedAt = Date.now();
-  const proc = shell.start(destination, command);
+  const proc = shell.start(destination, command, options.patient ? { patient: true } : undefined);
   const archive = files.length > 0 ? createArchive(tree.root, files) : null;
   let moved = 0;
   let lastMoveAt = Date.now();
@@ -96,6 +104,7 @@ export async function copyIn(options: CopyInOptions): Promise<CopyInResult> {
   };
   signal?.addEventListener("abort", onAbort, { once: true });
   const timer = watchdog(stallMs, () => {
+    if (options.pause?.paused()) lastMoveAt = Date.now();
     if (Date.now() - lastMoveAt <= stallMs) return;
     stalled = true;
     stop();
@@ -138,7 +147,7 @@ export async function copyIn(options: CopyInOptions): Promise<CopyInResult> {
 
 // ── Back ─────────────────────────────────────────────────────────────────────
 
-export interface CopyBackOptions {
+export interface CopyBackOptions extends OnCallTransfer {
   shell: RemoteShell;
   destination: string;
   directory: string;
@@ -173,7 +182,7 @@ export async function copyBack(options: CopyBackOptions): Promise<CopyBackResult
   }
 
   const startedAt = Date.now();
-  const proc = shell.start(destination, command);
+  const proc = shell.start(destination, command, options.patient ? { patient: true } : undefined);
   const splitter = new HeadSplitter(copyBackMarker(token));
   const extractor = new TarExtractor({ root: tree.root, allowed: paths });
   let lastDataAt = Date.now();
@@ -188,6 +197,7 @@ export async function copyBack(options: CopyBackOptions): Promise<CopyBackResult
   };
   signal?.addEventListener("abort", onAbort, { once: true });
   const timer = watchdog(stallMs, () => {
+    if (options.pause?.paused()) lastDataAt = Date.now();
     if (Date.now() - lastDataAt <= stallMs) return;
     stalled = true;
     proc.kill();

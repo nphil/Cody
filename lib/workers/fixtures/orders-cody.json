@@ -1,0 +1,14 @@
+{
+  "next": 2,
+  "watch": [
+    "mxztr3a5-1c2d3e4f"
+  ],
+  "stop": [],
+  "closed": [
+    "m-c0d7w1"
+  ],
+  "on_call": {
+    "m-pc": "waking"
+  },
+  "meters": true
+}

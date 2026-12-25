@@ -1,7 +1,8 @@
 import { workerCheckOf, workerStateOf } from "../machines/jobs";
-import type { MachineWorkerState, WorkerCheckSummary, WorkerFacts } from "../machines/types";
+import type { MachineWorkerState, OnCallState, WorkerCheckSummary, WorkerFacts } from "../machines/types";
 import { describeReason, formatBytes } from "./format";
 import { listWorkerMachines } from "./live";
+import { pageBoard } from "./page-board";
 import type { WorkerMachine } from "./types";
 
 /**
@@ -18,10 +19,20 @@ export interface WorkerListEntry {
   machine: WorkerMachine;
   check: WorkerCheckSummary | null;
   state: MachineWorkerState;
+  /** A machine on call: what the workers page says of it. */
+  onCall?: OnCallState;
 }
 
-/** `online`, `busy 2/2`, `offline: the machine did not answer`, or `not checked yet`. */
+const ON_CALL_WORDS: Record<OnCallState, string> = { asleep: "asleep", waking: "waking", ready: "ready", paused: "in a game", no: "not available" };
+
+/** `online`, `busy 2/2`, `offline: the machine did not answer`, or `not checked yet`; for a machine on call, `on call: asleep` and the like. */
 function stateWords(entry: WorkerListEntry, facts: WorkerFacts | null): string {
+  if (entry.onCall && entry.onCall !== "ready") return `on call: ${ON_CALL_WORDS[entry.onCall]}`;
+  const words = checkedWords(entry, facts);
+  return entry.onCall ? `on call: ready, ${words}` : words;
+}
+
+function checkedWords(entry: WorkerListEntry, facts: WorkerFacts | null): string {
   const { check, state } = entry;
   if (check === null) return "not checked yet";
   if (!check.ok) return `offline: ${describeReason(check.reason)}`;
@@ -42,5 +53,5 @@ export function formatWorkerList(entries: readonly WorkerListEntry[]): string {
 
 /** The workers as this server knows them now. */
 export function describeWorkers(): string {
-  return formatWorkerList(listWorkerMachines().map((machine) => ({ machine, check: workerCheckOf(machine.id), state: workerStateOf(machine.id) })));
+  return formatWorkerList(listWorkerMachines().map((machine) => ({ machine, check: workerCheckOf(machine.id), state: workerStateOf(machine.id), ...(machine.onCall ? { onCall: pageBoard().onCall(machine.id) } : {}) })));
 }

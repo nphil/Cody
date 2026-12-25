@@ -13,7 +13,7 @@
   <WebUI/>
   <TemplateURL/>
   <Icon>https://raw.githubusercontent.com/nphil/Cody/main/docker/icon.png</Icon>
-  <ExtraParams>--entrypoint=/usr/local/bin/cody-worker --hostname=cody-worker --restart unless-stopped --memory=16g --cpu-shares=2 --pids-limit=8192 --oom-score-adj=1000 --security-opt seccomp=unconfined --security-opt no-new-privileges --tmpfs /data:size=1m,mode=0755 --tmpfs /workspace:size=1m,mode=0755 --health-cmd="python3 /usr/local/lib/cody-worker/listen.py --check /run/cody-worker/ssh.sock" --health-interval=60s --health-timeout=15s --health-start-period=10m</ExtraParams>
+  <ExtraParams>--entrypoint=/usr/local/bin/cody-worker --hostname=cody-worker --restart unless-stopped --memory=16g --cpu-shares=2 --pids-limit=8192 --oom-score-adj=1000 --security-opt seccomp=unconfined --security-opt no-new-privileges --tmpfs /data:ro,size=1m,mode=0755 --tmpfs /workspace:size=1m,mode=0755 --health-cmd="python3 /usr/local/lib/cody-worker/listen.py --check /run/cody-worker/ssh.sock" --health-interval=60s --health-timeout=15s --health-start-period=10m</ExtraParams>
   <PostArgs/>
   <DonateText/>
   <DonateLink/>

@@ -32,6 +32,8 @@ export interface MachineConfig {
   destination?: string;
   /** Settings' "Use as worker" switch: Cody may send heavy jobs here. */
   worker?: boolean;
+  /** "Only when the others are full": a machine on call. Cody connects to it only when the workers page says it is ready. */
+  onCall?: boolean;
   /** What the last good check read from the machine's `/etc/cody-worker.json`;
    * null (or absent) until one succeeded. */
   workerFacts?: WorkerFacts | null;
@@ -46,8 +48,16 @@ export interface MachineConfig {
  * A list as well as a type: every entry has plain copy under
  * `machines.status.<status>` in each locale, and a test holds the files to it.
  */
-export const MACHINE_STATUSES = ["online", "connecting", "offline", "unavailable"] as const;
+export const MACHINE_STATUSES = ["online", "connecting", "offline", "unavailable", "standby"] as const;
 export type MachineStatus = (typeof MACHINE_STATUSES)[number];
+
+/**
+ * What the workers page says about a machine on call: `asleep` (may be woken), `waking`, `ready` (jobs may go),
+ * `paused` (stands still for a game: wait), `no` (not now; also used while the page does not answer). Plain copy lives
+ * under `machines.onCall.<state>` in each locale.
+ */
+export const ON_CALL_STATES = ["asleep", "waking", "ready", "paused", "no"] as const;
+export type OnCallState = (typeof ON_CALL_STATES)[number];
 
 /** Why a machine is not `online`. A code, never prose: the browser turns it
  * into plain copy in the reader's language (`machines.reason.<reason>`). */
@@ -176,6 +186,8 @@ export interface MachineState {
   metrics: MachineMetrics | null;
   /** Present only for a machine used as a worker. */
   worker?: MachineWorkerState;
+  /** Present only for a machine on call: what the workers page says. Its status is `standby` unless that is `ready`. */
+  onCall?: OnCallState;
   /** An ssh machine that runs on this server's own machine (a container beside Cody's, the same kernel): the id of the
    * local entry, so the top bar shows the two as one machine. Kept while it is down. */
   sameHostAs?: string;
@@ -344,9 +356,9 @@ export interface MachinesPayload {
 export interface MachinesUpdate {
   localName?: string;
   /** Append a machine (its id is minted). */
-  add?: { name: string; destination: string; worker?: boolean };
-  /** Edit the machine with `id`; a field left out keeps its value. */
-  change?: { id: string; name?: string; destination?: string; worker?: boolean };
+  add?: { name: string; destination: string; worker?: boolean; onCall?: boolean };
+  /** Edit the machine with `id`; a field left out keeps its value. `onCall` counts only for a worker. */
+  change?: { id: string; name?: string; destination?: string; worker?: boolean; onCall?: boolean };
   /** Remove the machine with this id. The only way a machine leaves the list. */
   remove?: string;
 }
@@ -365,3 +377,15 @@ export type MachineTestResult =
     memUsedBytes: number;
   }
   | { ok: false; reason: MachineReason; detail: string };
+
+// ── The workers page ────────────────────────────────────────────────────────
+
+export type WorkersPageState = "off" | "connecting" | "connected" | "not_answering";
+
+/** `GET/PUT /api/machines/page`. The token is never sent back. */
+export interface WorkersPagePayload {
+  /** Its address; null when none is set, or for someone who may not change it. */
+  url: string | null;
+  state: WorkersPageState;
+  canEdit: boolean;
+}

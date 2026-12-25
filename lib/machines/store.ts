@@ -43,6 +43,8 @@ interface StoredMachine {
   destination: string;
   /** Set only for a machine switched on as a worker. */
   worker?: true;
+  /** Set only for a worker on call ("Only when the others are full"). */
+  onCall?: true;
   /** The last good reading of the worker's own description; only with `worker`. */
   workerFacts?: WorkerFacts;
 }
@@ -83,6 +85,7 @@ function readDocument(): MachinesDocument {
       const stored: StoredMachine = { id, name: name.value, destination: destination.value };
       if (entry.worker === true) {
         stored.worker = true;
+        if (entry.onCall === true) stored.onCall = true;
         const facts = checkWorkerFacts(entry.workerFacts);
         if (facts.ok) stored.workerFacts = facts.facts;
       }
@@ -112,6 +115,7 @@ export function listMachineConfigs(): MachineConfig[] {
       destination: machine.destination,
       worker: machine.worker === true,
       ...(machine.worker ? { workerFacts: machine.workerFacts ?? null } : {}),
+      ...(machine.onCall ? { onCall: true } : {}),
     })),
   ];
 }
@@ -192,6 +196,7 @@ export function updateMachinesConfig(update: MachinesUpdate): MachineConfig[] {
       name: change.name ?? before.name,
       destination: change.destination ?? before.destination,
       worker: change.worker ?? before.worker === true,
+      onCall: change.onCall ?? before.onCall === true,
     }, before);
   }
 
@@ -221,7 +226,7 @@ export function updateMachinesConfig(update: MachinesUpdate): MachineConfig[] {
 }
 
 /** A checked entry. Facts describe one machine at one address, so they stay only while both `before` and this still hold. */
-function storedMachine(id: string, entry: { name?: unknown; destination?: unknown; worker?: unknown }, before?: StoredMachine): StoredMachine {
+function storedMachine(id: string, entry: { name?: unknown; destination?: unknown; worker?: unknown; onCall?: unknown }, before?: StoredMachine): StoredMachine {
   const name = checkMachineName(entry.name);
   if (!name.ok) failField(name.code);
   const destination = checkMachineDestination(entry.destination);
@@ -229,9 +234,13 @@ function storedMachine(id: string, entry: { name?: unknown; destination?: unknow
   if (entry.worker !== undefined && typeof entry.worker !== "boolean") {
     throw new MachinesConfigError("invalid_request", "worker must be true or false");
   }
+  if (entry.onCall !== undefined && typeof entry.onCall !== "boolean") {
+    throw new MachinesConfigError("invalid_request", "onCall must be true or false");
+  }
   const stored: StoredMachine = { id, name: name.value, destination: destination.value };
   if (entry.worker === true) {
     stored.worker = true;
+    if (entry.onCall === true) stored.onCall = true;
     if (before?.workerFacts && before.destination === destination.value) stored.workerFacts = before.workerFacts;
   }
   return stored;

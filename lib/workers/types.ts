@@ -1,4 +1,4 @@
-import type { MachineReason, WorkerArch, WorkerFacts, WorkerProblem } from "../machines/types";
+import type { MachineReason, OnCallState, WorkerArch, WorkerFacts, WorkerProblem } from "../machines/types";
 
 /**
  * The shapes shared by every part of `lib/workers/`. No imports but types, so
@@ -34,6 +34,8 @@ export interface WorkerLoad {
   oomKills?: number;
   /** Free space on the work root's disk, MB (read by the ssh probe only; live meters do not have it). */
   diskFreeMB?: number;
+  /** That disk's size, MB (ssh probe only). */
+  diskTotalMB?: number;
   /** Free space on `/`, MB, when that is another disk than the work root's (ssh probe only). */
   systemFreeMB?: number;
 }
@@ -61,6 +63,10 @@ export interface WorkerCandidate {
   diskFreeMB?: number;
   /** Free space on its system disk, MB, when it has one of its own. */
   systemFreeMB?: number;
+  /** Set only for a machine on call: what the workers page says of it. It takes jobs only when `ready`. */
+  onCall?: OnCallState;
+  /** The workers page closed it to new jobs. */
+  closed?: boolean;
 }
 
 export interface PlacementRequest {
@@ -101,6 +107,8 @@ export interface WorkerMachine {
   destination: string;
   /** The last good reading of its description; null until one succeeded. */
   facts: WorkerFacts | null;
+  /** On call: used only when the always-on workers are full, and connected to only when the workers page says it is ready. */
+  onCall?: true;
 }
 
 /** What one read of a worker over ssh found. */

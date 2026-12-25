@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import { jsonError, requireAdminOrOpenInstance } from "@/lib/auth/http";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
 import { MachineTestBusyError, testSshMachine } from "@/lib/machines/sampler";
-import { MACHINE_FIELD_MESSAGES } from "@/lib/machines/store";
+import { listMachineConfigs, MACHINE_FIELD_MESSAGES } from "@/lib/machines/store";
 import { checkMachineDestination } from "@/lib/machines/types";
 import { isRecord } from "@/lib/type-guards";
+import { onCallAway } from "@/lib/workers/page-board";
 
 /**
  * "Test": connect to an ssh destination and take one real reading.
@@ -35,6 +36,11 @@ export async function POST(request: Request) {
 
   const destination = checkMachineDestination(body.destination);
   if (!destination.ok) return jsonError(MACHINE_FIELD_MESSAGES[destination.code], 400, destination.code);
+
+  // A machine on call that is not ready is not connected to, however it is asked.
+  if (listMachineConfigs().some((machine) => machine.destination === destination.value && onCallAway(machine))) {
+    return jsonError("That machine is on call and not ready, so Cody does not connect to it.", 409, "worker_on_call_not_ready");
+  }
 
   try {
     return NextResponse.json(await testSshMachine(destination.value), { headers: { "Cache-Control": "no-store" } });

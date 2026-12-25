@@ -1,10 +1,11 @@
-import { recordWorkerCheck } from "../machines/jobs";
+import { recordWorkerCheck, recordWorkerDisk } from "../machines/jobs";
 import { gigabytes } from "../machines/memory";
 import { notifyMachineEvent } from "../machines/memory-watch";
 import { notifyMachinesChanged } from "../machines/sampler";
 import { listMachineConfigs, saveWorkerFacts } from "../machines/store";
 import type { WorkerCheckResult } from "../machines/types";
 import { buildWorkerCheckCommand, parseWorkerProbe } from "./facts";
+import { onCallAway } from "./page-board";
 import { MIN_FREE_DISK_MB, MIN_FREE_SYSTEM_MB } from "./placement";
 import { forgetWorker } from "./scheduler";
 import { describeRemoteFailure, runRemote, sshShell, type RemoteShell } from "./shell";
@@ -16,7 +17,9 @@ import type { ProbeOutcome } from "./types";
  * read backs the "Check" button, the check that runs every minute while the
  * Machines list is open, and the scheduler's look at a worker before it places
  * a job. Every result is recorded the same way: the newest check for the
- * Machines list, the facts for placement.
+ * Machines list, the facts for placement. A machine on call is only checked
+ * while the workers page says it is ready, and a check it does not answer once
+ * it is not ready says nothing about it.
  */
 
 /** ssh connects within 8 s, the load reading takes 1 s more. */
@@ -59,7 +62,7 @@ export async function probeMachine(destination: string, options: ProbeOptions = 
 
 /** Write down what a check found: for the Machines list, and the facts for placement. */
 export function recordProbe(
-  machine: { id: string; destination: string; name?: string },
+  machine: { id: string; destination: string; name?: string; onCall?: boolean },
   outcome: ProbeOutcome,
   startedAt: number,
   at: number,
@@ -79,6 +82,8 @@ export function recordProbe(
     if (roomy) health().diskTold.delete(machine.id);
     else if (low && free !== undefined) tellDiskLow(machine, free, workLow ? "work" : "system");
     recordWorkerCheck(machine.id, { ok: true, at, ...disk });
+    const size = outcome.load?.diskTotalMB;
+    if (work !== undefined && size !== undefined) recordWorkerDisk(machine.id, { freeBytes: work * 1024 * 1024, totalBytes: size * 1024 * 1024 });
     try {
       saveWorkerFacts(machine.id, machine.destination, outcome.facts);
     } catch {
@@ -86,7 +91,8 @@ export function recordProbe(
     }
     result = { ok: true, facts: outcome.facts, ms: at - startedAt, at, ...disk };
   } else {
-    recordWorkerCheck(machine.id, { ok: false, reason: outcome.reason, at });
+    // A machine on call that fell asleep meanwhile is not offline.
+    if (!onCallAway(machine)) recordWorkerCheck(machine.id, { ok: false, reason: outcome.reason, at });
     result = { ok: false, reason: outcome.reason, detail: outcome.detail, at };
   }
   // The scheduler's cached reading is older than this one.
@@ -107,10 +113,10 @@ function tellDiskLow(machine: { id: string; name?: string }, freeMB: number, whi
 }
 
 /** Probe a saved machine and record it: what the scheduler does before placing a job. */
-export async function probeAndRecord(machine: { id: string; destination: string; label?: string }): Promise<ProbeOutcome> {
+export async function probeAndRecord(machine: { id: string; destination: string; label?: string; onCall?: boolean }): Promise<ProbeOutcome> {
   const startedAt = Date.now();
   const outcome = await probeMachine(machine.destination);
-  recordProbe({ id: machine.id, destination: machine.destination, name: machine.label }, outcome, startedAt, Date.now());
+  recordProbe({ id: machine.id, destination: machine.destination, name: machine.label, onCall: machine.onCall }, outcome, startedAt, Date.now());
   return outcome;
 }
 
@@ -118,6 +124,13 @@ export class WorkerCheckUnknownError extends Error {
   constructor() {
     super("No such ssh machine");
     this.name = "WorkerCheckUnknownError";
+  }
+}
+
+export class WorkerCheckNotReadyError extends Error {
+  constructor() {
+    super("The machine is on call and not ready");
+    this.name = "WorkerCheckNotReadyError";
   }
 }
 
@@ -154,11 +167,12 @@ function health(): HealthState {
 export function checkWorkerMachine(machineId: string): Promise<WorkerCheckResult> {
   const machine = listMachineConfigs().find((candidate) => candidate.id === machineId && candidate.kind === "ssh" && candidate.destination);
   if (!machine?.destination) throw new WorkerCheckUnknownError();
+  if (onCallAway(machine)) throw new WorkerCheckNotReadyError();
   const { checks } = health();
   const running = checks.get(machine.id);
   if (running) return running;
   if (checks.size >= MAX_CONCURRENT_CHECKS) throw new WorkerCheckBusyError();
-  const target = { id: machine.id, destination: machine.destination, name: machine.name };
+  const target = { id: machine.id, destination: machine.destination, name: machine.name, onCall: machine.onCall };
   const startedAt = Date.now();
   const task = probeMachine(target.destination)
     .then((outcome) => recordProbe(target, outcome, startedAt, Date.now()))
@@ -174,7 +188,7 @@ async function monitorCycle(): Promise<void> {
   try {
     for (const machine of listMachineConfigs()) {
       if (monitor.users === 0) break;
-      if (machine.kind !== "ssh" || machine.worker !== true) continue;
+      if (machine.kind !== "ssh" || machine.worker !== true || onCallAway(machine)) continue;
       try {
         await checkWorkerMachine(machine.id);
       } catch {

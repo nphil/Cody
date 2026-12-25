@@ -1,4 +1,5 @@
 import { listMachineConfigs } from "../machines/store";
+import { onCallAway } from "./page-board";
 import { WIPE_FUNCTION } from "./remote";
 import { describeRemoteFailure, runRemote, shQuote, sshShell, type RemoteShell } from "./shell";
 import type { WorkerDisk, WorkerDisksPayload } from "./storage-types";
@@ -112,7 +113,8 @@ interface Worker {
 }
 
 function workers(): Worker[] {
-  return listMachineConfigs().flatMap((machine) => (machine.kind === "ssh" && machine.worker && machine.destination ? [{ id: machine.id, name: machine.name, destination: machine.destination }] : []));
+  // A machine on call that is not ready is left alone, so it has no disk to show.
+  return listMachineConfigs().flatMap((machine) => (machine.kind === "ssh" && machine.worker && machine.destination && !onCallAway(machine) ? [{ id: machine.id, name: machine.name, destination: machine.destination }] : []));
 }
 
 /** Every worker's disk; a reading is reused for a minute. Never rejects: a machine that does not answer says so. */

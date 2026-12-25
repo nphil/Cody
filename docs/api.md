@@ -438,7 +438,8 @@ open too.
 - `GET /api/machines` → `{machines, canEdit, sshAvailable, workerChecks?}`.
   `machines[0]` is always `{id:"local", kind:"local", name}` (default name
   `This server`); the rest are `{id, kind:"ssh", name, destination, worker,
-  workerFacts?}`. `destination` (an ssh alias or `user@host`) is present only
+  workerFacts?, onCall?}` (`onCall: true`, only on a worker: it may sleep and is
+  used when the always-on workers are full). `destination` (an ssh alias or `user@host`) is present only
   when `canEdit` is true, and so are the worker fields: `worker` (the "Use as
   worker" switch, a boolean), `workerFacts` (only on a worker: what its
   `/etc/cody-worker.json` said at the last good check, `{name, arch, cpus,
@@ -449,9 +450,9 @@ open too.
   when the server has no `ssh` program.
 - `PUT /api/machines` — admin only. `{localName?, add?, change?, remove?}`: one
   change that names the machine it changes, applied to the list as it is now; a
-  field left out is left alone. `add` is `{name, destination, worker?}`;
-  `change` is `{id, name?, destination?, worker?}` (`worker` is the "Use as
-  worker" switch; saved facts are dropped when the destination changes); `remove`
+  field left out is left alone. `add` is `{name, destination, worker?, onCall?}`;
+  `change` is `{id, name?, destination?, worker?, onCall?}` (`worker` is the "Use as
+  worker" switch, `onCall` "Only when the others are full"; saved facts are dropped when the destination changes); `remove`
   is a machine id, and the only way a machine leaves the list. The list itself is
   never sent: a `machines` field (a page loaded before this) or a `change` of an
   id that is gone is `400 machine_unknown`. Answers like `GET`. Anything invalid
@@ -489,12 +490,23 @@ open too.
   be written) and `detail` is ssh's or the file's own first line. `404
   machine_unknown` for an id that is not in the list, `429 worker_check_busy`
   while another check is running, `400 invalid_request`. Body ≤ 1 KB.
+  This and `/test` answer `409 worker_on_call_not_ready`, without connecting,
+  for a machine on call the workers page does not call ready.
+- `GET /api/machines/page` — any signed-in account. `{url, state, canEdit}`:
+  `state` is `off | connecting | connected | not_answering`; `url` is null when
+  none is set and for someone who may not change it.
+- `PUT /api/machines/page` — admin only. `{url, token?}` saves the workers page
+  (https, or http on a private network; a token left out keeps the saved one for
+  the same origin); `{url:""}` removes it. Answers like `GET`; `400
+  workers_page_url | workers_page_token | invalid_request`. Body ≤ 4 KB. The
+  token is never returned. What Cody sends the page: `docs/agents/workers.md`.
 - `GET /api/machines/stream` — SSE, any signed-in account. `data:` frames of
   `{type:"machines", at, machines:[{id, name, kind, status, reason, metrics,
   worker?}]}`
   (the first frame at once, then one whenever a reading lands) and
   `{type:"heartbeat", at}` every 10 s. `status` is `online | connecting |
-  offline | unavailable`; `reason` is a code or null; `metrics` is `{cpuPercent
+  offline | unavailable | standby` (`standby`: a machine on call that is not
+  ready; it also carries `onCall: asleep|waking|ready|paused|no`); `reason` is a code or null; `metrics` is `{cpuPercent
   (null until a second reading), cores, load1, memTotalBytes, memUsedBytes,
   memPercent, at}` or null. A machine used as a worker also carries `worker:
   {jobs, ready}`: how many of Cody's jobs run on it now, and whether its newest

@@ -4,6 +4,7 @@
 
 Sections in this file:
 - Workers: heavy jobs on other machines (`lib/workers/`, `lib/machines/`)
+- The workers page and machines on call (`lib/workers/page-*.ts`)
 
 ### Workers: heavy jobs on other machines (`lib/workers/`, `lib/machines/`)
 
@@ -213,6 +214,51 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   its own memory limit with swap 0, and every job is niced. It shares Cody's boot id, so it is `sameHost`. Setup, limits
   and undo: docs/unraid.md › Build worker.
 
+### The workers page and machines on call (`lib/workers/page-*.ts`)
+
+The workers page is a separate program that shows what the workers (and a code host's runners) are doing and wakes a
+machine that sleeps. It is optional. Cody reports to it and takes its orders from the answer; the page never connects to
+Cody. With no page set up there is no timer, no request and nothing else changes.
+
+- **Setting it up.** `cody-workers-page.json` in the instance data dir, `{url, token}`, mode 0600 (`page-config.ts`).
+  The address follows the rule for any outside address (https; plain http only on a private network) and may hold no
+  user, password, query or fragment. The token is write-only: never sent back, and kept on a save without one only for
+  the same origin. Settings › System › Machines has one "Workers page" row (`GET/PUT /api/machines/page`), and the
+  Machines panel links to it for someone who may edit (others are not sent the address).
+- **Reporting** (`page-report.ts`, started by `bin/cody-server.js`). `POST <address>/api/report/cody`, Bearer token,
+  4 s limit, one at a time, no redirects, answer at most 64 KiB and strictly read. Every 2 s while there are jobs, ends
+  to tell or the page asks for readings, else as the page says up to 15 s, and at once when a job starts, waits or ends.
+  The shape is the contract sample in `lib/workers/fixtures/report-cody.json` (orders: `orders-cody.json`). `ended`
+  entries repeat until answered (100 kept). `output` goes only for jobs the page watches (8 at most, newest 64 KiB cut
+  at a line). `meters: true` holds the machine sampler and worker monitor open as a viewer would. A job is named by
+  `job-what.ts`: the agent's own short intent for the call (omp's `i`), else a plain name ("All tests", "Rust build",
+  "Web build", "Python tests", else the program name), at most 40 characters, never the command line or a path. Its link
+  is `CODY_PUBLIC_ORIGIN/?session=<id>`, none without that setting.
+- **Orders** (`page-board.ts`, `globalThis.__codyWorkersPageBoard`). `stop` ends a job like cancelling the tool call and
+  the agent is told a person stopped it on the workers page. `closed` machines take no new job (the refusal says so);
+  what runs there goes on. A report unanswered for 4 s with no answer for 15 s makes the page gone: every machine on
+  call reads `no`, nothing is closed or watched, and everything else is as without a page. A job already on a machine
+  keeps running until its own connection says otherwise.
+- **A machine on call** (`onCall: true` on a worker in `cody-machines.json`; "Only when the others are full" under "Use
+  as worker") may sleep. Unless the page says `ready`, NOTHING connects to it: no probe, no check or Test (409
+  `worker_on_call_not_ready`), no meter collector, no disk reading, no cleanup. Sleeping is never an error,
+  notification or red dot: its meter state is `standby` (the top bar leaves it out, the panel says asleep, waking, in a
+  game or not available), and a check or collector it stops answering once the page no longer calls it ready says
+  nothing about it. Sign-in and host-key failures of a ready machine still show.
+- **Placement and waking** (`placement.ts`, `scheduler.ts`). A ready machine on call gets a job only when no always-on
+  worker has room and the memory the command needs. A worker on this server's own machine (`sameHost`) does not count
+  while that machine's CPU is at 50% or more (`SAME_HOST_BUSY_PERCENT`): its jobs slow every chat, so it then comes last,
+  after the machine on call, which is woken to spare it. When none has and the command usually takes 3 min or more
+  (`WAKE_MIN_USUAL_MS`) or was never timed, and the page says the machine is `asleep` or `waking`, the job reports
+  `wake: true`, waits up to 90 s (`WAKE_WAIT_MS`; progress "Waking <name>…") and then goes on as it would without it.
+  An always-on worker that frees up meanwhile takes the job. "Usually takes" is the median of the command's last five
+  successful runs (`durations` in the memory ledger), time the machine stood still left out.
+- **While it runs there.** `paused` (the owner plays a game on it): the job's time limit and every start, stall and
+  silence limit stand still (`pause.ts`), no ssh keepalive is sent (its host drops a connection with unanswered packets within seconds, so an ssh alias or `ProxyCommand` on the way must send none to that machine either), and progress says it stands still. `no`: the
+  run is lost at once, reported as `lost`, and gets the job's one re-run elsewhere (the job goes on under a new id).
+  Before every new connection (copy in, run, copy back) the job waits for `ready`; cleanup is skipped instead of waited
+  for, and the worker's next check removes the leftover copy.
+
 ### Long jobs through an engine's tool timeout (`lib/workers/jobs.ts`)
 - Antigravity ends every MCP tool call after 3 minutes (`MCP tool call to server "cody_display" timed out after 3m0s`) and ACP cannot change it; Codex has a default tool timeout too (about 60 s, NOT verified, so not changed).
 - An engine that has such a limit tells the bridge (`CODY_MCP_CALL_LIMIT_SECONDS`; `AGY_MCP_CALL_LIMIT_SECONDS = 180` in `antigravity.ts`). `bin/cody-display-mcp.js` then asks the server to hand back after limit − 30 s (`yieldSeconds` in the body of `/api/internal/workers`). The job keeps running on its worker; the answer says "still running" with a job id and the engine calls `wait_for_worker_job {jobId, cancel?}` to keep waiting or stop it. The tool is offered only to such engines (definition: `lib/workers/definition.ts`, same drift test).
@@ -220,4 +266,4 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - Verified against both real workers: Proxmox ran a 200 s job (handback at 150 s, result at 203 s, exit 0) and the Unraid worker a 25 s job with an 8 s handback (4 calls, exit 0).
 - `include` copies only what is named: "copied 1 file (87 MB)" in nphil's failing chat was one APK he listed, not the whole repository.
 
-Workers run the delete guard in `CODY_GUARD_MODE=block-only` (set in the worker's `env.sh`): protected paths stay blocked, but nothing is moved to the trash (a worker's trash would be lost with it). See `docs/agents/safety.md`.
+Workers run the delete guard with `CODY_GUARD_MODE=block-only` and `CODY_GUARD_LOG=/dev/null` (`docker/worker/cody-worker`: for the entrypoint, the jobs' `env.sh` and every ssh session): protected paths stay blocked, but nothing goes to a trash or a log, because both would be written into `/data`. **A worker's `/data` stays empty**, the Unraid template mounts it read-only: with one file in it no job sees its project at its server path any more (all ran in a plain copy from 24 to 25 December 2026). See `docs/agents/safety.md`.

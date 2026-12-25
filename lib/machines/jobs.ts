@@ -13,9 +13,16 @@ import type { MachineWorkerState, WorkerCheckSummary } from "./types";
  * either graph.
  */
 
+/** A worker's work disk at its newest check. */
+export interface WorkerDiskSize {
+  freeBytes: number;
+  totalBytes: number;
+}
+
 interface WorkerRegistry {
   jobs: Map<string, number>;
   checks: Map<string, WorkerCheckSummary>;
+  disks: Map<string, WorkerDiskSize>;
 }
 
 declare global {
@@ -23,7 +30,7 @@ declare global {
 }
 
 function registry(): WorkerRegistry {
-  globalThis.__codyWorkerRegistry ??= { jobs: new Map(), checks: new Map() };
+  globalThis.__codyWorkerRegistry ??= { jobs: new Map(), checks: new Map(), disks: new Map() };
   return globalThis.__codyWorkerRegistry;
 }
 
@@ -36,6 +43,14 @@ export function setWorkerJobs(machineId: string, count: number): void {
 /** The newest check of the machine as a worker. */
 export function recordWorkerCheck(machineId: string, summary: WorkerCheckSummary): void {
   registry().checks.set(machineId, summary);
+}
+
+export function recordWorkerDisk(machineId: string, size: WorkerDiskSize): void {
+  registry().disks.set(machineId, size);
+}
+
+export function workerDiskOf(machineId: string): WorkerDiskSize | null {
+  return registry().disks.get(machineId) ?? null;
 }
 
 export function workerCheckOf(machineId: string): WorkerCheckSummary | null {

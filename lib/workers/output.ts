@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { lastLines } from "./format";
 
 /**
  * What a job printed, kept the way a person would want to read it: terminal
@@ -159,6 +160,31 @@ export class OutputSink {
   tail(count: number = this.tailLines): string[] {
     const all = this.current ? [...this.lines, this.current.length > MAX_TAIL_LINE_CHARS ? `${this.current.slice(0, MAX_TAIL_LINE_CHARS)} …` : this.current] : [...this.lines];
     return all.slice(-count);
+  }
+
+  /** The newest output, at most `maxBytes`, starting at a line: from the file while it still grows, else the tail in memory. */
+  recent(maxBytes: number): string {
+    if (this.opened && this.logPath && !this.logFull) {
+      try {
+        const bytes = Buffer.from(this.current, "utf8");
+        const room = Math.max(0, maxBytes - bytes.length);
+        const start = Math.max(0, this.logBytes - room);
+        const chunk = Buffer.alloc(this.logBytes - start);
+        const fd = fs.openSync(this.logPath, "r");
+        try {
+          fs.readSync(fd, chunk, 0, chunk.length, start);
+        } finally {
+          fs.closeSync(fd);
+        }
+        // A cut in the middle of the file starts at the next whole line.
+        const from = start === 0 ? 0 : chunk.indexOf(10) + 1;
+        const text = `${chunk.toString("utf8", from)}${this.current}`;
+        return Buffer.byteLength(text) > maxBytes ? lastLines(this.tail(), maxBytes).text : text;
+      } catch {
+        // the file went away: the tail in memory will do
+      }
+    }
+    return lastLines(this.tail(), maxBytes).text;
   }
 
   /** The output is over: the half-written last line counts, the file is closed. */

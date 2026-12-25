@@ -1,0 +1,71 @@
+{
+  "v": 1,
+  "machines": [
+    {
+      "id": "local",
+      "name": "Main server",
+      "ready": true,
+      "cpu": 0.64,
+      "mem": 0.48,
+      "disk": {
+        "free": 38654705664,
+        "total": 195421011968
+      }
+    },
+    {
+      "id": "m-c0d7w1",
+      "name": "Build box",
+      "ready": true,
+      "cpu": 0.82,
+      "mem": 0.61,
+      "disk": {
+        "free": 26843545600,
+        "total": 64424509440
+      }
+    },
+    {
+      "id": "m-pc",
+      "name": "Gaming PC",
+      "ready": false,
+      "cpu": null,
+      "mem": null,
+      "disk": null
+    }
+  ],
+  "jobs": [
+    {
+      "id": "mxztr3a5-1c2d3e4f",
+      "machine": "local",
+      "chat": "TV app",
+      "link": "https://cody.example.net/?session=01a1942f",
+      "what": "Building for the TV",
+      "state": "running",
+      "since": 1798220550,
+      "started": 1798220559,
+      "usual": 480,
+      "wake": false
+    },
+    {
+      "id": "mxztr9b1-5a6b7c8d",
+      "machine": null,
+      "chat": "Game engine",
+      "link": null,
+      "what": "All tests",
+      "state": "waiting",
+      "since": 1798220688,
+      "started": null,
+      "usual": 260,
+      "wake": true
+    }
+  ],
+  "ended": [
+    {
+      "id": "mxztq001-0a0b0c0d",
+      "at": 1798220697,
+      "result": "ok"
+    }
+  ],
+  "output": {
+    "mxztr3a5-1c2d3e4f": "   Compiling engine v0.9.4\n"
+  }
+}

@@ -1,11 +1,12 @@
 import { localSpareMB } from "../machines/memory";
-import { countJobStart, jobNeedMB, recordJobRun } from "../machines/memory-store";
+import { countJobStart, jobNeedMB, jobUsualMs, recordJobDuration, recordJobRun } from "../machines/memory-store";
 import { readLocalMemory } from "../machines/memory-watch";
 import { normalizeWorkerArch, WORKER_TOOL_PATTERN } from "../machines/types";
 import type { WorkerArch } from "../machines/types";
 import { isRecord } from "../type-guards";
 import { workerScheduler } from "./live";
 import { localFits, runLocalCommand } from "./local";
+import { pageBoard } from "./page-board";
 import { describeWorkers } from "./list";
 import { MAX_COMMAND_BYTES } from "./remote";
 import { DEFAULT_JOB_TIMING, runWorkerJob, type JobDeps, type JobRequest } from "./run";
@@ -139,6 +140,7 @@ export function parseRunOnWorkerArgs(raw: unknown): Parsed<JobRequest> {
       tools: tools.value,
       timeoutMs: timeout.value * 1000,
       fallbackLocal: fallbackLocal.value,
+      ...(typeof raw.i === "string" && raw.i.trim() ? { intent: raw.i } : {}),
     },
   };
 }
@@ -158,7 +160,10 @@ function liveDeps(): JobDeps {
       recordRun: recordJobRun,
       countJob: countJobStart,
       localSpareMB: () => localSpareMB(readLocalMemory()),
+      usualMs: jobUsualMs,
+      recordDuration: recordJobDuration,
     },
+    page: pageBoard(),
   };
 }
 

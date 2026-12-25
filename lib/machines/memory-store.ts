@@ -5,6 +5,7 @@ import {
   checkLedger,
   coolingDown,
   countJob,
+  DURATION_RUNS,
   emptyLedger,
   estimateBytes,
   EVENT_MAX_AGE_MS,
@@ -15,6 +16,7 @@ import {
   recordPeak,
   startCooldown,
   underPressure,
+  usualDurationMs,
   type Cooldown,
   type CooldownReason,
   type MemoryEvent,
@@ -102,6 +104,18 @@ function coolDown(ledger: MemoryLedger, machine: string, label: string, why: Coo
 export function jobNeedMB(key: string, now = Date.now()): number | null {
   const bytes = peek((ledger) => estimateBytes(ledger, key, now), now);
   return bytes === null ? null : Math.ceil(bytes / (1024 * 1024));
+}
+
+/** How long the command usually takes, ms; null when it has not succeeded lately. */
+export function jobUsualMs(key: string, now = Date.now()): number | null {
+  return peek((ledger) => usualDurationMs(ledger, key, now), now);
+}
+
+/** A run of the command succeeded after this long. */
+export function recordJobDuration(key: string, ms: number, now = Date.now()): void {
+  mutate((ledger) => {
+    ledger.durations[key] = [...(ledger.durations[key] ?? []), { at: now, ms: Math.round(ms) }].slice(-DURATION_RUNS);
+  }, now);
 }
 
 /** A run ended. `oom`: the kernel stopped part of it for lack of memory, so the machine cools down and the command counts as needing at least `capBytes`. */

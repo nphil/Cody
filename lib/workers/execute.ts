@@ -1,6 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { firstStderrLine } from "../machines/ssh";
 import type { MachineReason } from "../machines/types";
+import { pausableTimeout, type Pause } from "./pause";
 import { ExecStreamParser, type ExecEvent, type JobMemory } from "./remote";
 import { describeRemoteFailure, type RemoteShell } from "./shell";
 
@@ -41,6 +42,12 @@ export interface ExecuteOptions {
   /** Stop the job after it has run this long. */
   timeoutMs: number;
   signal?: AbortSignal;
+  /** The machine stands still: the start limit and the job's time limit stand still with it. */
+  pause?: Pause;
+  /** Aborted when the machine is gone for good: ssh is cut at once and the run counts as lost. */
+  lost?: AbortSignal;
+  /** A machine on call: see {@link sshShell}'s keepalive. */
+  patient?: boolean;
   timing?: Partial<ExecuteTiming>;
   /** The job's first instruction is running now. */
   onStarted?: () => void;
@@ -61,8 +68,8 @@ export type ExecuteOutcome =
 
 export async function executeOnWorker(options: ExecuteOptions): Promise<ExecuteOutcome> {
   const timing: ExecuteTiming = { ...DEFAULT_EXECUTE_TIMING, ...options.timing };
-  const { signal } = options;
-  const proc = options.shell.start(options.destination, options.command);
+  const { signal, lost } = options;
+  const proc = options.shell.start(options.destination, options.command, options.patient ? { patient: true } : undefined);
   const parser = new ExecStreamParser(options.token);
   const decoder = new StringDecoder("utf8");
 
@@ -73,12 +80,11 @@ export async function executeOnWorker(options: ExecuteOptions): Promise<ExecuteO
   let memory: JobMemory | undefined;
   let timedOut = false;
   let cancelled = false;
+  let gone = false;
   let stopping = false;
-  const timers = new Set<NodeJS.Timeout>();
-  const later = (ms: number, run: () => void): NodeJS.Timeout => {
-    const timer = setTimeout(run, ms);
-    timers.add(timer);
-    return timer;
+  const timers: Array<() => void> = [];
+  const later = (ms: number, run: () => void, pause?: Pause): void => {
+    timers.push(pausableTimeout(ms, run, pause));
   };
 
   /** Close ssh's stdin so the far side stops the job itself; cut ssh if that takes too long. */
@@ -96,7 +102,7 @@ export async function executeOnWorker(options: ExecuteOptions): Promise<ExecuteO
         later(options.timeoutMs, () => {
           timedOut = true;
           stop();
-        });
+        }, options.pause);
         options.onStarted?.();
       } else if (event.kind === "nodir") {
         noDirectory = true;
@@ -118,7 +124,15 @@ export async function executeOnWorker(options: ExecuteOptions): Promise<ExecuteO
     if (started || exitCode !== null) return;
     startFailed = true;
     proc.kill();
-  });
+  }, options.pause);
+
+  const onLost = () => {
+    if (exitCode !== null) return;
+    gone = true;
+    proc.kill();
+  };
+  if (lost?.aborted) onLost();
+  else lost?.addEventListener("abort", onLost, { once: true });
 
   const onAbort = () => {
     cancelled = true;
@@ -137,6 +151,7 @@ export async function executeOnWorker(options: ExecuteOptions): Promise<ExecuteO
     if (cancelled) return { kind: "cancelled" };
     if (timedOut) return { kind: "timeout", code: exitCode, ...(memory ? { memory } : {}) };
     if (exitCode !== null) return { kind: "exited", code: exitCode, ...(memory ? { memory } : {}) };
+    if (gone) return { kind: started ? "dropped" : "no_start", reason: "failed", detail: "the workers page says the machine is not available any more" };
     const failure = describeRemoteFailure(exit);
     if (noDirectory) return { kind: "no_start", reason: "failed", detail: "the job's directory is missing on the worker" };
     if (!started) {
@@ -145,8 +160,9 @@ export async function executeOnWorker(options: ExecuteOptions): Promise<ExecuteO
     }
     return { kind: "dropped", reason: failure.reason, detail: failure.detail || "the connection ended without the command's exit status" };
   } finally {
-    for (const timer of timers) clearTimeout(timer);
+    for (const cancel of timers) cancel();
     signal?.removeEventListener("abort", onAbort);
+    lost?.removeEventListener("abort", onLost);
     proc.stdin.end();
   }
 }

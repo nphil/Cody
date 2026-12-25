@@ -1,6 +1,7 @@
 import { gigabytes, localSpareMB, localStrain, type LocalMemory } from "../machines/memory";
 import type { WorkerArch } from "../machines/types";
-import { describeRefusals, place } from "./placement";
+import type { PageBoard } from "./page-board";
+import { describeRefusals, place, wakeTarget } from "./placement";
 import type { ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine } from "./types";
 
 /**
@@ -32,6 +33,12 @@ import type { ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine 
  * memory or disk waits) a job waits up to {@link LOCAL_PRESSURE_WAIT_MS} for a
  * worker or for the server to calm down, and meanwhile only one job runs here.
  * All of it is injected, so the rules can be tested without a network or a clock.
+ *
+ * A machine on call (lib/workers/page-board.ts) is never looked at unless the
+ * workers page says it is ready. When no worker takes a job now with the memory
+ * it needs, and the command usually runs a while (or is new), the machine is
+ * asked for: the job waits up to {@link WAKE_WAIT_MS} for the page to say ready,
+ * then goes on as it would have without it. A free worker meanwhile takes it.
  */
 
 /** At most this many jobs wait at once; the next one is told to try later. */
@@ -56,6 +63,10 @@ export const LOCAL_WAIT_MS = 60_000;
 export const LOCAL_JOBS_MAX = 2;
 /** A job that could run here waits at most this long for a worker, or for the server to stop struggling (memory or disk waits), before it runs here anyway. */
 export const LOCAL_PRESSURE_WAIT_MS = 5 * 60_000;
+/** A machine on call asked for gets this long to come up. */
+export const WAKE_WAIT_MS = 90_000;
+/** A command that usually takes less than this is not worth waking a machine for. */
+export const WAKE_MIN_USUAL_MS = 3 * 60_000;
 
 export interface SchedulerClock {
   now(): number;
@@ -95,6 +106,8 @@ export interface SchedulerDeps {
   memory?: SchedulerMemory;
   /** Why this server is struggling right now (kernel pressure), in plain words, or null. */
   pressure?: () => string | null;
+  /** What the workers page says of machines; without it a machine on call takes nothing. */
+  page?: Pick<PageBoard, "onCall" | "isClosed">;
 }
 
 export interface AcquireRequest {
@@ -110,6 +123,8 @@ export interface AcquireRequest {
   minCapMB?: number | null;
   /** The size of what is copied to the worker, MB. */
   copyMB?: number;
+  /** How long the command usually takes; null or absent: never seen. */
+  usualMs?: number | null;
 }
 
 export interface WaitingInfo {
@@ -119,6 +134,8 @@ export interface WaitingInfo {
   waitedMs: number;
   /** Why the workers cannot take it yet, in plain words. */
   why: string;
+  /** The machine on call it waits for, when it asked for one. */
+  waking?: string;
 }
 
 export interface AcquireOptions {
@@ -147,6 +164,8 @@ interface Waiter {
   enqueuedAt: number;
   /** True once a pass found no worker for it right now and it stays queued. */
   waiting: boolean;
+  /** When it first asked for a machine on call; {@link WAKE_WAIT_MS} from then it stops asking. */
+  wakeSince: number | null;
   settle(result: Acquired): void;
 }
 
@@ -191,6 +210,7 @@ export class WorkerScheduler {
       options,
       enqueuedAt: this.deps.clock.now(),
       waiting: false,
+      wakeSince: null,
       settle: (result) => {
         if (settled) return;
         settled = true;
@@ -216,6 +236,11 @@ export class WorkerScheduler {
   /** Jobs running on this server right now (granted and not yet given back). */
   localJobs(): number {
     return this.localRunning;
+  }
+
+  /** Something outside changed (the workers page's orders): look again now. */
+  poke(): void {
+    if (this.queue.length > 0) void this.dispatch();
   }
 
   /** Forget what was read about a machine (its settings changed, or a check just ran). */
@@ -267,7 +292,14 @@ export class WorkerScheduler {
   /** Read the workers whose last reading is too old to trust. */
   private async refresh(): Promise<void> {
     const now = this.deps.clock.now();
-    const due = this.deps.listWorkers().filter((machine) => this.needsProbe(machine, now));
+    const due = this.deps.listWorkers().filter((machine) => {
+      // A machine on call that is not ready is never connected to; what was read before says nothing once it is up again.
+      if (machine.onCall && this.deps.page?.onCall(machine.id) !== "ready") {
+        this.forget(machine.id);
+        return false;
+      }
+      return this.needsProbe(machine, now);
+    });
     await Promise.all(due.map((machine) => this.probeOnce(machine)));
   }
 
@@ -312,14 +344,28 @@ export class WorkerScheduler {
       if (!this.queue.includes(waiter)) continue;
       const { request } = waiter;
       const waitedMs = now - waiter.enqueuedAt;
-      const placement = place(this.candidates(machines, now, local), {
+      const candidates = this.candidates(machines, now, local);
+      const wanted = {
         arch: request.arch,
         tools: request.tools,
         excluded: request.excluded,
         needMB: request.needMB,
         minCapMB: request.minCapMB,
         copyMB: request.copyMB,
-      });
+      };
+      const placement = place(candidates, wanted);
+
+      // Nothing but a busy server's own worker takes it now with the memory it needs: a machine on call may be worth waking.
+      const worthIt = request.usualMs == null || request.usualMs >= WAKE_MIN_USUAL_MS;
+      const target = worthIt ? wakeTarget(candidates, wanted) : null;
+      if (target && (waiter.waiting || this.queue.filter((other) => other.waiting).length < MAX_QUEUE)) {
+        waiter.wakeSince ??= now;
+        if (now - waiter.wakeSince < WAKE_WAIT_MS) {
+          waiter.waiting = true;
+          this.notify(waiter, `waking ${target.label}`, waitedMs, target.label);
+          continue;
+        }
+      }
 
       // Running here, if this server may take another job now: the lease is counted at once, so two jobs in one pass cannot both take the last slot.
       const hold: { reason: string | null } = { reason: null };
@@ -412,12 +458,12 @@ export class WorkerScheduler {
     };
   }
 
-  private notify(waiter: Waiter, why: string, waitedMs: number): void {
+  private notify(waiter: Waiter, why: string, waitedMs: number, waking?: string): void {
     const handler = waiter.options.onWaiting;
     if (!handler) return;
     const waiting = this.queue.filter((other) => other.waiting);
     try {
-      handler({ position: waiting.indexOf(waiter) + 1, waiting: waiting.length, waitedMs, why });
+      handler({ position: waiting.indexOf(waiter) + 1, waiting: waiting.length, waitedMs, why, ...(waking ? { waking } : {}) });
     } catch {
       // a status line that throws must not stop the queue
     }
@@ -442,6 +488,7 @@ export class WorkerScheduler {
       if (load && memory) memory.noteLoad(machine, load, now);
       const cooling = memory?.cooling(machine.id, now) ?? null;
       const ours = [...(this.leases.get(machine.id) ?? [])];
+      const onCall = machine.onCall ? (this.deps.page?.onCall(machine.id) ?? "no") : undefined;
       return {
         id: machine.id,
         label: machine.label,
@@ -455,6 +502,8 @@ export class WorkerScheduler {
         ...(load?.bootId && local?.bootId === load.bootId ? { sameHost: true } : {}),
         diskFreeMB: this.disks.get(machine.id)?.diskFreeMB,
         systemFreeMB: this.disks.get(machine.id)?.systemFreeMB,
+        ...(onCall ? { onCall } : {}),
+        ...(this.deps.page?.isClosed(machine.id) ? { closed: true } : {}),
       };
     });
   }

@@ -7,14 +7,15 @@
  * or `user@host`.
  *
  * The card builds against `GET/PUT /api/machines`, `POST /api/machines/test` and
- * `POST /api/machines/worker-check` (the "Use as worker" switch and its check).
+ * `POST /api/machines/worker-check` (the "Use as worker" switch and its check),
+ * and `GET/PUT /api/machines/page` for the "Workers page" row.
  * `PUT` takes the whole ssh list as it should be afterwards, so adding, editing
  * and removing are all "send the list again, changed". Gating is by what the
  * API reports, so no control is shown that would fail: a member sees names
  * only (the server omits addresses from them), and a server without an ssh
  * program cannot add, edit or test.
  */
-import { AlertCircle, Check, Loader2, Pencil, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
+import { AlertCircle, Check, ExternalLink, Loader2, Pencil, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "@/components/ui/toast";
 import { fetchSettingsRoute, setSettingsRouteData, useSettingsRoute } from "@/hooks/useSettingsData";
@@ -34,6 +35,7 @@ import {
   type MachineTestResult,
   type WorkerCheckResult,
   type WorkerCheckSummary,
+  type WorkersPagePayload,
 } from "@/lib/machines/types";
 import {
   machineDisplayName,
@@ -50,6 +52,9 @@ import { nativeInputStyle, SettingsHighlightContext, ToggleSwitch } from "./prim
 export const MACHINES_ROUTE = "/api/machines";
 const TEST_ROUTE = "/api/machines/test";
 const WORKER_CHECK_ROUTE = "/api/machines/worker-check";
+const PAGE_ROUTE = "/api/machines/page";
+/** How often an open card asks whether the workers page answers. */
+const PAGE_STATE_EVERY_MS = 5_000;
 
 const RING_STYLE = { boxShadow: "0 0 0 2px var(--accent)", borderColor: "var(--accent)" } as const;
 
@@ -402,7 +407,7 @@ function WorkerStatus({ machine, saved, check }: { machine: MachineConfig; saved
   );
 }
 
-function MachineRow({ machine, workerCheck, canEdit, sshAvailable, busy, onEdit, onRemove, onSetWorker }: {
+function MachineRow({ machine, workerCheck, canEdit, sshAvailable, busy, onEdit, onRemove, onSetWorker, onSetOnCall }: {
   machine: MachineConfig;
   /** The newest saved check of this machine as a worker, if any. */
   workerCheck: WorkerCheckSummary | null;
@@ -413,6 +418,8 @@ function MachineRow({ machine, workerCheck, canEdit, sshAvailable, busy, onEdit,
   onRemove: () => void;
   /** Saves the worker switch; resolves true when it was saved. */
   onSetWorker: (on: boolean) => Promise<boolean>;
+  /** Saves "only when the others are full". */
+  onSetOnCall: (on: boolean) => void;
 }) {
   const { t } = useI18n();
   const test = useMachineTest();
@@ -497,9 +504,166 @@ function MachineRow({ machine, workerCheck, canEdit, sshAvailable, busy, onEdit,
               </button>
             )}
           </div>
+          {isWorker && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+              <ToggleSwitch checked={machine.onCall === true} onChange={onSetOnCall} disabled={busy} label={t("machines.worker.onCallAria", { name: machine.name })} />
+              <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>{t("machines.worker.onCall")}</div>
+                <div style={dimLineStyle}>{t("machines.worker.onCallHelp")}</div>
+              </div>
+            </div>
+          )}
           {isWorker && <WorkerStatus machine={machine} saved={workerCheck} check={check} />}
         </div>
       )}
+    </div>
+  );
+}
+
+// ── The workers page ────────────────────────────────────────────────────────
+
+async function putWorkersPage(body: { url: string; token?: string }): Promise<WorkersPagePayload> {
+  const response = await fetch(PAGE_ROUTE, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(formatApiError(payload));
+  return payload as WorkersPagePayload;
+}
+
+/** The one "Workers page" row: where it is, whether it answers, and a way there. */
+function WorkersPageRow() {
+  const { t } = useI18n();
+  const uid = useId();
+  const route = useSettingsRoute<WorkersPagePayload>(PAGE_ROUTE);
+  const payload = route.data;
+  const [editing, setEditing] = useState(false);
+  const [url, setUrl] = useState("");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const set = payload !== null && payload.state !== "off";
+
+  useEffect(() => {
+    if (!set) return;
+    const id = window.setInterval(() => void fetchSettingsRoute(PAGE_ROUTE, { force: true }), PAGE_STATE_EVERY_MS);
+    return () => window.clearInterval(id);
+  }, [set]);
+
+  if (!payload || (!payload.canEdit && !set)) return null;
+
+  const save = (body: { url: string; token?: string }) => {
+    setBusy(true);
+    setError(null);
+    void putWorkersPage(body)
+      .then((next) => {
+        setSettingsRouteData(PAGE_ROUTE, next);
+        setEditing(false);
+        setToken("");
+      })
+      .catch((failure: unknown) => setError(messageOf(failure)))
+      .finally(() => setBusy(false));
+  };
+  const submit = () => {
+    if (!url.trim()) return;
+    save({ url, ...(token ? { token } : {}) });
+  };
+  const color = payload.state === "connected" ? "var(--status-success)" : payload.state === "not_answering" ? "var(--status-error)" : "var(--text-dim)";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 10, borderTop: "1px solid var(--border)", minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+        <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", columnGap: 8 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 650 }}>{t("machines.page.title")}</span>
+            {payload.state !== "off" && (
+              <span role="status" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, color: "var(--text-muted)" }}>
+                <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: "50%", background: color }} />
+                {t(`machines.page.state.${payload.state}`)}
+              </span>
+            )}
+          </div>
+          {payload.url
+            ? <div style={{ ...dimLineStyle, fontFamily: "var(--font-mono)", wordBreak: "break-all" }}>{payload.url}</div>
+            : <div style={dimLineStyle}>{t("machines.page.help")}</div>}
+        </div>
+        {payload.canEdit && !editing && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {payload.url && (
+              <a className="ui-focus-ring" href={payload.url} target="_blank" rel="noreferrer" style={{ ...smallButtonStyle, textDecoration: "none" }}>
+                <ExternalLink size={13} aria-hidden="true" />
+                {t("machines.page.open")}
+              </a>
+            )}
+            <button
+              type="button"
+              className="ui-focus-ring"
+              onClick={() => {
+                setUrl(payload.url ?? "");
+                setError(null);
+                setEditing(true);
+              }}
+              style={smallButtonStyle}
+            >
+              {set ? <Pencil size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
+              {t(set ? "machines.settings.edit" : "machines.page.connect")}
+            </button>
+            {set && (
+              <button type="button" className="ui-focus-ring" onClick={() => save({ url: "" })} disabled={busy} style={dangerButtonStyle}>
+                <Trash2 size={13} aria-hidden="true" />
+                {t("machines.settings.remove")}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {payload.canEdit && editing && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+          style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, border: "1px solid var(--accent)", borderRadius: "var(--radius-card)", minWidth: 0 }}
+        >
+          <label htmlFor={`${uid}-url`} style={{ fontSize: 12, fontWeight: 600 }}>{t("machines.page.address")}</label>
+          <input
+            id={`${uid}-url`}
+            type="url"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            placeholder="https://workers.example.net"
+            disabled={busy}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            style={{ ...nativeInputStyle, minWidth: 0, width: "100%", boxSizing: "border-box", fontFamily: "var(--font-mono)" }}
+          />
+          <label htmlFor={`${uid}-token`} style={{ fontSize: 12, fontWeight: 600 }}>{t("machines.page.token")}</label>
+          <input
+            id={`${uid}-token`}
+            type="password"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            placeholder={set ? t("machines.page.tokenKeep") : ""}
+            disabled={busy}
+            autoComplete="new-password"
+            spellCheck={false}
+            style={{ ...nativeInputStyle, minWidth: 0, width: "100%", boxSizing: "border-box", fontFamily: "var(--font-mono)" }}
+          />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="submit" className="ui-focus-ring" disabled={busy || !url.trim()} style={{ ...primaryButtonStyle, opacity: busy || !url.trim() ? 0.6 : 1 }}>
+              {busy ? <Loader2 size={13} className="icon-spin" aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
+              {t("machines.settings.save")}
+            </button>
+            <button type="button" className="ui-focus-ring" onClick={() => setEditing(false)} disabled={busy} style={smallButtonStyle}>
+              {t("machines.settings.cancel")}
+            </button>
+          </div>
+        </form>
+      )}
+      {error && <ErrorLine>{error}</ErrorLine>}
     </div>
   );
 }
@@ -582,12 +746,12 @@ export function MachinesSection() {
     });
   };
 
-  /** Switch one machine's worker setting. Resolves true once saved. */
-  const setWorker = async (machine: MachineConfig, on: boolean): Promise<boolean> => {
+  /** Switch one of a machine's worker settings. Resolves true once saved. */
+  const setSwitch = async (machine: MachineConfig, change: { worker: boolean } | { onCall: boolean }): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
-      const next = await putMachines({ change: { id: machine.id, worker: on } });
+      const next = await putMachines({ change: { id: machine.id, ...change } });
       setSettingsRouteData(MACHINES_ROUTE, next);
       return true;
     } catch (failure: unknown) {
@@ -687,7 +851,8 @@ export function MachinesSection() {
                     setEditingId(machine.id);
                   }}
                   onRemove={() => remove(machine)}
-                  onSetWorker={(on) => setWorker(machine, on)}
+                  onSetWorker={(on) => setSwitch(machine, { worker: on })}
+                  onSetOnCall={(on) => void setSwitch(machine, { onCall: on })}
                 />
               )
           ))}
@@ -721,6 +886,8 @@ export function MachinesSection() {
               {t("machines.settings.addMachine")}
             </button>
           )}
+
+          <WorkersPageRow />
 
           {!canEdit && <div style={dimLineStyle}>{t("machines.settings.readOnly")}</div>}
           {canEdit && !sshAvailable && <div style={dimLineStyle}>{t("machines.settings.noSsh")}</div>}

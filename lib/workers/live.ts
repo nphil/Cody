@@ -6,6 +6,7 @@ import { getMachineStates, notifyMachinesChanged } from "../machines/sampler";
 import { listMachineConfigs } from "../machines/store";
 import { loadFromMetrics } from "./facts";
 import { probeAndRecord } from "./health";
+import { pageBoard } from "./page-board";
 import { REAL_CLOCK, WorkerScheduler } from "./scheduler";
 import type { WorkerLoad, WorkerMachine } from "./types";
 
@@ -20,7 +21,7 @@ export function listWorkerMachines(): WorkerMachine[] {
   const workers: WorkerMachine[] = [];
   for (const config of listMachineConfigs()) {
     if (config.kind !== "ssh" || config.worker !== true || !config.destination) continue;
-    workers.push({ id: config.id, label: config.name, destination: config.destination, facts: config.workerFacts ?? null });
+    workers.push({ id: config.id, label: config.name, destination: config.destination, facts: config.workerFacts ?? null, ...(config.onCall ? { onCall: true as const } : {}) });
   }
   return workers;
 }
@@ -38,7 +39,9 @@ function meterOf(machineId: string): WorkerLoad | null {
  * in the same line.
  */
 export function workerScheduler(): WorkerScheduler {
-  globalThis.__codyWorkerScheduler ??= new WorkerScheduler({
+  if (globalThis.__codyWorkerScheduler) return globalThis.__codyWorkerScheduler;
+  const board = pageBoard();
+  const scheduler = new WorkerScheduler({
     listWorkers: listWorkerMachines,
     meterOf,
     probe: (machine) => probeAndRecord(machine),
@@ -55,6 +58,12 @@ export function workerScheduler(): WorkerScheduler {
       cooling: (machineId, now) => machineCooldown(machineId, now)?.why ?? null,
       local: () => readLocalMemory(),
     },
+    page: board,
   });
-  return globalThis.__codyWorkerScheduler;
+  // Waiting jobs look again as soon as the workers page changes its orders.
+  board.subscribe((change) => {
+    if (change === "orders") scheduler.poke();
+  });
+  globalThis.__codyWorkerScheduler = scheduler;
+  return scheduler;
 }

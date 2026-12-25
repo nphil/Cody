@@ -133,6 +133,17 @@ function programOf(words: string[]): string[] {
   }
 }
 
+/** The program a command is about: the first one that is not only setting things up (`cd`, `export`, `source`); its base name, or null. */
+export function programName(command: string): string | null {
+  for (const { words } of segmentsOf(withoutHeredocs(command))) {
+    const [first] = words;
+    if (first === "cd" || first === "export" || first === "source" || first === "." || first === "set") continue;
+    const program = programOf(words)[0];
+    if (program) return baseName(program);
+  }
+  return null;
+}
+
 /** Options that take the next word, per tool: that word is a value, not a target. */
 const CARGO_VALUED = /^(?:-C|-Z|--manifest-path|--config|--color)$/;
 const PACKAGE_VALUED = /^(?:--prefix|-C|--filter|-F|-w|--workspace|--cwd)$/;

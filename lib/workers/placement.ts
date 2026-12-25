@@ -10,10 +10,14 @@ import type { Placement, PlacementRequest, Refusal, WorkerCandidate } from "./ty
  * A worker is eligible when it is a known, healthy worker of the right
  * architecture with the required tools, enough free disk and a free slot, (when
  * it says `onlyWhenIdle`) is quiet right now, and (after the job ran out of
- * memory somewhere) has more memory than that machine. Among those, in this
- * order: one that is not short of memory and did not just run out of it, one
+ * memory somewhere) has more memory than that machine. A machine the workers
+ * page closed takes nothing, and a machine on call only while the page says it
+ * is ready, and only when no always-on worker with the memory the command
+ * needed can. A worker on this server's own machine competes with every chat,
+ * so while that machine is busy it comes last, after a machine on call too.
+ * Among those, in this order: one that is not short of memory and did not just run out of it, one
  * with the memory the command needed lately free, the most free cores (a worker
- * on this server's own machine counts two fewer: it competes with Cody), the
+ * on this server's own machine counts two fewer even while it is calm), the
  * fewest running jobs, the most free memory, then the name, so the same
  * inputs always give the same answer. Memory only orders the choices: when no
  * worker has what the command needed, or every one is short, the best of them
@@ -28,6 +32,8 @@ import type { Placement, PlacementRequest, Refusal, WorkerCandidate } from "./ty
 export const IDLE_CPU_PERCENT = 25;
 /** Free cores a worker on this server's own machine gives up in the ranking. */
 export const SAME_HOST_CORES = 2;
+/** From this CPU use on, a worker on this server's own machine is the last choice: its jobs would slow every chat. */
+export const SAME_HOST_BUSY_PERCENT = 50;
 /** A worker with less memory than this available takes no new job. */
 export const MIN_FREE_MEM_MB = 512;
 /** A worker whose work disk has less free than this (plus the job's copy) takes no new job: builds would fail with no space left. */
@@ -36,6 +42,13 @@ export const MIN_FREE_DISK_MB = 3 * 1024;
 export const MIN_FREE_SYSTEM_MB = 1024;
 /** Docker keeps images and containers on the system disk, so a job that asks for `docker` needs more there. */
 export const MIN_FREE_SYSTEM_DOCKER_MB = 2 * 1024;
+
+const ON_CALL_REFUSALS = {
+  asleep: "it is asleep",
+  waking: "it is still waking up",
+  paused: "it stands still for a game",
+  no: "it is not available now",
+} as const;
 
 /** How busy the CPU is, 0–100: the reading when there is one, else the load average against the core count. */
 function busyPercent(candidate: WorkerCandidate): number | null {
@@ -87,12 +100,19 @@ function strained(candidate: WorkerCandidate): boolean {
   return candidate.cooling !== undefined || underPressure(candidate.load?.pressure);
 }
 
+/** On this server's own machine while that is busy: only when nothing else takes the job. */
+function lastResort(candidate: WorkerCandidate): boolean {
+  return candidate.sameHost === true && (busyPercent(candidate) ?? 0) >= SAME_HOST_BUSY_PERCENT;
+}
+
 function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refusal | null {
   const { id, label, facts } = candidate;
   const permanent = (why: string): Refusal => ({ id, label, kind: "permanent", why });
   const busy = (why: string): Refusal => ({ id, label, kind: "busy", why });
 
   if (request.excluded.has(id)) return permanent("it already failed this job");
+  if (candidate.closed) return permanent("it is closed on the workers page");
+  if (candidate.onCall !== undefined && candidate.onCall !== "ready") return permanent(ON_CALL_REFUSALS[candidate.onCall]);
   if (!candidate.healthy) return permanent("it did not answer its last check");
   if (!facts) return permanent("its description (/etc/cody-worker.json) has not been read yet");
   if (request.arch && facts.arch !== request.arch) return permanent(`it is ${facts.arch}, the job needs ${request.arch}`);
@@ -130,6 +150,10 @@ function compare(a: WorkerCandidate, b: WorkerCandidate, needMB: number | null |
   if (strain !== 0) return strain;
   const fit = Number(fits(b, needMB)) - Number(fits(a, needMB));
   if (fit !== 0) return fit;
+  const last = Number(lastResort(a)) - Number(lastResort(b));
+  if (last !== 0) return last;
+  const onCall = Number(a.onCall !== undefined) - Number(b.onCall !== undefined);
+  if (onCall !== 0) return onCall;
   const coresA = freeCores(a) - (a.sameHost ? SAME_HOST_CORES : 0);
   const coresB = freeCores(b) - (b.sameHost ? SAME_HOST_CORES : 0);
   const cores = Math.round(coresB * 10) - Math.round(coresA * 10);
@@ -149,7 +173,9 @@ export function place(candidates: readonly WorkerCandidate[], request: Placement
     if (refusal) refusals.push(refusal);
     else open.push(candidate);
   }
-  const [best] = open.sort((a, b) => compare(a, b, request.needMB));
+  // A machine on call comes after every always-on worker that has room and enough memory, except a busy server's own.
+  const roomy = open.some((candidate) => candidate.onCall === undefined && !lastResort(candidate) && fits(candidate, request.needMB));
+  const [best] = (roomy ? open.filter((candidate) => candidate.onCall === undefined) : [...open]).sort((a, b) => compare(a, b, request.needMB));
   if (best) {
     const tight = !fits(best, request.needMB);
     const caveats: string[] = [];
@@ -170,6 +196,28 @@ export function place(candidates: readonly WorkerCandidate[], request: Placement
     };
   }
   return { kind: refusals.some((refusal) => refusal.kind === "busy") ? "busy" : "none", refusals };
+}
+
+/** Could the machine take the job once it is up: nothing about it rules the job out. */
+function couldTake(candidate: WorkerCandidate, request: PlacementRequest): boolean {
+  const { facts } = candidate;
+  if (candidate.closed || request.excluded.has(candidate.id)) return false;
+  // Never read yet: it may well fit.
+  if (!facts) return true;
+  if (request.arch && facts.arch !== request.arch) return false;
+  if (!request.tools.every((tool) => facts.tools.includes(tool))) return false;
+  if (request.minCapMB != null && facts.memMB <= request.minCapMB) return false;
+  return !request.needMB || request.needMB <= facts.memMB;
+}
+
+/**
+ * The machine on call worth waking for this job, or null: none while a worker
+ * takes it now with the memory it needs. A busy server's own worker does not
+ * count: it is what the machine on call is woken to spare.
+ */
+export function wakeTarget(candidates: readonly WorkerCandidate[], request: PlacementRequest): WorkerCandidate | null {
+  if (candidates.some((candidate) => !lastResort(candidate) && !refusalFor(candidate, request) && fits(candidate, request.needMB))) return null;
+  return candidates.find((candidate) => (candidate.onCall === "asleep" || candidate.onCall === "waking") && couldTake(candidate, request)) ?? null;
 }
 
 /** One line per refusal, for a message to the agent or the person. */

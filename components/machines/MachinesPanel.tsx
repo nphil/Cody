@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Server, ServerOff, SlidersHorizontal } from "lucide-react";
+import { ExternalLink, Server, ServerOff, SlidersHorizontal } from "lucide-react";
 import { useMachineMeters } from "@/hooks/useMachineMeters";
 import { formatRelativeTime, usageToneColor } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -17,7 +17,7 @@ import {
   splitHost,
   wholePercent,
 } from "@/lib/machines/present";
-import type { MachineState } from "@/lib/machines/types";
+import type { MachineState, WorkersPagePayload } from "@/lib/machines/types";
 
 /**
  * The top-bar dropdown behind the machine meters: one card per machine with
@@ -174,10 +174,12 @@ function WorkerTag() {
 function StatusDot({ machine }: { machine: MachineState }) {
   const { t } = useI18n();
   const color = machine.status === "online" ? "var(--status-success)" : machine.status === "offline" ? "var(--status-error)" : "var(--text-dim)";
+  // A machine on call says what the workers page says of it, unless it has a fault of its own.
+  const onCall = machine.status === "offline" ? undefined : machine.onCall;
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0, fontSize: 11, color: "var(--text-muted)" }}>
       <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: "50%", background: color }} />
-      {t(machineStatusKey(machine.status))}
+      {onCall ? t(`machines.onCall.${onCall}`) : t(machineStatusKey(machine.status))}
     </span>
   );
 }
@@ -185,11 +187,13 @@ function StatusDot({ machine }: { machine: MachineState }) {
 /** Running jobs, and a worker whose last check failed. */
 function WorkerLine({ machine }: { machine: MachineState }) {
   const { t, tn } = useI18n();
-  if (!machine.worker || (machine.worker.jobs === 0 && machine.worker.ready)) return null;
+  // A machine standing by is not "not ready": nothing is wrong with it.
+  const notReady = machine.worker?.ready === false && machine.status !== "standby";
+  if (!machine.worker || (machine.worker.jobs === 0 && !notReady)) return null;
   return (
     <>
       {machine.worker.jobs > 0 && <span style={{ color: "var(--text)" }}>{tn("machines.worker.jobsRunning", machine.worker.jobs)}</span>}
-      {!machine.worker.ready && <span>{t("machines.worker.panelNotReady")}</span>}
+      {notReady && <span>{t("machines.worker.panelNotReady")}</span>}
     </>
   );
 }
@@ -318,7 +322,7 @@ function MachineCard({ machine, guests, events, jobs, now }: {
         {machine.worker && <WorkerTag />}
         <StatusDot machine={machine} />
       </div>
-      {machine.worker && (machine.worker.jobs > 0 || !machine.worker.ready) && <div style={SMALL_ROW}><WorkerLine machine={machine} /></div>}
+      {machine.worker && (machine.worker.jobs > 0 || (!machine.worker.ready && machine.status !== "standby")) && <div style={SMALL_ROW}><WorkerLine machine={machine} /></div>}
       {guests.map((guest) => (
         <div key={guest.id} style={{ display: "flex", alignItems: "center", flexWrap: "wrap", columnGap: 8, rowGap: 2, minWidth: 0, fontSize: 11, color: "var(--text-muted)" }}>
           <WorkerTag />
@@ -372,7 +376,7 @@ function MachineCard({ machine, guests, events, jobs, now }: {
         </>
       ) : (
         <div style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--text-muted)" }}>
-          {machine.reason ? t(machineReasonKey(machine.reason)) : t("machines.panel.waiting")}
+          {machine.status === "standby" ? t("machines.panel.standby") : machine.reason ? t(machineReasonKey(machine.reason)) : t("machines.panel.waiting")}
         </div>
       )}
       {jobsLine && <div style={{ ...SMALL_ROW, fontVariantNumeric: "tabular-nums" }}>{jobsLine}</div>}
@@ -424,10 +428,41 @@ function useMemoryOverview(): { overview: MemoryOverview; at: number } | null {
   return heard;
 }
 
+const PANEL_BUTTON = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  padding: "4px 8px",
+  border: "1px solid var(--border)",
+  borderRadius: "var(--radius-control)",
+  background: "transparent",
+  color: "var(--accent)",
+  fontSize: 11,
+  cursor: "pointer",
+  textDecoration: "none",
+} as const;
+
+/** The workers page's address, when one is set and this person may see it. */
+function useWorkersPageUrl(): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/machines/page", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (response.ok) setUrl(((await response.json()) as WorkersPagePayload).url);
+      })
+      // Gone or refused: the panel is the same without the link.
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  return url;
+}
+
 export function MachinesPanel({ isMobile, onManage }: { isMobile: boolean; onManage: () => void }) {
   const { t } = useI18n();
   const machines = useMachineMeters()?.machines ?? [];
   const heard = useMemoryOverview();
+  const pageUrl = useWorkersPageUrl();
   const groups = hostGroups(machines);
   const anyOwn = machines.some((machine) => machine.status === "online" && machine.metrics?.own);
   const anyGuest = groups.some((group) => group.guests.length > 0);
@@ -457,26 +492,18 @@ export function MachinesPanel({ isMobile, onManage }: { isMobile: boolean; onMan
           <div style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-muted)", marginTop: 2 }}>{t("machines.panel.help")}</div>
           {anyOwn && <Legend worker={anyGuest} />}
         </div>
-        <button
-          type="button"
-          onClick={onManage}
-          className="ui-focus-ring"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "4px 8px",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
-            background: "transparent",
-            color: "var(--accent)",
-            fontSize: 11,
-            cursor: "pointer",
-          }}
-        >
-          <SlidersHorizontal size={12} strokeWidth={1.8} aria-hidden="true" />
-          {t("machines.panel.manage")}
-        </button>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {pageUrl && (
+            <a href={pageUrl} target="_blank" rel="noreferrer" className="ui-focus-ring" style={PANEL_BUTTON}>
+              <ExternalLink size={12} strokeWidth={1.8} aria-hidden="true" />
+              {t("machines.panel.openPage")}
+            </a>
+          )}
+          <button type="button" onClick={onManage} className="ui-focus-ring" style={PANEL_BUTTON}>
+            <SlidersHorizontal size={12} strokeWidth={1.8} aria-hidden="true" />
+            {t("machines.panel.manage")}
+          </button>
+        </div>
       </div>
       <div
         style={{

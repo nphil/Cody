@@ -174,6 +174,8 @@ app/api/
                                   200 either way, `ok:false` carries a reason code; 429 while 2 run
   machines/storage/route.ts       Settings › Storage › Machines (admin or open instance): GET the workers' disks and what
                                   finished jobs left on them | POST {id} clear those leftovers on one worker
+  machines/page/route.ts          GET/PUT {url, token?} the workers page (PUT admin): state `off | connecting |
+                                  connected | not_answering`; the token is never sent back, `{url:""}` removes it
   internal/approvals/route.ts     POST the guard's one-tap question (force-push): long-poll up to 10 min, `{approved}`;
                                   approval-token auth (scratch-folder capability), the chat comes from the token
   internal/workers/route.ts       POST the run_on_worker tool for ACP engines and omp agents, helpers included
@@ -362,6 +364,11 @@ lib/
     shell.ts           the ONE ssh seam (RemoteShell); output.ts/progress.ts the log file, tail and live status
     local.ts           the same job on this server (fallback); format.ts words for the agent; live.ts the
                        server's scheduler on globalThis; types.ts shared shapes
+    page-report.ts     the reporter to the workers page (started by bin/cody-server.js); page-board.ts the jobs it
+                       is told about and its orders, incl. the gate of a machine on call; page-config.ts the saved
+                       address and token; job-what.ts a job's short plain name
+    pause.ts           time limits that stand still while a machine on call does
+    fixtures/          the report and orders samples shared with the workers page
     local-shell.mjs    test helper: this machine as a worker
   statistics/          Statistics page server half: scan.ts (usage out of transcript lines), indexer.ts
                        (reads only unread bytes), joblog.ts, oneshot.ts and engine-usage.ts (Cody's own

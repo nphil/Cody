@@ -25,6 +25,7 @@ const { startScheduledSender, stopScheduledSender } = jiti("../lib/scheduled/sch
 const { startRunRecovery, stopRunRecovery } = jiti("../lib/run-recovery/supervisor.ts");
 const { markServerShuttingDown } = jiti("../lib/run-recovery/shutdown.ts");
 const { stopMachineSampler } = jiti("../lib/machines/sampler.ts");
+const { startPageReporter, stopPageReporter } = jiti("../lib/workers/page-report.ts");
 
 function parseArgs(argv) {
   const options = { dev: false, hostname: "127.0.0.1", port: 3000 };
@@ -181,6 +182,7 @@ async function main(argv = process.argv.slice(2)) {
     stopQuotaWatch();
     stopMemoryWatch();
     stopScheduledSender();
+    stopPageReporter();
     stopMachineSampler();
     terminalWs.close();
     void disposeDisplayProviders();
@@ -197,6 +199,7 @@ async function main(argv = process.argv.slice(2)) {
     startMemoryWatch();
     startScheduledSender();
     startRunRecovery();
+    startPageReporter();
   });
   return server;
 }

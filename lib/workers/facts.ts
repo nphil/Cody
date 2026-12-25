@@ -83,7 +83,7 @@ export function buildWorkerCheckCommand(
     "echo @MEM; g=/sys/fs/cgroup",
     'echo "system $y"',
     // Free space after the cleanup above: `df -P` prints filesystem, total, used, available (1K blocks).
-    'df -Pk "$R" 2>/dev/null | tail -n 1 | { read d t u a x; echo "disk $a"; }',
+    'df -Pk "$R" 2>/dev/null | tail -n 1 | { read d t u a x; echo "disk $a $t"; }',
     'echo "boot $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
     'echo "current $(cat $g/memory.current 2>/dev/null)"',
     'echo "max $(cat $g/memory.max 2>/dev/null)"',
@@ -152,8 +152,11 @@ export function memoryFromProbe(lines: readonly string[], memTotalBytes: number 
     memory.capUsedMB = Math.round(Math.max(0, current - (whole(value("inactive_file")) ?? 0)) / MIB);
   }
   if (oom !== null) memory.oomKills = oom;
-  const disk = whole(value("disk"));
+  const [free = "", size = ""] = value("disk").split(" ");
+  const disk = whole(free);
   if (disk !== null) memory.diskFreeMB = Math.floor(disk / 1024);
+  const total = whole(size);
+  if (total !== null) memory.diskTotalMB = Math.floor(total / 1024);
   const system = whole(value("system"));
   if (system !== null) memory.systemFreeMB = Math.floor(system / 1024);
   if (/^\d+(?:\.\d+)?$/.test(psi)) memory.pressure = Number(psi);

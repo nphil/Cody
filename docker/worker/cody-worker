@@ -14,6 +14,12 @@ set -eu
 # PID 1 has to reap: a dropped connection leaves orphans behind (the same guard as cody-entrypoint).
 if [ "$$" = "1" ] && [ -x /usr/bin/tini ]; then exec /usr/bin/tini -- "$0" "$@"; fi
 
+# The delete guard (docker/guard) blocks protected paths here but keeps no trash and no log: both would land in /data,
+# and a /data that is not empty cannot show jobs their project at its server path.
+GUARD="CODY_GUARD_MODE=block-only CODY_GUARD_LOG=/dev/null"
+# shellcheck disable=SC2086 # two settings, no spaces in them
+export $GUARD
+
 W=/srv/cody-work
 VIEW=$W/root/data
 SOCKET=${CODY_WORKER_SOCKET:-/run/cody-worker/ssh.sock}
@@ -114,7 +120,7 @@ if [ -z "\${npm_config_nodedir:-}" ] && nd=\$(command -v node 2>/dev/null); then
 fi
 # Worker copies of a project are disposable: the delete guard (docker/guard) still blocks protected paths here but
 # never moves anything to a trash, so a job's cleanup cannot fill this worker's disk.
-export CODY_GUARD_MODE=block-only
+export $GUARD
 # The non-interactive settings the server gives its agents' shells.
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=${TZ:-UTC} CI=true DEBIAN_FRONTEND=noninteractive GIT_EDITOR=true GIT_PAGER=cat PAGER=cat \\
   NO_COLOR=1 npm_config_yes=true PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 PYTHONUNBUFFERED=1 \\
@@ -180,6 +186,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
 StrictModes yes
+SetEnv $GUARD
 AllowTcpForwarding no
 AllowStreamLocalForwarding no
 AllowAgentForwarding no

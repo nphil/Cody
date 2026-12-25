@@ -257,7 +257,12 @@ export function createRunOnWorker(deps: Deps): (pi: OmpApi) => void {
       name: RUN_ON_WORKER_TOOL.name,
       label: "Run on worker",
       description: RUN_ON_WORKER_TOOL.description,
-      parameters: RUN_ON_WORKER_TOOL.parameters,
+      // omp asks every call for a short intent in `i` and hands it to a tool only when the tool declares it:
+      // it names the job on the workers page.
+      parameters: {
+        ...RUN_ON_WORKER_TOOL.parameters,
+        properties: { i: { type: "string", description: "concise intent" }, ...RUN_ON_WORKER_TOOL.parameters.properties },
+      },
       loadMode: "essential",
       approval: "exec",
       async execute(_id, params, signal, onUpdate, ctx) {

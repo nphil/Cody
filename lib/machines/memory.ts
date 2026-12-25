@@ -59,6 +59,14 @@ export interface PeakRecord {
   oom: boolean;
 }
 
+export interface DurationRecord {
+  at: number;
+  ms: number;
+}
+
+/** A command usually takes the median of its last successful runs, this many of them. */
+export const DURATION_RUNS = 5;
+
 export type CooldownReason = "oom" | "pressure";
 
 export interface Cooldown {
@@ -106,6 +114,8 @@ export interface MemoryLedger {
   version: 1;
   /** Recent runs of each command ({@link estimateKey}), newest last. */
   peaks: Record<string, PeakRecord[]>;
+  /** How long each command's last successful runs took, newest last: how long it usually takes. */
+  durations: Record<string, DurationRecord[]>;
   /** Machines put behind the others for now. */
   cooldowns: Record<string, Cooldown>;
   /** Newest last. */
@@ -117,7 +127,7 @@ export interface MemoryLedger {
 }
 
 export function emptyLedger(): MemoryLedger {
-  return { version: 1, peaks: {}, cooldowns: {}, events: [], jobs: {}, seen: {} };
+  return { version: 1, peaks: {}, durations: {}, cooldowns: {}, events: [], jobs: {}, seen: {} };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -154,6 +164,13 @@ export function checkLedger(raw: unknown): MemoryLedger | null {
         (run): run is PeakRecord => isObject(run) && count(run.at) && count(run.bytes) && typeof run.machine === "string" && typeof run.oom === "boolean",
       );
       if (good.length > 0) ledger.peaks[key] = good.map(({ at, bytes, machine, oom }) => ({ at, bytes, machine, oom }));
+    }
+  }
+  if (isObject(raw.durations)) {
+    for (const [key, runs] of Object.entries(raw.durations)) {
+      if (!Array.isArray(runs)) continue;
+      const good = runs.filter((run): run is DurationRecord => isObject(run) && count(run.at) && count(run.ms));
+      if (good.length > 0) ledger.durations[key] = good.map(({ at, ms }) => ({ at, ms }));
     }
   }
   if (isObject(raw.cooldowns)) {
@@ -196,10 +213,26 @@ export function pruneLedger(ledger: MemoryLedger, now: number): void {
   }
   recent.sort((a, b) => (b[1].at(-1)?.at ?? 0) - (a[1].at(-1)?.at ?? 0));
   ledger.peaks = Object.fromEntries(recent.slice(0, MAX_COMMANDS));
+  const timed: Array<[string, DurationRecord[]]> = [];
+  for (const [key, runs] of Object.entries(ledger.durations)) {
+    const kept = runs.filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).slice(-DURATION_RUNS);
+    if (kept.length > 0) timed.push([key, kept]);
+  }
+  timed.sort((a, b) => (b[1].at(-1)?.at ?? 0) - (a[1].at(-1)?.at ?? 0));
+  ledger.durations = Object.fromEntries(timed.slice(0, MAX_COMMANDS));
   for (const [machine, cooldown] of Object.entries(ledger.cooldowns)) if (cooldown.until <= now) delete ledger.cooldowns[machine];
   ledger.events = ledger.events.filter((event) => now - event.at < EVENT_MAX_AGE_MS).slice(-MAX_EVENTS);
   const firstHour = Math.floor((now - JOB_WINDOW_MS) / HOUR_MS);
   for (const hour of Object.keys(ledger.jobs)) if (Number(hour) <= firstHour) delete ledger.jobs[hour];
+}
+
+/** How long a command usually takes, ms: the median of its last successful runs; null when it has not succeeded lately. */
+export function usualDurationMs(ledger: MemoryLedger, key: string, now: number): number | null {
+  const runs = (ledger.durations[key] ?? []).filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).slice(-DURATION_RUNS);
+  if (runs.length === 0) return null;
+  const sorted = runs.map((run) => run.ms).sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return Math.round(sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2);
 }
 
 /** What a command needed lately, with the margin, in bytes; null when it has not run lately (unknown: anything will do). */

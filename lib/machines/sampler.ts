@@ -4,6 +4,7 @@ import { buildRawSample, countCores, metricsFrom, type RawSample } from "./proc"
 import { runSsh, type SshRun } from "./ssh";
 import { listMachineConfigs } from "./store";
 import { workerStateOf } from "./jobs";
+import { pageBoard } from "../workers/page-board";
 import {
   SAMPLE_INTERVAL_MS,
   type MachineConfig,
@@ -13,6 +14,7 @@ import {
   type MachineStatus,
   type MachineTestResult,
   type MachineWorkerState,
+  type OnCallState,
 } from "./types";
 
 /**
@@ -25,6 +27,10 @@ import {
  * minute's countdown (a page reload must not tear every ssh down), and when it
  * runs out every collector stops and every ssh process is killed. Nobody
  * watching means nothing runs and nothing is open on anyone's machine.
+ *
+ * A machine on call is read only while the workers page says it is ready: it
+ * is asleep most of the time, so it is shown as standing by, never as offline,
+ * and nothing connects to it meanwhile.
  *
  * Memory is bounded by construction: one record per machine (at most
  * `MAX_MACHINES`), holding the latest reading and the one before it. There is
@@ -253,6 +259,8 @@ export interface SamplerDeps {
   timers: Timers;
   /** What to say about a machine used as a worker; omitted, workers carry none. */
   workerState?(machineId: string): MachineWorkerState;
+  /** What the workers page says of a machine on call; omitted, it is never read. */
+  onCallState?(machineId: string): OnCallState;
 }
 
 /** After the last viewer leaves, how long the sampler keeps running. */
@@ -271,14 +279,8 @@ interface Runtime {
   collector: Collector | null;
 }
 
-function stateOf(runtime: Runtime, workerState: SamplerDeps["workerState"]): MachineState {
-  const { config } = runtime;
-  const state: MachineState = {
-    id: config.id, name: config.name, kind: config.kind, status: runtime.status, reason: runtime.reason, metrics: runtime.metrics,
-  };
-  if (config.worker && workerState) state.worker = workerState(config.id);
-  return state;
-}
+/** Failures a sleeping or starting machine gives; the others are the person's to fix and stay shown. */
+const QUIET_ON_CALL: ReadonlySet<MachineReason> = new Set(["unreachable", "dropped", "refused", "failed"]);
 
 export class MachineSampler {
   private readonly runtimes = new Map<string, Runtime>();
@@ -314,17 +316,14 @@ export class MachineSampler {
   states(): MachineState[] {
     if (!this.running) {
       return this.markSameHost(this.deps.readConfig().map((config): MachineState => {
-        const state: MachineState = {
-          id: config.id, name: config.name, kind: config.kind, status: "connecting", reason: "starting", metrics: null,
-        };
-        if (config.worker && this.deps.workerState) state.worker = this.deps.workerState(config.id);
-        return state;
+        const resting = this.isResting(config);
+        return this.stateOf({ config, status: resting ? "standby" : "connecting", reason: resting ? null : "starting", raw: null, metrics: null, collector: null });
       }));
     }
     const states: MachineState[] = [];
     for (const id of this.order) {
       const runtime = this.runtimes.get(id);
-      if (runtime) states.push(stateOf(runtime, this.deps.workerState));
+      if (runtime) states.push(this.stateOf(runtime));
     }
     return this.markSameHost(states);
   }
@@ -338,6 +337,36 @@ export class MachineSampler {
       if (state.kind === "ssh" && this.boots.get(state.id) === boot) state.sameHostAs = local.id;
     }
     return states;
+  }
+
+  private stateOf(runtime: Runtime): MachineState {
+    const { config } = runtime;
+    const state: MachineState = {
+      id: config.id, name: config.name, kind: config.kind, status: runtime.status, reason: runtime.reason, metrics: runtime.metrics,
+    };
+    if (config.worker && this.deps.workerState) state.worker = this.deps.workerState(config.id);
+    if (config.onCall && this.deps.onCallState) state.onCall = this.deps.onCallState(config.id);
+    return state;
+  }
+
+  /** A machine on call the page does not call ready. */
+  private isResting(config: MachineConfig): boolean {
+    return config.onCall === true && this.deps.onCallState?.(config.id) !== "ready";
+  }
+
+  /** The workers page said something new: read the machines on call that are ready, let go of the others. */
+  refreshOnCall(): void {
+    if (!this.running) return;
+    let onCall = false;
+    for (const [id, runtime] of this.runtimes) {
+      if (runtime.config.onCall !== true) continue;
+      onCall = true;
+      if (this.isResting(runtime.config) === (runtime.status === "standby")) continue;
+      runtime.collector?.stop();
+      this.runtimes.delete(id);
+      this.createRuntime(runtime.config);
+    }
+    if (onCall) this.scheduleEmit();
   }
 
   /** The saved list changed: start what was added, stop what was removed,
@@ -357,7 +386,7 @@ export class MachineSampler {
       const existing = this.runtimes.get(config.id);
       if (!existing) {
         this.createRuntime(config);
-      } else if (existing.config.kind !== config.kind || existing.config.destination !== config.destination) {
+      } else if (existing.config.kind !== config.kind || existing.config.destination !== config.destination || existing.config.onCall !== config.onCall) {
         existing.collector?.stop();
         this.runtimes.delete(config.id);
         this.boots.delete(config.id);
@@ -396,6 +425,11 @@ export class MachineSampler {
   private createRuntime(config: MachineConfig): void {
     const runtime: Runtime = { config, status: "connecting", reason: "starting", raw: null, metrics: null, collector: null };
     this.runtimes.set(config.id, runtime);
+    if (this.isResting(config)) {
+      runtime.status = "standby";
+      runtime.reason = null;
+      return;
+    }
     // A runtime that was replaced or removed must not be written to by the
     // collector it used to own.
     const live = () => this.runtimes.get(config.id) === runtime;
@@ -412,8 +446,10 @@ export class MachineSampler {
         },
         state: (status, reason) => {
           if (!live()) return;
-          runtime.status = status;
-          runtime.reason = reason;
+          // A machine on call that stops answering fell asleep before the page said so: not a fault.
+          const quiet = config.onCall === true && status === "offline" && QUIET_ON_CALL.has(reason);
+          runtime.status = quiet ? "connecting" : status;
+          runtime.reason = quiet ? "starting" : reason;
           // Numbers from before the outage would be a lie, and the first
           // reading afterwards has nothing true to subtract from.
           runtime.raw = null;
@@ -461,6 +497,7 @@ function liveDeps(): SamplerDeps {
       config.kind === "local" ? startLocalCollector(events) : startSshCollector(config.destination ?? "", events),
     timers: REAL_TIMERS,
     workerState: workerStateOf,
+    onCallState: (machineId) => pageBoard().onCall(machineId),
   };
 }
 
@@ -471,6 +508,9 @@ function machineSampler(): MachineSampler {
   if (!globalThis.__codyMachineSampler) {
     globalThis.__codyMachineSampler = new MachineSampler(liveDeps());
     process.once("exit", () => globalThis.__codyMachineSampler?.stop());
+    pageBoard().subscribe((change) => {
+      if (change === "orders") globalThis.__codyMachineSampler?.refreshOnCall();
+    });
   }
   return globalThis.__codyMachineSampler;
 }

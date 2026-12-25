@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { findSshBinary, classifySshFailure, firstStderrLine, sshCommandArgs } from "../machines/ssh";
 import type { MachineReason } from "../machines/types";
+import { pausableTimeout, type Pause } from "./pause";
 
 /**
  * One command on one worker, over ssh. Everything the workers feature does on
@@ -36,9 +37,14 @@ export interface RemoteProcess {
   kill(): void;
 }
 
+export interface RemoteShellOptions {
+  /** A machine on call: the connection survives the machine standing still (no quick keepalive cut-off). */
+  patient?: boolean;
+}
+
 export interface RemoteShell {
   /** Start `remoteCommand` on `destination`. Never throws: a machine that cannot be reached is an exit. */
-  start(destination: string, remoteCommand: string): RemoteProcess;
+  start(destination: string, remoteCommand: string, options?: RemoteShellOptions): RemoteProcess;
 }
 
 /** POSIX single-quoting: the only way to hand an arbitrary string to `sh -c`. */
@@ -73,14 +79,14 @@ function finishedProcess(exit: RemoteExit): RemoteProcess {
 }
 
 export const sshShell: RemoteShell = {
-  start(destination, remoteCommand) {
+  start(destination, remoteCommand, options) {
     const binary = findSshBinary();
     if (!binary) return finishedProcess({ code: null, stderr: "", noSsh: true });
     installExitHook();
 
     let args: string[];
     try {
-      args = sshCommandArgs(destination, remoteCommand);
+      args = sshCommandArgs(destination, remoteCommand, options);
     } catch (error) {
       return finishedProcess({ code: null, stderr: error instanceof Error ? error.message : String(error), noSsh: false });
     }
@@ -149,9 +155,9 @@ export async function runRemote(
   shell: RemoteShell,
   destination: string,
   remoteCommand: string,
-  options: { timeoutMs: number; signal?: AbortSignal; maxStdoutBytes?: number },
+  options: { timeoutMs: number; signal?: AbortSignal; maxStdoutBytes?: number; pause?: Pause; patient?: boolean },
 ): Promise<RemoteResult> {
-  const proc = shell.start(destination, remoteCommand);
+  const proc = shell.start(destination, remoteCommand, options.patient ? { patient: true } : undefined);
   const maxBytes = options.maxStdoutBytes ?? 1024 * 1024;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -163,10 +169,10 @@ export async function runRemote(
     size += chunk.length;
   });
   // Nothing is ever written: ssh's stdin stays a pipe we own until the end.
-  const timer = setTimeout(() => {
+  const cancelTimer = pausableTimeout(options.timeoutMs, () => {
     timedOut = true;
     proc.kill();
-  }, options.timeoutMs);
+  }, options.pause);
   const onAbort = () => {
     aborted = true;
     proc.kill();
@@ -177,7 +183,7 @@ export async function runRemote(
     const exit = await proc.exited;
     return { ...exit, stdout: Buffer.concat(chunks).toString("utf8"), timedOut, aborted };
   } finally {
-    clearTimeout(timer);
+    cancelTimer();
     options.signal?.removeEventListener("abort", onAbort);
     proc.stdin.end();
   }

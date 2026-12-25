@@ -73,13 +73,15 @@ export const SAMPLE_COMMAND = `sh -c '${SAMPLE_SCRIPT}'`;
  * trusted the way the person already trusts their others (connect once from a
  * terminal), and a stricter setting of theirs is respected.
  */
-export function sshCommandArgs(destination: string, remoteCommand: string): string[] {
+export function sshCommandArgs(destination: string, remoteCommand: string, options: { patient?: boolean } = {}): string[] {
   if (!checkMachineDestination(destination).ok) throw new Error("Refusing to run ssh against an invalid destination");
   return [
     "-T",
     "-o", "BatchMode=yes",
     "-o", "ConnectTimeout=8",
-    "-o", "ServerAliveInterval=5",
+    // A machine on call stands still for hours while its owner plays. A keepalive it cannot answer makes the computer
+    // it runs on drop the connection within seconds, so none is sent: the workers page says when a run there is lost.
+    "-o", `ServerAliveInterval=${options.patient ? 0 : 5}`,
     "-o", "ServerAliveCountMax=3",
     "-o", "ControlMaster=no",
     "-o", "ControlPath=none",
