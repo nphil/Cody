@@ -478,6 +478,10 @@ lib/
   pi-types.ts          local structural types for agent/RPC objects
   preview-url.ts       loopback preview URL rules: normalize/extract/probe
   preview-autoopen.ts  when an assistant-mentioned URL auto-opens the Preview panel
+  app-panels.ts        registered app panels: types and the one entry validator (browser-safe)
+  app-panels-store.ts  `<agent dir>/cody-app-panels.json` (also read by the CSP)
+  app-panel-bridge.ts  validator for what an app panel's iframe may post (compose, ready, title)
+  app-panel-autoopen.ts  a live tool result linking a registered app opens its panel
   preview-screenshot.ts server-side headless-Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot, read_app_logs and forge: ONE definition + handler each, used by omp's host tools AND the ACP bridge (via /api/internal/server-tools)
   browser-host-calls.ts  pending table + round trip for open_url/notify/open_file (BrowserHostCalls): omp's wrapper and every AcpEngineSession share it
@@ -720,6 +724,8 @@ components/
     TodoQuickAdd.tsx    top-bar quick-add input; Enter adds + keeps focus, Escape clears
     useTodoDocument.ts  hook: poll/SSE watch on /api/todo, optimistic mutations, busy/error state
   TasksPanel.tsx      embedded Commands runner for .cody/tasks.json
+  AppPanel.tsx        one registered app as a right-panel tab: sandboxed iframe + the message bridge
+  settings/AppPanelsSection.tsx  Settings › Extensions › App panels (add, edit, remove)
   PreviewPanel.tsx    right-panel Preview: walks the display candidate ladder —
                       direct/gateway iframe, else the streamed surface below —
                       plus clipboard/pop-out controls and manual URL mode

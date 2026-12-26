@@ -37,6 +37,49 @@ Sections in this file:
   `lib/display/` below) — as `--mcp-config` on a per-turn CLI's argv, or as an
   ACP `McpServerStdio` named at `session/new`.
 
+### App panels (`lib/app-panels.ts`, `components/AppPanel.tsx`)
+
+A person's own web app as a tab of the right panel, after Preview. It is not
+part of the display surface: the browser loads the app's address itself, which
+may be any http(s) host.
+
+- **Registration**: Settings › Extensions › App panels →
+  `PUT|DELETE /api/app-panels` (admin or open instance) → `<agent dir>/cody-app-panels.json`
+  `{version: 1, panels: [{id, name, url, icon}]}`, at most 6. Writes are atomic,
+  keep unknown fields and entries, and never overwrite a file that is not
+  readable version 1. Host names are limited to plain names and IPv4: the
+  origin goes into the CSP, where `*` or `;` would widen it.
+- **CSP**: `lib/display/csp.ts` appends each origin to `frame-src` only (the
+  page may show the app, never fetch from it) and recomposes when the file
+  changes. A page loaded before an app was added still has the old policy; the
+  panel catches `securitypolicyviolation` and offers to reload Cody.
+- **Frame**: created when the tab is first shown, then kept mounted.
+  `sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups"`,
+  `referrerpolicy="origin"`, `allow="fullscreen; clipboard-write"`.
+  `allow-same-origin` gives the app its own origin, not Cody's (registering
+  Cody's own address as an app would). A browser reports a refused connection
+  inside a frame as a load, so the server is also asked
+  (`GET /api/app-panels?check=<id>`); "did not answer" shows unless the app has
+  spoken over the bridge.
+- **Wide**: desktop only, `min(78vw, 100vw - 360px)`; the sidebar steps aside
+  and returns, and dragging the seam ends it.
+- **Bridge** (`lib/app-panel-bridge.ts`): messages are
+  `{source, v: 1, type}`. App → Cody (`source: "cody-panel"`): `ready`,
+  `title {title}`, `compose {id, text?, images?: [{name, mime, dataUrl}]}`.
+  Cody → app (`source: "cody-host"`), always to the registered origin:
+  `hello {theme}` answering `ready`, `theme {theme}` on a change (`dark|light`),
+  `composed {id, ok}`. Accepted only when `event.source` is that iframe and
+  `event.origin` the registered origin; text ≤ 8000 characters, at most 2
+  png/jpeg/webp images of ≤ 4 MB each. `compose` inserts the text and attaches
+  the images in the message box, focuses it, and never sends; on a phone the
+  panel gives way to the chat.
+- **Auto-open** (`lib/app-panel-autoopen.ts`): a finished tool result whose text
+  holds a URL on a registered origin opens that app at that URL (the last such
+  URL). Fed from the non-replayed `message_end` of a `toolResult` in
+  `useAgentSession`, which every engine emits (an ACP `tool_execution_end` has
+  no result text), so history and reconnect replay never open anything. Per
+  chat and app the same address opens once: closing the panel is respected.
+
 ### Preview screenshots (`lib/preview-screenshot.ts`)
 - `preview_screenshot` is a SERVER-implemented host tool (rpc-manager
   `SERVER_HOST_TOOLS`): registered at wrapper initialize, merged into every UI
@@ -273,11 +316,13 @@ Sections in this file:
   `lib/display/csp.ts`. `frame-src` and `connect-src` (the probe fetch and HMR
   sockets need the latter) allow loopback, this host's own RFC1918/CGNAT
   interface addresses on any port, and the `CODY_PREVIEW_BASE_URL` wildcard when
-  configured — nothing else, since candidates are minted as raw interface IPs.
+  configured, since candidates are minted as raw interface IPs. The only other
+  addition is each app panel's origin, in `frame-src` alone (above).
   **Trap**: CSP has no CIDR notation and permits a wildcard only as the leftmost
   label, so ranges are emitted as exact per-interface hosts — Chromium silently
   discards `http://192.168.*.*:*` as an invalid source, which would collapse
-  `frame-src` and block every direct preview. Public origins stay unframeable.
+  `frame-src` and block every direct preview. Other public origins stay
+  unframeable.
   The page CSP is applied to rendered pages only, NOT `/api/` responses: the
   two HTML-serving API routes (session export, docx preview) author their own
   stricter document CSP with `frame-ancestors 'self'` so the app can iframe

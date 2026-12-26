@@ -278,6 +278,8 @@ lib/
   pi-types.ts  structural types for agent/RPC objects
   preview-url.ts  loopback preview URL normalize/extract/probe
   preview-autoopen.ts  when a mentioned URL auto-opens Preview
+  app-panels.ts, app-panels-store.ts  registered app panels: validator; `<agent dir>/cody-app-panels.json`
+  app-panel-bridge.ts, app-panel-autoopen.ts  iframe message validator; tool-result link opens its panel
   preview-screenshot.ts  server-side Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot/read_app_logs/forge: one definition + handler for omp AND the ACP bridge
   browser-host-calls.ts  one pending-call table for open_url/notify/open_file: omp's wrapper and every ACP session use it
@@ -410,6 +412,7 @@ components/
     useTodoDocument.ts  /api/todo hook
   TasksPanel.tsx  runner for .cody/tasks.json
   PreviewPanel.tsx  right-panel Preview (iframe or stream)
+  AppPanel.tsx  a registered web app as a right-panel tab (iframe + bridge)
   StreamedDisplay.tsx  streamed-display client
   DisplayWindow.tsx  /display/<sessionId> pop-out
   InfoPanel.tsx  right-panel Info tool
@@ -653,6 +656,12 @@ Details: docs/agents/time-and-limits.md
 ### Agent-driven Preview panel (`lib/preview-url.ts`, `lib/preview-autoopen.ts`)
 - Every trigger POSTs `/api/agent/[id]/display`; URLs must pass `normalizePreviewUrl` (loopback only).
 - Auto-open once per (session, url); only live `message_end` frames, never history/hydration — so a closed panel doesn't reopen.
+Details: docs/agents/display-preview.md
+
+### App panels (`lib/app-panels*.ts`, `components/AppPanel.tsx`)
+- An admin registers a web app; it is a right-panel tab. Its exact origin joins CSP `frame-src` ONLY, never `connect-src`.
+- A bridge message counts only from that iframe AND that origin; `compose` fills the message box, never sends.
+- Auto-open: only LIVE tool results (`message_end`), never history or replay; same address never reopens.
 Details: docs/agents/display-preview.md
 
 ### Preview screenshots (`lib/preview-screenshot.ts`)

@@ -58,13 +58,13 @@ test("rows per engine follow each adapter's real capability set", () => {
   // belong to the account, not to an engine.
   assert.deepEqual(rows("omp"), ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "storage", "system"], "omp: 10 rows");
   assert.deepEqual(rows("pi"), ["accounts", "general", "notifications", "forge", "providers", "models", "engine", "extensions", "storage", "system"], "pi: 10 rows (schema settings + skills)");
-  assert.deepEqual(rows("claude"), ["accounts", "general", "notifications", "forge", "providers", "models", "storage", "system"], "claude: 8 rows");
-  assert.deepEqual(rows("codex"), ["accounts", "general", "notifications", "forge", "providers", "models", "storage", "system"], "codex: 8 rows");
+  assert.deepEqual(rows("claude"), ["accounts", "general", "notifications", "forge", "providers", "models", "extensions", "storage", "system"], "claude: 9 rows");
+  assert.deepEqual(rows("codex"), ["accounts", "general", "notifications", "forge", "providers", "models", "extensions", "storage", "system"], "codex: 9 rows");
   // The spec's shorthand for pi, pinned as well so a flag flip is noticed.
   const piShorthand = { ...Object.fromEntries(Object.keys(ALL_CAPABILITIES).map((key) => [key, false])), liveSessions: true, skills: true, nativeSettings: true, chatExtras: true, providerLogin: true };
   assert.equal(getVisibleSections(piShorthand).length, 10);
   const acpShorthand = { ...Object.fromEntries(Object.keys(ALL_CAPABILITIES).map((key) => [key, false])), liveSessions: true, providerLogin: true };
-  assert.equal(getVisibleSections(acpShorthand).length, 8);
+  assert.equal(getVisibleSections(acpShorthand).length, 9);
 });
 
 test("gates use ANY semantics and sub-views gate individually", () => {
@@ -73,11 +73,11 @@ test("gates use ANY semantics and sub-views gate individually", () => {
   assert.ok(getVisibleSections({ ...none, nativeSettings: true }).some((section) => section.id === "engine"));
   assert.ok(getVisibleSections({ ...none, configEditor: true }).some((section) => section.id === "engine"));
   assert.ok(!getVisibleSections(none).some((section) => section.id === "engine"));
-  // Extensions stays with any one of mcp/skills/plugins; its segments follow their own flags.
+  // Extensions always has Cody's app panels; the engine segments follow their own flags.
   const skillsOnly = { ...none, skills: true };
   assert.ok(getVisibleSections(skillsOnly).some((section) => section.id === "extensions"));
-  assert.deepEqual(getVisibleSubViews(getSection("extensions"), skillsOnly).map((view) => view.id), ["skills"]);
-  assert.deepEqual(getVisibleSubViews(getSection("extensions"), ALL_CAPABILITIES).map((view) => view.id), ["mcp", "skills", "plugins"]);
+  assert.deepEqual(getVisibleSubViews(getSection("extensions"), skillsOnly).map((view) => view.id), ["skills", "apps"]);
+  assert.deepEqual(getVisibleSubViews(getSection("extensions"), ALL_CAPABILITIES).map((view) => view.id), ["mcp", "skills", "plugins", "apps"]);
 });
 
 test("the phone list groups by eyebrow with Preferences first and Code hosts last", () => {

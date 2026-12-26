@@ -259,18 +259,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: "Extensions",
     group: "engine",
     Icon: Cable,
-    needsCapability: ["mcp", "skills", "plugins"],
     phoneOrder: 6,
     subViews: [
       { id: "mcp", label: "MCP", needsCapability: "mcp" },
       { id: "skills", label: "Skills", needsCapability: "skills" },
       { id: "plugins", label: "Plugins", needsCapability: "plugins" },
+      // Cody's own, so every engine has it (and the hub is never hidden).
+      { id: "apps", label: "App panels" },
     ],
     // Counts need a workspace (the skills and MCP routes take a cwd and scan
     // it), which is not a cached read; the row names what this engine serves.
     statusLine: ({ capabilities }) => {
-      const parts = [capabilities.mcp ? "MCP servers" : null, capabilities.skills ? "skills" : null, capabilities.plugins ? "plugins" : null].filter(Boolean);
-      return parts.length > 0 ? { text: parts.join(" · ") } : null;
+      const parts = [capabilities.mcp ? "MCP servers" : null, capabilities.skills ? "skills" : null, capabilities.plugins ? "plugins" : null, "app panels"].filter(Boolean);
+      return { text: parts.join(" · ") };
     },
     panel: ExtensionsPanel,
   },

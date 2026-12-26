@@ -121,8 +121,8 @@ export function extensionsGroupDescription(capabilities: EngineCapabilities): st
     ...(capabilities.plugins ? ["plugins"] : []),
   ];
   return parts.length > 0
-    ? `${parts.join(", ").replace(/^./, (c) => c.toUpperCase())} for the active engine`
-    : "Extensions for the active engine";
+    ? `${parts.join(", ").replace(/^./, (c) => c.toUpperCase())} for the active engine, and Cody's app panels`
+    : "Cody's app panels";
 }
 
 /**

@@ -283,6 +283,7 @@ export interface ChatInputHandle {
   prependText: (text: string) => void;
   prependDraft: (draft: RewoundDraft) => void;
   addFiles: (files: File[]) => void;
+  focus: () => void;
 }
 
 
@@ -898,6 +899,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     },
     addFiles(files: File[]) {
       processFiles(files);
+    },
+    focus() {
+      requestAnimationFrame(() => textareaRef.current?.focus());
     },
   }));
 

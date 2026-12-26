@@ -81,6 +81,7 @@ interface Props {
   onOpenFile?: (filePath: string) => void;
   onOpenPreview?: (url: string, sessionId?: string) => void;
   onPreviewUrlsSeen?: (urls: string[], sessionId?: string) => void;
+  onToolResultText?: (text: string, sessionId?: string) => void;
   /** The open session's own model catalog, for engines that publish models
    * per SESSION (ACP) rather than in a registry: what Settings › Models
    * lists for them. Null under an engine with a global registry. */
@@ -832,7 +833,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
     </>
   );
 });
-export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
+export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResultText, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
 /** Memoized: AppShell holds ~60 state values (git badge polls, update checks,
  *  the context-usage tick ChatWindow itself pushes up), and each of those
  *  re-renders would otherwise rebuild this whole tree. */
@@ -934,7 +935,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
   } = useAgentSession({
     session, newSessionCwd, subagentsCapable, engineName: engine?.shortName, thinkingDefaultExpanded, onAgentEnd: wrappedOnAgentEnd, onSessionNamed, onSessionCreated, onSessionForked,
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsPanelOpen,
-    onOpenFile, onOpenPreview, onPreviewUrlsSeen,
+    onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResultText,
     newSessionPresetId: presetState.newSessionPresetId,
     sideQuestionsCapable,
   });

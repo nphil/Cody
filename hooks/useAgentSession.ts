@@ -928,6 +928,9 @@ export interface UseAgentSessionOptions {
   /** Loopback URLs the assistant mentioned in a live reply — candidates for
    *  auto-opening the Preview panel once something answers there. */
   onPreviewUrlsSeen?: (urls: string[], sessionId?: string) => void;
+  /** The text of a tool result that has just finished (never one from history
+   *  or a reconnect replay): a registered app's address there opens its panel. */
+  onToolResultText?: (text: string, sessionId?: string) => void;
   /** What a brand-new (unspawned) chat should send `/api/agent/new` as
    *  `presetId` — the composer's preset picker's current pick, computed
    *  by `hooks/useSessionPreset.ts`. `undefined` omits the field entirely
@@ -1247,7 +1250,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session, newSessionCwd, thinkingDefaultExpanded, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, sessionKind, contextSessionId,
     modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSessionStatsPanelOpen,
-    onOpenFile, onOpenPreview, onPreviewUrlsSeen,
+    onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResultText,
   } = opts;
 
   const reducedMotion = usePrefersReducedMotion();
@@ -4663,6 +4666,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
           break;
         }
+        // Every engine ends a tool call with its result as a message (an ACP
+        // agent's `tool_execution_end` frame carries no text of its own).
+        if (completed?.role === "toolResult" && !completed.isError && onToolResultText) {
+          onToolResultText(extractMessageText(completed), sessionIdRef.current ?? undefined);
+        }
         if (completed && isInternalBackgroundMessage(completed)) {
           setMessages((previous) => appendBackgroundMessage(previous, completed));
           break;
@@ -5128,7 +5136,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         handleExtensionUiRequest(event as unknown as IncomingExtensionUiRequest);
         break;
     }
-  }, [adoptContextUsage, clearCompactResult, contextRewritten, contextUsageOrder, refreshContextUsage, addNotice, liveToolOutput, addEngineErrorNotice, announceClaudeCreditsReturn, announceFallbackApplied, announceFallbackSucceeded, applyAuthoritativeModel, adoptFastModeState, adoptGoalState, adoptThinkingLevel, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities, applyOutboxDelivery, beginAuthoritativeModelSync, cancelHeldPlanLimitNotice, dispatchPendingModelSwitch, dropRetryBanner, finishPromptWithoutStream, handleExtensionUiRequest, handleHostToolCall, handleHostUriRequest, holdPlanLimitNotice, holdRetryBanner, holdTailForReader, loadSession, maybeAutoNameSession, mergeSubagents, noteModelUnrestorable, onAgentEnd, onPreviewUrlsSeen, onSessionForked, opts.chatInputRef, publishRewoundDraft, reconcileAgentState, refreshTodoState, resetSubagentActivityState, setMessages, settleAgentModelSwitch]);
+  }, [adoptContextUsage, clearCompactResult, contextRewritten, contextUsageOrder, refreshContextUsage, addNotice, liveToolOutput, addEngineErrorNotice, announceClaudeCreditsReturn, announceFallbackApplied, announceFallbackSucceeded, applyAuthoritativeModel, adoptFastModeState, adoptGoalState, adoptThinkingLevel, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities, applyOutboxDelivery, beginAuthoritativeModelSync, cancelHeldPlanLimitNotice, dispatchPendingModelSwitch, dropRetryBanner, finishPromptWithoutStream, handleExtensionUiRequest, handleHostToolCall, handleHostUriRequest, holdPlanLimitNotice, holdRetryBanner, holdTailForReader, loadSession, maybeAutoNameSession, mergeSubagents, noteModelUnrestorable, onAgentEnd, onPreviewUrlsSeen, onToolResultText, onSessionForked, opts.chatInputRef, publishRewoundDraft, reconcileAgentState, refreshTodoState, resetSubagentActivityState, setMessages, settleAgentModelSwitch]);
   handleAgentEventRef.current = handleAgentEvent;
 
   /** Shared recovery for a send that never actually started a run: undo the

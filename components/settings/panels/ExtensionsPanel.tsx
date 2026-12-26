@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * Settings › Extensions: MCP servers, skills and plugins behind one
- * segmented control, each segment gated on its own capability. The landing
+ * Settings › Extensions: MCP servers, skills, plugins and Cody's app panels
+ * behind one segmented control, each engine segment gated on its own
+ * capability (app panels are engine-neutral). The landing
  * segment is the first one this engine serves (pi: skills), and a visited
  * segment stays mounted (display:none) so an install stream in Skills
  * survives a look at MCP.
@@ -28,6 +29,7 @@ import { RotateCcw } from "lucide-react";
 import { extensionsGroupDescription } from "../../SettingsTabs";
 import { useSchemaIndex, type SchemaIndex, type SchemaValue } from "@/hooks/useSchemaIndex";
 import { useSettingsRoute } from "@/hooks/useSettingsData";
+import { AppPanelsSection } from "../AppPanelsSection";
 import { mcpInventoryOf, mcpRoute, type McpRouteBody } from "../../McpConfig";
 import { MCP_CARDS, cardSurfaceAvailable, searchIdForKey, type RecommendedCard } from "../engine/recommended-cards";
 import { SchemaControl } from "../engine/SchemaSettingsList";
@@ -49,6 +51,7 @@ export const EXTENSIONS_PANEL_ID = "extensions";
 const ENGINE_TRAIL = ["{engine}", "Extensions"] as const;
 
 export const SEARCH_ENTRIES: readonly SearchEntry[] = [
+  { id: "app-panels", tab: "extensions", sub: "apps", label: "App panels", description: "Your own web apps as tabs in the right panel: add, edit or remove them.", keywords: ["app", "panel", "iframe", "embed", "web app", "tab"], breadcrumb: ["Cody", "Extensions"], scope: "Cody only", action: "jump" },
   { id: "configured-mcp-servers", tab: "extensions", sub: "mcp", label: "Configured MCP servers", description: "Every MCP server the engine loads: user level, project level and discovered, with live status when a session is open.", keywords: ["mcp", "server", "user level"], breadcrumb: [...ENGINE_TRAIL, "MCP"], needsCapability: "mcp", action: "jump" },
   { id: "mcp-servers", tab: "extensions", sub: "mcp", label: "Manage MCP servers", description: "Add, check, save, enable, disable or remove MCP servers, either for this workspace's mcp.json or for every session.", keywords: ["mcp.json", "add server", "user level", "all sessions"], breadcrumb: [...ENGINE_TRAIL, "MCP"], needsCapability: "mcp", action: "jump" },
   { id: "mcp-on-demand", tab: "extensions", sub: "mcp", label: "Load on demand", description: "MCP servers and desktop control that are not loaded when a chat starts: the agent loads one only when a task needs it, which saves tokens on every message.", keywords: ["on demand", "load_tools", "lazy", "tokens", "desktop control", "computer"], breadcrumb: [...ENGINE_TRAIL, "MCP"], needsCapability: "mcp", action: "jump" },
@@ -188,6 +191,12 @@ export function ExtensionsPanel() {
       {capabilities.skills && visited.has("skills") && (
         <div {...subPanel("skills")} style={{ display: active === "skills" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column" }}>
           {cwd ? <SkillsConfig cwd={cwd} /> : <WorkspaceNote what="skills" />}
+        </div>
+      )}
+
+      {visited.has("apps") && (
+        <div {...subPanel("apps")} className="settings-scroll-column" style={{ display: active === "apps" ? "flex" : "none", flex: 1, minHeight: 0, flexDirection: "column", overflowY: "auto", padding: 20 }}>
+          <AppPanelsSection />
         </div>
       )}
 

@@ -160,7 +160,6 @@ test("hidden hubs and gated cards are dropped from the union, never dimmed", () 
   const noConfig = { ...ALL_CAPABILITIES, configEditor: false, nativeSettings: false, mcp: false, skills: false, plugins: false, chatExtras: false };
   const union = collectSearchEntries({ capabilities: noConfig, shortName: "Claude", statics: { entries: PREFERENCE_ENTRIES, coveredTabs: new Set(["general"]) } });
   assert.ok(!union.some((entry) => entry.tab === "engine"), "no Behavior rows without the hub");
-  assert.ok(!union.some((entry) => entry.tab === "extensions"));
   assert.ok(!union.some((entry) => entry.id === "message-during-active-run"), "a card gated on chatExtras is gone");
   const gated = collectSearchEntries({ capabilities: noConfig, shortName: "Claude", statics: { entries: [{ id: "x", tab: "general", label: "X", breadcrumb: [], needsCapability: "configEditor", action: "jump" }], coveredTabs: new Set(["general"]) } });
   assert.ok(!gated.some((entry) => entry.id === "x"), "an entry's own gate is honoured inside a visible hub");

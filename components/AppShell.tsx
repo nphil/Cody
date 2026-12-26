@@ -15,7 +15,7 @@ import { BranchNavigator } from "./BranchNavigator";
 import { ThemePicker } from "./ThemePicker";
 import { TitleBar } from "./TitleBar";
 import { useDesktopShell } from "@/hooks/useDesktopShell";
-import { AppWindow, ChartColumn, Check, Copy, ExternalLink, Files, GitBranch, History, Info, ListTodo, Menu, MessageCircle, PanelLeft, ScrollText, Settings, Terminal, TriangleAlert, Usb } from "lucide-react";
+import { AppWindow, Box, ChartColumn, Check, Copy, ExternalLink, Files, GitBranch, History, Image as ImageIcon, Info, LayoutGrid, ListTodo, Map as MapIcon, Menu, MessageCircle, Music, PanelLeft, ScrollText, Settings, Terminal, TriangleAlert, Usb } from "lucide-react";
 import { formatApiCost, formatCompactNumber, formatPercent, usageToneColor } from "@/lib/format";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
@@ -56,6 +56,11 @@ import { forkChatWithFeedback, useForkAvailable } from "@/hooks/useForkChat";
 import { createSideQuestionsBridge, NO_SIDE_QUESTIONS_REQUEST, type SideQuestionsRequest } from "@/hooks/useSideQuestionsBridge";
 import type { EnginesPayload } from "./settings/EngineRoster";
 import { STORAGE_KEYS } from "@/lib/storage-keys";
+import { AppPanel, type AppPanelTarget } from "./AppPanel";
+import { APP_PANELS_ROUTE, type AppPanelIcon, type AppPanelsPayload } from "@/lib/app-panels";
+import { createAppPanelAutoOpener } from "@/lib/app-panel-autoopen";
+import { useSettingsRoute } from "@/hooks/useSettingsData";
+import { useTheme } from "@/hooks/useTheme";
 import { createPreviewAutoOpener, type PreviewAutoOpener } from "@/lib/preview-autoopen";
 import { normalizePreviewUrl, probeLoopbackUrl } from "@/lib/preview-url";
 import type { DisplayRequestV1 } from "@/lib/display/types";
@@ -99,12 +104,16 @@ const DevicePanel = dynamic(() => import("./DevicePanel").then((module) => modul
 /** The tools of the right workspace panel, in tab order (pi-web parity:
  * Files | Git | Terminal | Tasks | Info). Update status lives in Settings ›
  * System, not in a panel. */
-type WorkspacePanelId = "chat" | "file" | "git" | "terminal" | "preview" | "tasks" | "info" | "devices";
-const WORKSPACE_PANEL_IDS: readonly WorkspacePanelId[] = ["chat", "file", "git", "terminal", "preview", "tasks", "info", "devices"];
+type WorkspacePanelId = "chat" | "file" | "git" | "terminal" | "preview" | "tasks" | "info" | "devices" | `app:${string}`;
+const WORKSPACE_PANEL_IDS: readonly string[] = ["chat", "file", "git", "terminal", "preview", "tasks", "info", "devices"];
 
+/** A built-in tool, or a registered app's tab: whether that app still exists is
+ * known only once the list has loaded. */
 function isWorkspacePanelId(value: string | null): value is WorkspacePanelId {
-  return (WORKSPACE_PANEL_IDS as readonly string[]).includes(value ?? "");
+  return value !== null && (WORKSPACE_PANEL_IDS.includes(value) || value.startsWith("app:"));
 }
+
+const APP_PANEL_TAB_ICONS: Record<AppPanelIcon, typeof Box> = { box: Box, chart: ChartColumn, map: MapIcon, music: Music, image: ImageIcon, app: LayoutGrid };
 
 /** Body of the "update available" toasts: the version delta plus a deep link
  * into Settings › System, which owns every update action. */
@@ -764,6 +773,8 @@ export function AppShell() {
     if (isMobile) return;
     e.preventDefault();
     const seam = e.currentTarget;
+    // A drag sets its own width.
+    setAppPanelWide(false);
     // Pointer capture covers mouse, pen and touch alike, so a finger on a
     // tablet drags the seam the same as a mouse does.
     try { seam.setPointerCapture(e.pointerId); } catch { /* capture is best-effort */ }
@@ -1101,6 +1112,65 @@ export function AppShell() {
   const handleOpenLinkedFile = useCallback((filePath: string) => {
     handleOpenFile(filePath, getFileName(filePath), selectedSession?.id ?? null);
   }, [handleOpenFile, selectedSession?.id]);
+
+  // --- App panels ---------------------------------------------------------
+  // Web apps an admin registered (lib/app-panels), one tab each after Preview.
+  const appPanelsRoute = useSettingsRoute<AppPanelsPayload>(APP_PANELS_ROUTE);
+  const appPanels = appPanelsRoute.data?.panels;
+  const reloadAppPanels = appPanelsRoute.reload;
+  usePageWake(() => void reloadAppPanels());
+  const { theme } = useTheme();
+  // A stored tab whose app is gone falls back once the list is known.
+  useEffect(() => {
+    if (appPanels && rightPanelMode.startsWith("app:") && !appPanels.some((panel) => `app:${panel.id}` === rightPanelMode)) {
+      setRightPanelMode("file");
+    }
+  }, [appPanels, rightPanelMode, setRightPanelMode]);
+  const [appPanelTargets, setAppPanelTargets] = useState<Record<string, AppPanelTarget>>({});
+  const appPanelTokenRef = useRef(0);
+  const openAppPanel = useCallback((panelId: string, url: string) => {
+    const token = ++appPanelTokenRef.current;
+    setAppPanelTargets((previous) => ({ ...previous, [panelId]: { url, token } }));
+    setRightPanelMode(`app:${panelId}`);
+    setRightPanelOpen(true);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile, setRightPanelMode]);
+  const openAppPanelRef = useRef(openAppPanel);
+  openAppPanelRef.current = openAppPanel;
+  const appPanelsRef = useRef(appPanels);
+  appPanelsRef.current = appPanels;
+  const [appPanelAutoOpener] = useState(() => createAppPanelAutoOpener((panelId, url) => openAppPanelRef.current(panelId, url)));
+  const handleToolResultText = useCallback((text: string, sessionId?: string) => {
+    appPanelAutoOpener.offer(text, appPanelsRef.current ?? [], sessionId ?? null);
+  }, [appPanelAutoOpener]);
+
+  /** A pick made in an app: into the message box, never sent. */
+  const handleAppCompose = useCallback((text: string, files: File[]) => {
+    const input = chatInputRef.current;
+    if (!input) return false;
+    // On a phone the panel covers the chat: give way to it.
+    if (isMobile) setRightPanelOpen(false);
+    if (text) input.insertText(text);
+    if (files.length > 0) input.addFiles(files);
+    if (!text) input.focus();
+    return true;
+  }, [isMobile]);
+
+  // Wide: the app takes most of the window and the chat stays beside it, which
+  // needs the sidebar's room; it comes back when wide ends.
+  const [appPanelWide, setAppPanelWide] = useState(false);
+  const wideActive = appPanelWide && !isMobile && rightPanelOpen && rightPanelMode.startsWith("app:");
+  const sidebarBeforeWideRef = useRef(false);
+  const sidebarOpenRef = useRef(sidebarOpen);
+  sidebarOpenRef.current = sidebarOpen;
+  useEffect(() => {
+    if (!wideActive) return;
+    sidebarBeforeWideRef.current = sidebarOpenRef.current;
+    setSidebarOpen(false);
+    return () => {
+      if (sidebarBeforeWideRef.current) setSidebarOpen(true);
+    };
+  }, [wideActive]);
 
   // --- Preview auto-open --------------------------------------------------
   // Two ways the agent reaches the Preview panel: the open_preview host tool
@@ -2021,6 +2091,7 @@ export function AppShell() {
               onOpenFile={handleOpenLinkedFile}
               onOpenPreview={handleAgentOpenPreview}
               onPreviewUrlsSeen={handlePreviewUrlsSeen}
+              onToolResultText={handleToolResultText}
               capabilities={capabilities}
               engine={activeEngine}
               activityDisplayMode={activityDisplayMode}
@@ -2118,7 +2189,9 @@ export function AppShell() {
           flexDirection: "column",
           borderLeft: "1px solid var(--border)",
           background: "var(--bg)",
-          ...(!isMobile && workspaceWidth !== null ? { "--workspace-width": `${workspaceWidth}px` } : {}),
+          ...(wideActive
+            ? { "--workspace-width": "min(78vw, calc(100vw - 360px))" }
+            : !isMobile && workspaceWidth !== null ? { "--workspace-width": `${workspaceWidth}px` } : {}),
         }}
       >
         <div
@@ -2150,6 +2223,10 @@ export function AppShell() {
               },
               { id: "terminal", icon: <Terminal size={15} aria-hidden="true" />, label: t("workspace.terminal") },
               { id: "preview", icon: <AppWindow size={15} aria-hidden="true" />, label: t("workspace.preview") },
+              ...(appPanels ?? []).map((panel) => {
+                const Icon = APP_PANEL_TAB_ICONS[panel.icon];
+                return { id: `app:${panel.id}` as const, icon: <Icon size={15} aria-hidden="true" />, label: panel.name };
+              }),
               { id: "tasks", icon: <ListTodo size={15} aria-hidden="true" />, label: t("workspace.tasks") },
               { id: "info", icon: <Info size={15} aria-hidden="true" />, label: t("workspace.info") },
               { id: "devices", icon: <Usb size={15} aria-hidden="true" />, label: t("workspace.devices") },
@@ -2316,6 +2393,29 @@ export function AppShell() {
             />
           )}
         </div>
+        {(appPanels ?? []).map((panel) => {
+          const id = `app:${panel.id}` as const;
+          const selected = rightPanelMode === id;
+          return (
+            <div
+              key={panel.id}
+              id={`workspace-${id}-tool`}
+              role="tabpanel"
+              aria-labelledby={`workspace-${id}-tab`}
+              style={{ flex: 1, minHeight: 0, overflow: "hidden", display: selected ? "flex" : "none", flexDirection: "column" }}
+            >
+              <AppPanel
+                panel={panel}
+                active={selected && rightPanelOpen}
+                target={appPanelTargets[panel.id] ?? null}
+                themeMode={theme.mode}
+                wide={appPanelWide}
+                onToggleWide={isMobile ? undefined : () => setAppPanelWide((value) => !value)}
+                onCompose={handleAppCompose}
+              />
+            </div>
+          );
+        })}
         <div
           id="workspace-tasks-tool"
           role="tabpanel"

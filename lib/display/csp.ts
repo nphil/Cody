@@ -1,4 +1,7 @@
+import { statSync } from "node:fs";
 import { networkInterfaces } from "node:os";
+import { appPanelOrigin } from "../app-panels";
+import { appPanelsPath, readAppPanels } from "../app-panels-store";
 
 /**
  * The `Content-Security-Policy` every response carries (applied in `proxy.ts`).
@@ -17,6 +20,10 @@ import { networkInterfaces } from "node:os";
  * show the real thing. Public-internet origins stay unframeable: no bare `*`,
  * no `http:`/`https:` scheme-source, and a non-private interface address is
  * deliberately excluded even though a `direct` candidate may name one.
+ * The one other addition is each app panel an admin registered
+ * (lib/app-panels-store): its exact origin, public ones included, joins
+ * `frame-src` ONLY — the page may show that app, never fetch from it.
+ *
  * `script-src`/`style-src`/`object-src` are untouched — this widens what we
  * may EMBED, never what we may EXECUTE.
  *
@@ -93,12 +100,13 @@ function composePolicy(): string {
   const native = previewFrameSource();
   if (native) previewable.push(native);
   const hosts = previewable.join(" ");
+  const apps = readAppPanels().map((panel) => ` ${appPanelOrigin(panel.url)}`).join("");
   return [
     "default-src 'self'",
     "base-uri 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
-    `frame-src 'self' ${hosts}`,
+    `frame-src 'self' ${hosts}${apps}`,
     "object-src 'none'",
     "worker-src 'self'",
     "img-src 'self' data: blob: https:",
@@ -112,15 +120,22 @@ function composePolicy(): string {
 /**
  * Middleware runs this on every request, so the composed string is memoized.
  * The TTL (rather than a permanent memo) is what lets a newly-joined tailnet
- * interface become previewable without a restart.
+ * interface become previewable without a restart; the app panel file's stamp
+ * makes a registered or removed app count on the very next page load.
  */
 const POLICY_TTL_MS = 30_000;
-let cached: { value: string; expiresAt: number } | null = null;
+let cached: { value: string; panels: string; expiresAt: number } | null = null;
+
+function appPanelsStamp(): string {
+  const stats = statSync(appPanelsPath(), { throwIfNoEntry: false });
+  return stats ? `${stats.ino}:${stats.mtimeMs}:${stats.size}` : "";
+}
 
 export function buildContentSecurityPolicy(): string {
   const now = Date.now();
-  if (cached && cached.expiresAt > now) return cached.value;
+  const panels = appPanelsStamp();
+  if (cached && cached.expiresAt > now && cached.panels === panels) return cached.value;
   const value = composePolicy();
-  cached = { value, expiresAt: now + POLICY_TTL_MS };
+  cached = { value, panels, expiresAt: now + POLICY_TTL_MS };
   return value;
 }

@@ -553,6 +553,25 @@ anyone, on an open instance). Never cached (`Cache-Control: no-store`).
   `invalid_group_by` or `invalid_session`; `404 not_found` for an unknown or
   not-yours chat.
 
+## `/api/app-panels` — Incidental
+
+The web apps registered as tabs of the right panel, instance-wide, in
+`<agent dir>/cody-app-panels.json` (`{version: 1, panels}`).
+
+- `GET` (any signed-in person) → `{"panels": [{"id","name","url","icon"}], "canEdit"}`.
+- `GET ?check=<id>` (any signed-in) → `{"answered": bool}`: the server asked that
+  panel's registered address (5 s; a network error or 502/503/504 is `false`).
+  `404 not_found` for an unknown id.
+- `PUT` (admin, or an open instance) with one whole entry: adds it, or replaces
+  the one with that `id`. `id` is a slug, `name` at most 24 characters, `url`
+  absolute http(s) without credentials and with a plain host name or IPv4
+  address, `icon` one of `box|chart|map|music|image|app` (default `app`).
+  At most 6. → the same shape as `GET`.
+- `DELETE ?id=<id>` (admin, or an open instance) → the same shape as `GET`.
+
+Errors: `400 invalid_panel`, `409 panel_limit`, `409 corrupt_file` (the file
+cannot be read as version 1; it is left as it is and `GET` answers no panels).
+
 ## `GET /api/engines` — Stable
 
 The engine roster, in one authenticated round trip.
