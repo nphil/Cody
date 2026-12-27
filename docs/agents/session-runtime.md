@@ -526,3 +526,20 @@ After the page was away (hidden >= 5 s, offline, bfcache restore, OS resume, clo
   Engines that do not advertise v2 are never sent the command, so a restricted
   dialect (pi) still starts.
 
+### A tool never holds a message back
+
+A person can write at any time and the agent reads it within a second or so; the running work is not interrupted. An agent
+reads messages only between tool calls, so this depends on how a tool runs:
+
+- **As a shell command** (Cody's host tools, MCP tools, `load_tools` toolsets, anything `discoverable`): omp's `bash` and `eval`
+  give way by themselves, the command goes on as a background job. Nothing to do. This is the default for a new tool.
+- **Called directly by the model** (an extension tool with `loadMode: "essential"`): its `execute` MUST be made with
+  `stepsAside()` from `lib/omp/step-aside.ts`. It looks every 0.4 s whether a message waits (`ctx.hasPendingMessages`), hands
+  the running work to `ctx.startAsyncJob` and returns "goes on in the background as <id>"; `wait`, cancel and the job list
+  treat it like a background `bash`. Ending the turn stops the work only while the call still holds it. At omp's
+  running-job limit, or on an omp without background jobs, the call keeps waiting as before.
+- **A host tool** must never be published with `loadMode: "essential"`: omp then calls it directly and nothing can give way.
+
+`lib/omp/step-aside.test.mjs` runs every extension in `lib/omp/extensions/` and fails for a direct tool that is not wrapped;
+`lib/omp/worker-job-message.test.mjs` proves the whole path on a real omp (part of every omp audit). Chats on Claude Code, Codex
+and Antigravity follow their own engine's rules for messages.

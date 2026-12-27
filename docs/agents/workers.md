@@ -185,6 +185,10 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   `{"type":"progress","text"}`, `{"type":"heartbeat"}` every 15 s, last `{"type":"result","text","isError"}`; the bridge
   has NO fetch timeout for this one tool (a job may run two hours), forwards progress as MCP progress notifications when
   the client asked for them, and aborting the call aborts the fetch, which makes the server stop the job and clean up.
+- **Messages while a job runs** (omp chats). The call is wrapped in `stepsAside` (`lib/omp/step-aside.ts`): when a person
+  writes, the SAME running job goes on in omp's background jobs, the call returns, the message is read at once, and the
+  result follows by itself. The rule for every tool is in `docs/agents/session-runtime.md`, "A tool never holds a message
+  back". ACP engines keep their own handling (`wait_for_worker_job`).
 - **Which workers exist.** `run_on_worker` with NO `command` answers a short table instead of refusing (`lib/workers/list.ts`, called first thing in `runOnWorker`): label (and the worker's own name), cores + arch, memory, state (online / `busy n/slots` / offline with the reason / not checked yet) and its `tools` from `/etc/cody-worker.json`. It reads only what Cody holds (facts of the last good check, newest check, running-job count): no ssh per call. `command` is therefore not `required` in the definition (nor in the bridge copy); a blank `command: ""` is still refused. No worker switched on answers `NO_WORKERS_TEXT`.
 - **The gate** (`commands.ts` `wholeJob`, `cody-run-on-worker.ts`; omp only). The nudge below arrives after the command ran
   and was ignored. So once a turn starts on a struggling server (same test as the nudge) a lazy `tool_call` handler refuses a

@@ -26,6 +26,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { type StepAsideContext, stepsAside } from "../step-aside";
 import { type ConnectOptions, type McpCallResult, type McpClient, type McpContentBlock, type McpTool, connectMcp } from "../../on-demand-mcp/mcp-client";
 import {
   COMPUTER_PURPOSE,
@@ -74,7 +75,7 @@ interface ToolDefinition {
   legacyName?: string;
   execute(toolCallId: string, params: unknown, signal: AbortSignal | undefined, onUpdate: undefined, ctx: Context): Promise<ToolResult>;
 }
-interface Context {
+interface Context extends StepAsideContext {
   cwd: string;
   sessionManager?: { getBranch?: () => unknown };
 }
@@ -511,12 +512,20 @@ export function createOnDemandMcp(deps: Deps): (pi: OmpApi) => void {
       loadMode: "essential",
       approval: "read",
       strict: false,
-      async execute(_id, params, signal, _onUpdate, ctx) {
-        const args = typeof params === "object" && params !== null ? (params as { server?: unknown; unload?: unknown }) : {};
-        const server = typeof args.server === "string" ? args.server.trim() : "";
-        if (!server) return textResult(listing());
-        return enqueue(() => (args.unload === true ? doUnload(server) : doLoad(server, ctx, signal)));
-      },
+      // Starting a server can take a minute and a half: the call gives way when a person writes.
+      execute: stepsAside<ToolResult, Context>({
+        job: (params) => ({ label: `${LOAD_TOOLS_NAME}: ${String((params as { server?: unknown } | null)?.server ?? "")}` }),
+        async run(params, signal, _onUpdate, ctx) {
+          const args = typeof params === "object" && params !== null ? (params as { server?: unknown; unload?: unknown }) : {};
+          const server = typeof args.server === "string" ? args.server.trim() : "";
+          if (!server) return textResult(listing());
+          try {
+            return await enqueue(() => (args.unload === true ? doUnload(server) : doLoad(server, ctx, signal)));
+          } catch (error) {
+            return textResult(errorText(error), true);
+          }
+        },
+      }),
     });
 
     // -- a chat that comes back mounts what it had -----------------------------

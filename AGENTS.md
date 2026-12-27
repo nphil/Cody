@@ -294,6 +294,7 @@ lib/
   omp/agent-roster.ts  which helper agents exist (built-in unpacked from the binary + agent files); omp/agent-model-overrides.ts  `task.agentModelOverrides` read/write; omp/agent-switch.ts  move one running helper
   omp/extensions/cody-agent-switch.ts  one-shot model for the next helper start (`before_subagent_spawn`, omp 18.19+)
   omp/model-controls.test.mjs + omp/fixtures/model-controls/rpc-lab.mjs  omp 19.1 model-control proofs: recorded frames (`lib/fixtures/omp-19.1.0-{model,queue}-controls.json`, `omp-19.0.0-model-controls.json`) and a real omp child against a fake Anthropic server
+  omp/step-aside.ts  stepsAside(): a directly called extension tool gives way when a person writes, its work goes on as a background job
   omp/extensions/cody-safety-rule.ts  the standing safety rule as ONE hidden message (`cody-safety-rule`, ~600 bytes): ask once before destructive work on other machines or changes to the Unraid host
   omp/extensions/cody-run-on-worker.ts  `run_on_worker` for the main chat AND helper agents (calls /api/internal/workers with CODY_WORKERS_*)
   omp/extensions/cody-shared-browser.ts  `shared_browser` for the main chat AND helper agents (calls /api/internal/display with CODY_SHARED_BROWSER_*); lib/display/shared-browser-definition.ts is its one definition
@@ -637,6 +638,10 @@ Details: docs/agents/session-runtime.md
 - A `wait` call in flight gets the six-hour silence bound in `lib/run-recovery/supervisor.ts` (`waitInFlight`): omp 19.4 stretches an idle `wait` to 30 minutes and `wait.idleTimeout` `1h`/`none` can be silent longer, with no frame in between. `lib/openrouter/key.ts` reads `agent.db` with SQL and cannot read a credential omp sealed with `auth.encrypt` (OS-vault machines only; this host has none).
 - Ask decks (omp 19.4): `parseHtmlForm(html, decks)` / `askFormHasDecks(version)` (true from 19.4.0); answers are booleans and a skipped card is omitted; fixtures `lib/fixtures/omp-19.{4.0,2.1}-ask-*.json` are recorded by `lib/omp/fixtures/ask-forms/record.mjs`, and `lib/omp/ask-forms.test.mjs` replays every case on the real `CODY_OMP_BIN`. Details: docs/agents/approvals.md.
 - The request prefix must be byte-identical at every spawn of a chat: the host-tool roster Cody publishes NEVER depends on an attached browser. `lib/browser-host-tools.ts` is the one list (browser and server import it); a browser's `set_host_tools` can only ADD. A roster that shrank at a restart re-wrote whole chats into the 1 h prompt cache (44 of 49 losses after 4-60 min idle, ~17M tokens in 12 days). Regression: `lib/omp/restart-cache-prefix.test.mjs`. omp's idle cache warming never covers the 1 h tier (30 min window, no warm-now RPC): keep-warm was replayed and left alone (docs/agents/session-runtime.md "Restarts and the prompt cache"). The browser tools' round trip (`lib/browser-host-calls.ts`) serves omp and every ACP engine alike (bridge route `/api/internal/server-tools`); a call with no page attached is refused, never reshapes the roster.
+Details: docs/agents/session-runtime.md
+
+### A tool never holds a message back (`lib/omp/step-aside.ts`)
+- **Rule for every new tool:** a person can always interject; the agent reads the message at once and the work goes on. A tool that runs as a shell command (host tools, MCP, `discoverable`: the default) gets this from omp's `bash`. An extension tool the model calls directly (`loadMode: "essential"`) MUST make its `execute` with `stepsAside()`; never publish a host tool as `essential`. `lib/omp/step-aside.test.mjs` checks every extension.
 Details: docs/agents/session-runtime.md
 
 ### Push notifications (`lib/notifications/`)

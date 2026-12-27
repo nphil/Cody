@@ -38,9 +38,13 @@
 // the server is under pressure. omp awaits it but gives an extension handler
 // 30 s (then reports an extension error and starts the helper anyway), so the
 // wait is capped at 20 s. That event does not switch speculative launch off.
+//
+// Messages: a job here runs for minutes, so the call gives way when a person
+// writes (lib/omp/step-aside.ts): the job goes on in omp's background jobs.
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { currentPressureReason } from "../../machines/psi";
+import { type StepAsideContext, stepsAside } from "../step-aside";
 import { RUN_ON_WORKER_TOOL } from "../../workers/definition";
 import { wholeJob } from "../../workers/commands";
 import { createNudge, isHeavyCommand, isWholeBuild, nudgeLine, refusalText, shellTextOf, type NudgeDeps } from "../../workers/nudge";
@@ -53,7 +57,7 @@ export interface ToolResult {
   isError?: boolean;
 }
 type Update = (partial: ToolResult) => void;
-interface Context {
+interface Context extends StepAsideContext {
   cwd?: string;
 }
 interface ToolDefinition {
@@ -82,7 +86,7 @@ export interface Deps {
   fetch: typeof fetch;
   /** The load and pressure reading of the nudge and the spawn wait; the real /proc files and CPU count by default. */
   load?: Pick<NudgeDeps, "readLoadavg" | "cpus" | "now" | "pressureReason">;
-  /** Waits between pressure checks of the spawn wait; a real timer by default. */
+  /** Waits between pressure checks of the spawn wait, and between looks for a waiting message; a real timer by default. */
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -155,6 +159,8 @@ async function call(deps: Deps, params: unknown, signal: AbortSignal | undefined
   return outcome ?? result("The worker request ended without a result.", true);
 }
 
+const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 const REAL_LOAD: NonNullable<Deps["load"]> = {
   readLoadavg: () => readFileSync("/proc/loadavg", "utf8"),
   cpus: availableParallelism,
@@ -226,8 +232,6 @@ function offerNudge(pi: OmpApi, deps: Deps): void {
   });
 }
 
-const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 /** See the header: a new helper waits (at most SPAWN_WAIT_MS) while the server is under pressure. */
 function offerSpawnWait(pi: OmpApi, deps: Deps): void {
   const reading = deps.load ?? REAL_LOAD;
@@ -265,17 +269,25 @@ export function createRunOnWorker(deps: Deps): (pi: OmpApi) => void {
       },
       loadMode: "essential",
       approval: "exec",
-      async execute(_id, params, signal, onUpdate, ctx) {
-        const active = pi.getActiveTools();
-        if (!active.includes("bash") && !active.includes("eval")) {
-          return result("run_on_worker runs shell commands, and this agent has no shell tool, so it cannot use it.", true);
-        }
-        try {
-          return await call(deps, params, signal, onUpdate, ctx.cwd);
-        } catch (error) {
-          return result(signal?.aborted ? "run_on_worker was cancelled." : `Worker request failed: ${errorText(error)}`, true);
-        }
-      },
+      execute: stepsAside<ToolResult, Context>({
+        ...(deps.sleep ? { sleep: deps.sleep } : {}),
+        job(params) {
+          const { command, i } = (params ?? {}) as { command?: unknown; i?: unknown };
+          const intent = typeof i === "string" ? i.trim() : "";
+          return { label: `run_on_worker: ${intent || (typeof command === "string" ? command : "job")}`, ...(intent ? { intent } : {}) };
+        },
+        async run(params, signal, onUpdate, ctx) {
+          const active = pi.getActiveTools();
+          if (!active.includes("bash") && !active.includes("eval")) {
+            return result("run_on_worker runs shell commands, and this agent has no shell tool, so it cannot use it.", true);
+          }
+          try {
+            return await call(deps, params, signal, onUpdate, ctx.cwd);
+          } catch (error) {
+            return result(signal.aborted ? "run_on_worker was cancelled." : `Worker request failed: ${errorText(error)}`, true);
+          }
+        },
+      }),
     });
   };
 }
