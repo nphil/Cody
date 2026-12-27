@@ -470,6 +470,32 @@ export CODY_GPU CODY_GPU_RENDER_NODE CODY_GPU_ENCODER CODY_GPU_ENCODER_DEVICE \
   CODY_FFMPEG_BIN CODY_XVFB_BIN CODY_WESTON_BIN CODY_XWAYLAND_BIN
 unset _node _nodes _r _rank _shell _vendor _why _missing _sys CODY_GPU_VENDOR CODY_GPU_NVIDIA
 
+# Extra Debian packages the owner wants beside Cody (a compiler, libraries): a
+# recreated container starts without them, so each boot adds what is missing.
+# In the background, because the server never waits for a download, and never
+# fatal: without network it tries again for a few minutes and then goes on.
+_install_packages() {
+  local p missing="" try
+  for p in ${CODY_PACKAGES}; do
+    [[ "$p" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || { echo "[Cody] packages: '$p' is not a package name — skipped"; continue; }
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing="$missing $p"
+  done
+  [ -n "$missing" ] || return 0
+  for try in 1 2 3; do
+    # shellcheck disable=SC2086
+    if { apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends $missing; } >/tmp/cody-packages.log 2>&1; then
+      echo "[Cody] packages: installed$missing"
+      rm -rf /var/lib/apt/lists/* /tmp/cody-packages.log
+      return 0
+    fi
+    sleep $((try * 30))
+  done
+  echo "[Cody] packages: could not install$missing — see /tmp/cody-packages.log"
+}
+if [ -n "${CODY_PACKAGES:-}" ]; then
+  _install_packages &
+fi
+
 # Containers keep the wide bind (Docker port mapping needs it, and auth is
 # always on). The Windows desktop shell overrides with 127.0.0.1: inside WSL2
 # loopback is still forwarded to the host, and a wider bind would become

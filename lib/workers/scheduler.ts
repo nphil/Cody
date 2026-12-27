@@ -1,7 +1,7 @@
 import { gigabytes, localSpareMB, localStrain, type LocalMemory } from "../machines/memory";
 import type { WorkerArch } from "../machines/types";
 import type { PageBoard } from "./page-board";
-import { describeRefusals, place, wakeTarget } from "./placement";
+import { describeRefusals, place, needsOnCall, wakeTarget } from "./placement";
 import type { ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine } from "./types";
 
 /**
@@ -356,7 +356,8 @@ export class WorkerScheduler {
       const placement = place(candidates, wanted);
 
       // Nothing but a busy server's own worker takes it now with the memory it needs: a machine on call may be worth waking.
-      const worthIt = request.usualMs == null || request.usualMs >= WAKE_MIN_USUAL_MS;
+      // A short command waits for an always-on worker instead, unless none of them could ever take it.
+      const worthIt = request.usualMs == null || request.usualMs >= WAKE_MIN_USUAL_MS || needsOnCall(candidates, wanted);
       const target = worthIt ? wakeTarget(candidates, wanted) : null;
       if (target && (waiter.waiting || this.queue.filter((other) => other.waiting).length < MAX_QUEUE)) {
         waiter.wakeSince ??= now;

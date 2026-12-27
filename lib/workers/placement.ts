@@ -210,6 +210,11 @@ function couldTake(candidate: WorkerCandidate, request: PlacementRequest): boole
   return !request.needMB || request.needMB <= facts.memMB;
 }
 
+/** Only a machine on call could ever take this job: no always-on worker has its tools, architecture and memory. */
+export function needsOnCall(candidates: readonly WorkerCandidate[], request: PlacementRequest): boolean {
+  return !candidates.some((candidate) => candidate.onCall === undefined && couldTake(candidate, request));
+}
+
 /**
  * The machine on call worth waking for this job, or null: none while a worker
  * takes it now with the memory it needs. A busy server's own worker does not

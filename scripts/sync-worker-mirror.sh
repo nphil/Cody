@@ -38,6 +38,11 @@ if [ -d "$SRC_HOME/.local/go" ]; then
   step go;          rs "$@" "$SRC_HOME/.local/go/" "$DEST/.local/go/"
 fi
 step toolchains;    rs "$@" --exclude='omp-*' --exclude='*.log' "$SRC_HOME/toolchains/" "$DEST/toolchains/"
+# xtool (iPhone builds) reads ~/.config/xtool, here a link into ~/toolchains. Without it a worker unpacks a plain copy of
+# its own there, and iPhone builds fail in the last step ("file list file ... is empty").
+if [ -L "$SRC_HOME/.config/xtool" ]; then
+  step xtool-link;  rs "$@" "$SRC_HOME/.config/xtool" "$DEST/.config/"
+fi
 for name in $CACHES; do
   step "cache/$name"; rs "$@" "$SRC_HOME/.cache/$name/" "$DEST/.cache/$name/"
 done

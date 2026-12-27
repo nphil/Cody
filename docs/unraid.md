@@ -633,6 +633,15 @@ GeForce card is a shared resource, not this container's to spend. Intel
 QuickSync has no comparable session cap, which is the other reason it is the
 documented default here.
 
+## Extra packages and tools
+
+An update recreates the container, and with it goes every Debian package installed by hand. Name them once in
+**Extra packages** (`CODY_PACKAGES`, for example `build-essential pkg-config`): each start installs what is missing, in
+the background, so Cody itself never waits. Without network it tries three times, says so in the container log and goes on.
+
+**Extra tools** (`CODY_TOOLS_EXTRA`) names tools that are not on PATH as `name=/absolute/path`, so a job that asks for
+one with `run_on_worker` may run on this server when no worker takes it.
+
 ## SSH into the container
 
 Set the **SSH Password** template variable (or drop public keys into

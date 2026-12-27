@@ -80,6 +80,8 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   `runHereLeased` in `run.ts` when the job ends, however it ends). While the kernel reports pressure (memory waits, disk waits, memory
   above 85% of the limit, see "Pressure" below) a job waits up to 5 min for a worker or for calm, then runs here, and only ONE local
   job runs at a time until it eases. Why it waits is added to the job's progress text. A queue-full local job is refused while held.
+- **This server's own extra tools.** A tool off PATH is named in `CODY_TOOLS_EXTRA` (`name=/absolute/path` pairs, the server's twin of a worker's
+  `CODY_WORKER_TOOLS_EXTRA`); `localFits` counts it while the file exists, so a job that asks for it by name can fall back to here.
 - **Copy in** (`files.ts`, `tarball.ts`, `transfer.ts`). The project is the git repository around `cwd` (the whole
   repository, so `../shared` and the top lockfile are there), else `cwd`. Default file list is
   `git ls-files -co --exclude-standard` (submodules up to 3 deep): `node_modules` and ignored files are NOT copied, so the
@@ -249,7 +251,7 @@ Cody. With no page set up there is no timer, no request and nothing else changes
   worker has room and the memory the command needs. A worker on this server's own machine (`sameHost`) does not count
   while that machine's CPU is at 50% or more (`SAME_HOST_BUSY_PERCENT`): its jobs slow every chat, so it then comes last,
   after the machine on call, which is woken to spare it. When none has and the command usually takes 3 min or more
-  (`WAKE_MIN_USUAL_MS`) or was never timed, and the page says the machine is `asleep` or `waking`, the job reports
+  (`WAKE_MIN_USUAL_MS`), was never timed, or could never run on any always-on worker (`needsOnCall`: a tool only the machine on call has), and the page says the machine is `asleep` or `waking`, the job reports
   `wake: true`, waits up to 90 s (`WAKE_WAIT_MS`; progress "Waking <name>…") and then goes on as it would without it.
   An always-on worker that frees up meanwhile takes the job. "Usually takes" is the median of the command's last five
   successful runs (`durations` in the memory ledger), time the machine stood still left out.
