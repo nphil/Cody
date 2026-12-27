@@ -32,6 +32,8 @@ export interface WorkerLoad {
   pressure?: number;
   /** Processes the kernel killed for memory there since it started (its control group's count). */
   oomKills?: number;
+  /** The processor time a fixed small task took on it, ms (ssh probe only, measured once a week). */
+  speedMs?: number;
   /** Free space on the work root's disk, MB (read by the ssh probe only; live meters do not have it). */
   diskFreeMB?: number;
   /** That disk's size, MB (ssh probe only). */
@@ -54,6 +56,8 @@ export interface WorkerCandidate {
   running: number;
   /** Jobs Cody started on it within the last few seconds: too new to show in a reading. */
   recentLaunches: number;
+  /** The memory the jobs Cody has there will need at their peak, MB, together. */
+  reservedMB?: number;
   load: WorkerLoad | null;
   /** The worker is behind the others for a few minutes (it ran out of memory, or was short of it, just now). */
   cooling?: "oom" | "pressure";
@@ -75,8 +79,10 @@ export interface PlacementRequest {
   tools: readonly string[];
   /** Machine ids that already failed this job. */
   excluded: ReadonlySet<string>;
-  /** What the command needed lately (with a margin), MB: workers with that much free go first. */
+  /** The memory the job will need, from its last runs or runs like it, MB: workers with that much to spare go first. */
   needMB?: number | null;
+  /** How long the job would run on a machine that has cores free for it, ms; null when nothing like it ran lately. */
+  runMs?(machineId: string): number | null;
   /** The job already ran out of memory on a worker with this much: only workers with more may take it. */
   minCapMB?: number | null;
   /** The size of what is copied to the worker, MB: it has to fit beside the free-disk floor. */
@@ -94,7 +100,8 @@ export interface Refusal {
 
 export type Placement =
   /** `caveat`: why this worker is a compromise (in plain words); `tight`: the command's known need does not fit in its free memory. Both only when so. */
-  | { kind: "placed"; id: string; label: string; freeCores: number; caveat?: string; tight?: true }
+  /** `roomNow`: tight only because of what running jobs will still take; it is free at this moment. `expectedMs`: how long the job should take there, and on the next best worker, when jobs like it have run before. */
+  | { kind: "placed"; id: string; label: string; freeCores: number; caveat?: string; tight?: true; roomNow?: true; expectedMs?: number; next?: { label: string; expectedMs: number } }
   | { kind: "busy"; refusals: Refusal[] }
   | { kind: "none"; refusals: Refusal[] };
 
@@ -107,7 +114,7 @@ export interface WorkerMachine {
   destination: string;
   /** The last good reading of its description; null until one succeeded. */
   facts: WorkerFacts | null;
-  /** On call: used only when the always-on workers are full, and connected to only when the workers page says it is ready. */
+  /** On call: used when the always-on workers are full or much slower for the job, and connected to only when the workers page says it is ready. */
   onCall?: true;
 }
 

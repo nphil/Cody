@@ -50,3 +50,8 @@ export function jobWhat(command: string, intent?: string): string {
   }
   return "Commands";
 }
+
+/** The kind of work a job is, for judging one by others like it: what the command is, and the tools it asked for. */
+export function jobKind(command: string, tools: readonly string[]): string {
+  return [jobWhat(command), ...[...tools].sort()].join(" ");
+}

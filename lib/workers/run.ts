@@ -2,13 +2,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ensureSessionScratch } from "../disk/scratch";
-import { estimateKey, gigabytes, killedForMemory } from "../machines/memory";
+import { estimateKey, type JobIdentity, gigabytes, killedForMemory } from "../machines/memory";
 import type { WorkerArch } from "../machines/types";
 import { DEFAULT_EXECUTE_TIMING, executeOnWorker, type ExecuteTiming } from "./execute";
 import { toolPaths } from "./commands";
 import { checkResultPaths, findOutsideDirs, listTreeFiles, relativeToCwd, resolveTree, type FileList, type OutsideDirs, type Tree } from "./files";
 import { describeReason, formatBytes, formatCount, formatDuration, lastLines } from "./format";
-import { jobWhat } from "./job-what";
+import { jobKind, jobWhat } from "./job-what";
 import type { LocalFit, LocalRunOptions, LocalRunResult } from "./local";
 import { OutputSink, TAIL_LINES } from "./output";
 import type { JobEnd, JobTicket, MachineGate, PageBoard } from "./page-board";
@@ -108,8 +108,8 @@ export interface JobDeps {
 
 /** What a job learns and reads about memory (memory-store.ts and memory-watch.ts in the server). */
 export interface JobMemoryDeps {
-  /** What the command needed lately, with a margin, MB; null when it has not run lately. */
-  needMB(key: string): number | null;
+  /** Memory the job will need, MB, from its last runs or runs like it; null when there is none. */
+  needMB(job: JobIdentity): number | null;
   /** A run ended: its peak, and whether the kernel stopped it for lack of memory (with the memory of the machine it ran on). */
   recordRun(run: { key: string; machine: string; label: string; peakBytes: number | null; oom: boolean; capBytes: number | null; text?: string }): void;
   /** A run started on a machine (`local` for this server). */
@@ -118,8 +118,10 @@ export interface JobMemoryDeps {
   localSpareMB(): number | null;
   /** How long the command usually takes, ms; null when it has not succeeded lately. */
   usualMs?(key: string): number | null;
-  /** A run of the command succeeded after this long (time the machine stood still left out). */
-  recordDuration?(key: string, ms: number): void;
+  /** How long the job would run on a machine with cores free for it, ms; null when nothing like it ran lately. */
+  forecastMs?(job: JobIdentity, machine: string): number | null;
+  /** A run ended by itself: how long it took when it succeeded (time the machine stood still left out), and what it needed. */
+  recordEnd?(job: JobIdentity, run: { machine: string; ms: number | null; bytes: number | null }): void;
 }
 
 type WorkerAcquired = Extract<Acquired, { kind: "worker" }>;
@@ -182,6 +184,7 @@ class JobRun {
   private minCapMB: number | null = null;
   /** The command's entry in the memory ledger, and what it needed lately (MB). */
   private readonly memoryKey: string;
+  private readonly identity: JobIdentity;
   private readonly needMB: number | null;
   /** Toolchain paths the command names that a worker must have (those inside the project are copied with it). */
   private readonly needs: string[];
@@ -198,6 +201,8 @@ class JobRun {
   private ticket: JobTicket | undefined;
   /** The job was cut off twice: the page hears it was lost, not that it failed. */
   private lostTwice = false;
+  /** How long the newest attempt should take where it runs, and on the next best worker. */
+  private expected: WorkerAcquired["expected"] | null = null;
   /** The machine on call the current attempt is on. */
   private onCall: { gate: MachineGate; label: string } | null = null;
 
@@ -214,7 +219,8 @@ class JobRun {
     this.jobId = newJobId(Math.max(0, Math.floor(this.startedAt)));
     this.localFit = request.fallbackLocal ? deps.localFit(request) : { ok: false, why: "fallbackLocal is off" };
     this.memoryKey = estimateKey(tree.root, request.command);
-    this.needMB = deps.memory?.needMB(this.memoryKey) ?? null;
+    this.identity = { key: this.memoryKey, project: tree.root, kind: jobKind(request.command, request.tools) };
+    this.needMB = deps.memory?.needMB(this.identity) ?? null;
     const has = deps.serverHas ?? fs.existsSync;
     const copiedRoots = [tree.root, ...outside.dirs.map((dir) => dir.path)];
     this.needs = toolPaths(request.command, os.homedir()).filter((entry) => !copiedRoots.some((root) => entry === root || entry.startsWith(`${root}/`)) && has(entry));
@@ -273,7 +279,18 @@ class JobRun {
       this.ticket?.waiting();
       this.say("Choosing a worker…");
       const acquired = await deps.scheduler.acquire(
-        { arch: request.arch, tools: request.tools, excluded: this.excluded, local: this.localAllowed(), needMB: this.needMB, minCapMB: this.minCapMB, copyMB: Math.ceil((this.files.bytes + this.outside.dirs.reduce((sum, dir) => sum + dir.bytes, 0)) / MIB), usualMs: this.usualMs },
+        {
+          arch: request.arch,
+          tools: request.tools,
+          excluded: this.excluded,
+          local: this.localAllowed(),
+          needMB: this.needMB,
+          minCapMB: this.minCapMB,
+          copyMB: Math.ceil((this.files.bytes + this.outside.dirs.reduce((sum, dir) => sum + dir.bytes, 0)) / MIB),
+          usualMs: this.usualMs,
+          runMs: (machineId) => deps.memory?.forecastMs?.(this.identity, machineId) ?? null,
+          owner: this.ctx.sessionId,
+        },
         {
           signal: this.signal,
           onWaiting: (info) => {
@@ -317,6 +334,7 @@ class JobRun {
     const { lease } = acquired;
     const { machine } = lease;
     if (acquired.caveat) this.notes.push(`Memory: ${acquired.caveat}.`);
+    this.expected = acquired.expected ?? null;
     let directory = "";
     let reached = false;
     let unsubscribe = () => {};
@@ -498,6 +516,7 @@ class JobRun {
     const oomText = `${label} ran out of memory: its kernel stopped the command after ${formatDuration(ranMs)} (the worker has ${capMB !== null ? `${gigabytes(capMB * MIB)} GB of` : "an unknown amount of"} memory${peak !== null ? `; the command's processes held ${gigabytes(peak)} GB at the last reading` : ""})`;
     deps.memory?.recordRun({ key: this.memoryKey, machine: machine.id, label, peakBytes: peak, oom, capBytes: capMB !== null ? capMB * MIB : null, ...(oom ? { text: `${oomText}.` } : {}) });
     if (oom) {
+      deps.memory?.recordEnd?.(this.identity, { machine: machine.id, ms: null, bytes: Math.max(peak ?? 0, (capMB ?? 0) * MIB) || null });
       if (this.reruns === 0) {
         const saved = sink.hasLog && sink.logPath ? ` Its output (${formatCount(sink.lineCount, "line")}) is in ${sink.logPath}.` : "";
         return {
@@ -510,7 +529,7 @@ class JobRun {
       }
       return { kind: "done", build: () => this.finished(name, execution.code, ranMs, acquired.waitedMs, copied, null, sink, [`${oomText}. This was already its second run, so Cody did not run it again; no result files were copied.`]) };
     }
-    if (execution.code === 0 && !oom) deps.memory?.recordDuration?.(this.memoryKey, ranMs);
+    deps.memory?.recordEnd?.(this.identity, { machine: machine.id, ms: execution.code === 0 ? ranMs : null, bytes: peak });
     const back = this.resultPaths.length > 0 ? await this.bringBack(machine, directory, token) : null;
     if (back === "lost") {
       return {
@@ -662,7 +681,7 @@ class JobRun {
     const peak = outcome.memory.peakBytes;
     const oomText = `This server ran out of memory and its kernel stopped the command after ${formatDuration(ranMs)}${peak !== null ? ` (its processes held ${gigabytes(peak)} GB at the last reading)` : ""}; Cody's own processes are stopped last, so Cody kept running.`;
     if (ended) deps.memory?.recordRun({ key: this.memoryKey, machine: "local", label: "this server", peakBytes: peak, oom, capBytes: null, ...(oom ? { text: oomText } : {}) });
-    if (ended && !oom && outcome.code === 0) deps.memory?.recordDuration?.(this.memoryKey, ranMs);
+    if (ended) deps.memory?.recordEnd?.(this.identity, { machine: "local", ms: !oom && outcome.code === 0 ? ranMs : null, bytes: peak });
     if (outcome.aborted) return { kind: "done", build: () => this.cancelled("running", "this server") };
     if (outcome.timedOut) {
       return {
@@ -689,11 +708,18 @@ class JobRun {
 
   // ── Answers ────────────────────────────────────────────────────────────────
 
+  /** Why this worker, when jobs like it have run before: " (expected 2 min there, 5 min on Proxmox)". */
+  private expectation(): string {
+    if (!this.expected) return "";
+    const { ms, next } = this.expected;
+    return ` (expected ${formatDuration(ms)} there${next ? `, ${formatDuration(next.expectedMs)} on ${next.label}` : ""})`;
+  }
+
   private timingLine(waitedMs: number, copy: Copied | null, ranMs: number | null, back: { ms: number } | null): string {
     const parts: string[] = [];
     if (waitedMs >= 1000) parts.push(`waited ${formatDuration(waitedMs)} for a worker`);
     if (copy) parts.push(`copied ${formatCount(copy.files, "file")} (${formatBytes(copy.bytes)}) to the worker in ${formatDuration(copy.ms)}`);
-    if (ranMs !== null) parts.push(`ran ${formatDuration(ranMs)}`);
+    if (ranMs !== null) parts.push(`ran ${formatDuration(ranMs)}${this.expectation()}`);
     if (back) parts.push(`copied the results back in ${formatDuration(back.ms)}`);
     return `Timing: ${parts.join(", ")}; ${this.elapsed(this.startedAt)} in all.`;
   }

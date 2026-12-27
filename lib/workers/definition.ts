@@ -39,7 +39,7 @@ export const RUN_ON_WORKER_TOOL: RunOnWorkerDefinition = {
     + "runs `command` there at low priority from the copy of `cwd`, streams the output, copies the paths in `results` back into the workspace, and deletes the copy. "
     + "Edits you make to files while it runs are not copied. "
     + "A worker that mirrors this server runs the project at the SAME absolute path (for example /data/home/project) with the same toolchains, $HOME and venvs, so absolute paths in configs and scripts work unchanged; a Cargo `target` directory is kept between runs, so the next build is incremental. The output says when a worker could not do this. "
-    + "The worker is chosen for you (it must match `arch` and have every tool in `tools`; the one with the most free CPU and memory wins). "
+    + "The worker is chosen for you (it must match `arch` and have every tool in `tools`; the one where the job should end first wins). "
     + "If no worker can take the job right now it runs on this server instead and the result says so; pass fallbackLocal=false to wait in the queue for a worker instead. "
     + "If the worker drops out mid-run, Cody runs the job once more elsewhere and tells you exactly what happened. "
     + "The result starts with the exit code and where it ran, then the last 200 lines of output; the whole output is saved to a file whose path is given. "

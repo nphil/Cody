@@ -1,6 +1,7 @@
 /**
- * What Cody learns about memory on its workers and on itself, as pure functions
- * over one small ledger (memory-store.ts keeps it on disk). Nothing here calls
+ * What Cody learns about the jobs it runs and the machines it runs them on:
+ * memory, how long things take, how fast a machine is and where a project was
+ * built last. Pure functions over one small ledger (memory-store.ts keeps it on disk). Nothing here calls
  * a model or a machine: the numbers come from a job's exit marker, the worker
  * check, the live meters and this server's own control group.
  *
@@ -62,7 +63,45 @@ export interface PeakRecord {
 export interface DurationRecord {
   at: number;
   ms: number;
+  /** Where it ran (a machine id, or `local`); absent in what an older version wrote. */
+  machine?: string;
+  /** The project had been built there before, so the run found its caches. */
+  warm?: boolean;
 }
+
+/** One run remembered under its kind of work ({@link JobIdentity}): what a command nobody has run before is judged by. */
+export interface KindRecord {
+  at: number;
+  /** Null when it did not succeed (how long it took says nothing then). */
+  ms: number | null;
+  /** Null when it was not read. */
+  bytes: number | null;
+  machine: string;
+  warm: boolean;
+}
+
+/**
+ * What a job is, for looking up runs like it: the same command in the same
+ * project first, then the same kind of work ("Rust tests", "ios-check") in the
+ * same project, then that kind anywhere. Agents rarely write a command twice.
+ */
+export interface JobIdentity {
+  /** {@link estimateKey}. */
+  key: string;
+  project: string;
+  kind: string;
+}
+
+/** Runs remembered per kind of work, and how many kinds. */
+export const KIND_RUNS = 12;
+export const MAX_KINDS = 400;
+/** A machine has a project's caches for this long after a run there (a worker clears what is untouched for two weeks, sooner on a full disk). */
+export const WARM_MS = 7 * 24 * HOUR_MS;
+export const MAX_WARM_PROJECTS = 300;
+/** How much longer a build takes where the project was never built, until runs of it say better; other work hardly cares. */
+export const COLD_BUILD = 1.8;
+export const COLD_OTHER = 1.1;
+const BUILDS = /rust|cargo|gradle|swift|ios|xcode|\bzig|\bmake|ninja|build|compile/i;
 
 /** A command usually takes the median of its last successful runs, this many of them. */
 export const DURATION_RUNS = 5;
@@ -116,6 +155,12 @@ export interface MemoryLedger {
   peaks: Record<string, PeakRecord[]>;
   /** How long each command's last successful runs took, newest last: how long it usually takes. */
   durations: Record<string, DurationRecord[]>;
+  /** Recent runs per kind of work: `<project>\n<kind>` and `*\n<kind>`, newest last. */
+  kinds: Record<string, KindRecord[]>;
+  /** When each project last ran on each machine. */
+  warm: Record<string, Record<string, number>>;
+  /** The processor time a fixed small task takes on each machine, ms: less is faster (facts.ts measures it). */
+  speeds: Record<string, number>;
   /** Machines put behind the others for now. */
   cooldowns: Record<string, Cooldown>;
   /** Newest last. */
@@ -127,7 +172,7 @@ export interface MemoryLedger {
 }
 
 export function emptyLedger(): MemoryLedger {
-  return { version: 1, peaks: {}, durations: {}, cooldowns: {}, events: [], jobs: {}, seen: {} };
+  return { version: 1, peaks: {}, durations: {}, kinds: {}, warm: {}, speeds: {}, cooldowns: {}, events: [], jobs: {}, seen: {} };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -170,8 +215,30 @@ export function checkLedger(raw: unknown): MemoryLedger | null {
     for (const [key, runs] of Object.entries(raw.durations)) {
       if (!Array.isArray(runs)) continue;
       const good = runs.filter((run): run is DurationRecord => isObject(run) && count(run.at) && count(run.ms));
-      if (good.length > 0) ledger.durations[key] = good.map(({ at, ms }) => ({ at, ms }));
+      if (good.length > 0) {
+        ledger.durations[key] = good.map(({ at, ms, machine, warm }) => ({ at, ms, ...(typeof machine === "string" ? { machine } : {}), ...(typeof warm === "boolean" ? { warm } : {}) }));
+      }
     }
+  }
+  if (isObject(raw.kinds)) {
+    for (const [key, runs] of Object.entries(raw.kinds)) {
+      if (!Array.isArray(runs)) continue;
+      const good = runs.filter(
+        (run): run is KindRecord => isObject(run) && count(run.at) && bytesOrNull(run.ms) && bytesOrNull(run.bytes) && typeof run.machine === "string" && typeof run.warm === "boolean",
+      );
+      if (good.length > 0) ledger.kinds[key] = good.map(({ at, ms, bytes, machine, warm }) => ({ at, ms, bytes, machine, warm }));
+    }
+  }
+  if (isObject(raw.warm)) {
+    for (const [project, places] of Object.entries(raw.warm)) {
+      if (!isObject(places)) continue;
+      const kept: Record<string, number> = {};
+      for (const [place, at] of Object.entries(places)) if (count(at)) kept[place] = at;
+      ledger.warm[project] = kept;
+    }
+  }
+  if (isObject(raw.speeds)) {
+    for (const [machine, ms] of Object.entries(raw.speeds)) if (count(ms) && ms > 0) ledger.speeds[machine] = ms;
   }
   if (isObject(raw.cooldowns)) {
     for (const [machine, cooldown] of Object.entries(raw.cooldowns)) {
@@ -220,6 +287,20 @@ export function pruneLedger(ledger: MemoryLedger, now: number): void {
   }
   timed.sort((a, b) => (b[1].at(-1)?.at ?? 0) - (a[1].at(-1)?.at ?? 0));
   ledger.durations = Object.fromEntries(timed.slice(0, MAX_COMMANDS));
+  const kinds: Array<[string, KindRecord[]]> = [];
+  for (const [key, runs] of Object.entries(ledger.kinds)) {
+    const kept = runs.filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).slice(-KIND_RUNS);
+    if (kept.length > 0) kinds.push([key, kept]);
+  }
+  kinds.sort((a, b) => (b[1].at(-1)?.at ?? 0) - (a[1].at(-1)?.at ?? 0));
+  ledger.kinds = Object.fromEntries(kinds.slice(0, MAX_KINDS));
+  const warm: Array<[string, Record<string, number>, number]> = [];
+  for (const [project, places] of Object.entries(ledger.warm)) {
+    const kept = Object.entries(places).filter(([, at]) => now - at < WARM_MS);
+    if (kept.length > 0) warm.push([project, Object.fromEntries(kept), Math.max(...kept.map(([, at]) => at))]);
+  }
+  warm.sort((a, b) => b[2] - a[2]);
+  ledger.warm = Object.fromEntries(warm.slice(0, MAX_WARM_PROJECTS).map(([project, places]) => [project, places]));
   for (const [machine, cooldown] of Object.entries(ledger.cooldowns)) if (cooldown.until <= now) delete ledger.cooldowns[machine];
   ledger.events = ledger.events.filter((event) => now - event.at < EVENT_MAX_AGE_MS).slice(-MAX_EVENTS);
   const firstHour = Math.floor((now - JOB_WINDOW_MS) / HOUR_MS);
@@ -230,9 +311,74 @@ export function pruneLedger(ledger: MemoryLedger, now: number): void {
 export function usualDurationMs(ledger: MemoryLedger, key: string, now: number): number | null {
   const runs = (ledger.durations[key] ?? []).filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).slice(-DURATION_RUNS);
   if (runs.length === 0) return null;
-  const sorted = runs.map((run) => run.ms).sort((a, b) => a - b);
+  return Math.round(median(runs.map((run) => run.ms)));
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
   const middle = sorted.length >> 1;
-  return Math.round(sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/** The two places a run is remembered under its kind: in its project, and anywhere. */
+function kindKeys(job: JobIdentity): [string, string] {
+  return [`${job.project}\n${job.kind}`, `*\n${job.kind}`];
+}
+
+function kindRuns(ledger: MemoryLedger, key: string, now: number): KindRecord[] {
+  return (ledger.kinds[key] ?? []).filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).slice(-KIND_RUNS);
+}
+
+/** Does the machine still have what an earlier run of the project left there? */
+export function isWarm(ledger: MemoryLedger, project: string, machine: string, now: number): boolean {
+  const at = ledger.warm[project]?.[machine];
+  return at !== undefined && now - at < WARM_MS;
+}
+
+/**
+ * How long the job would run on one machine with enough free cores, ms, from
+ * the closest runs like it; null when there is none. A run elsewhere is
+ * converted with how fast the two machines are, and one that found the
+ * project's caches (or not) with what a cold start costs that kind of work.
+ */
+export function forecastMs(ledger: MemoryLedger, job: JobIdentity, machine: string, now: number): number | null {
+  const exact = (ledger.durations[job.key] ?? []).filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).slice(-DURATION_RUNS);
+  const [inProject, anywhere] = kindKeys(job);
+  const timed = (key: string) => kindRuns(ledger, key, now).filter((run): run is KindRecord & { ms: number } => run.ms !== null);
+  const runs: DurationRecord[] = [exact, timed(inProject), timed(anywhere)].find((list) => list.length > 0) ?? [];
+  if (runs.length === 0) return null;
+  const known = Object.values(ledger.speeds);
+  const speed = (id: string | undefined) => (id !== undefined ? ledger.speeds[id] : undefined) ?? (known.length > 0 ? median(known) : 1);
+  const warm = isWarm(ledger, job.project, machine, now);
+  const cold = BUILDS.test(job.kind) ? COLD_BUILD : COLD_OTHER;
+  const here = runs.filter((run) => run.machine === machine);
+  return Math.round(
+    median(
+      (here.length > 0 ? here : runs).map((run) => {
+        const converted = run.machine === undefined ? run.ms : (run.ms * speed(machine)) / speed(run.machine);
+        return run.warm === undefined || run.warm === warm ? converted : warm ? converted / cold : converted * cold;
+      }),
+    ),
+  );
+}
+
+/** Memory the job will need, bytes: its own last runs with a margin, else the upper end of runs like it; null when there is none. */
+export function forecastBytes(ledger: MemoryLedger, job: JobIdentity, now: number): number | null {
+  const exact = estimateBytes(ledger, job.key, now);
+  if (exact !== null) return exact;
+  for (const key of kindKeys(job)) {
+    const sizes = kindRuns(ledger, key, now).flatMap((run) => (run.bytes !== null ? [run.bytes] : [])).sort((a, b) => a - b);
+    if (sizes.length > 0) return sizes[Math.ceil(sizes.length * 0.75) - 1];
+  }
+  return null;
+}
+
+/** Remember a run that ended by itself under its kind, and that the machine now has the project's caches. */
+export function recordKind(ledger: MemoryLedger, job: JobIdentity, run: { at: number; ms: number | null; bytes: number | null; machine: string }): void {
+  const record: KindRecord = { ...run, warm: isWarm(ledger, job.project, run.machine, run.at) };
+  for (const key of kindKeys(job)) ledger.kinds[key] = [...(ledger.kinds[key] ?? []), record].slice(-KIND_RUNS);
+  if (run.ms !== null) ledger.durations[job.key] = [...(ledger.durations[job.key] ?? []), { at: run.at, ms: run.ms, machine: run.machine, warm: record.warm }].slice(-DURATION_RUNS);
+  (ledger.warm[job.project] ??= {})[run.machine] = run.at;
 }
 
 /** What a command needed lately, with the margin, in bytes; null when it has not run lately (unknown: anything will do). */

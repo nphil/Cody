@@ -1,8 +1,8 @@
 import { gigabytes, localSpareMB, localStrain, type LocalMemory } from "../machines/memory";
 import type { WorkerArch } from "../machines/types";
 import type { PageBoard } from "./page-board";
-import { describeRefusals, place, needsOnCall, wakeTarget } from "./placement";
-import type { ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine } from "./types";
+import { couldTake, describeRefusals, lastResort, needsOnCall, place, wakeTarget } from "./placement";
+import type { PlacementRequest, ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine } from "./types";
 
 /**
  * Who gets which worker, and when. A job asks for a worker ({@link
@@ -11,8 +11,9 @@ import type { ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine 
  * the caller allowed that), "refused" (nothing ever could, or the wait ran
  * out), or "aborted".
  *
- * One dispatcher decides for everybody, in the order jobs asked (first in,
- * first out): a freed slot goes to the oldest job that can use it. It looks at
+ * One dispatcher decides for everybody: a freed slot goes to the oldest job that
+ * can use it, except that chats take turns (a chat with jobs running or waiting
+ * ahead steps back behind one with none, for at most {@link FAIR_WAIT_MS}). It looks at
  * the workers again whenever something changes (a lease ends, a job arrives)
  * and every few seconds while a job waits, because a worker that is only used
  * while idle can open up with nothing of Cody's finishing.
@@ -36,9 +37,15 @@ import type { ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine 
  *
  * A machine on call (lib/workers/page-board.ts) is never looked at unless the
  * workers page says it is ready. When no worker takes a job now with the memory
- * it needs, and the command usually runs a while (or is new), the machine is
+ * it needs, and the command usually runs a while (or is new), or when the job
+ * would end much sooner there, the machine is
  * asked for: the job waits up to {@link WAKE_WAIT_MS} for the page to say ready,
  * then goes on as it would have without it. A free worker meanwhile takes it.
+ *
+ * Memory is promised, not only read: every job Cody has on a worker counts with
+ * what it will need at its peak. A job that fits nowhere for now, but will once
+ * something ends, waits for that ({@link TIGHT_WAIT_MS}, {@link TIGHT_MAX_WAIT_MS})
+ * instead of being started where it would run out of memory.
  */
 
 /** At most this many jobs wait at once; the next one is told to try later. */
@@ -56,7 +63,19 @@ export const METER_FRESH_MS = 6_000;
 /** The free disk space (only a probe reads it) is re-read when older than this. */
 export const DISK_TTL_MS = 60_000;
 /** A job Cody started this recently is not in any reading yet. */
-export const RECENT_LAUNCH_MS = 6_000;
+export const RECENT_LAUNCH_MS = 15_000;
+/** A job whose memory does not fit beside what running jobs will still take waits this long for one to end; then what is free right now decides ... */
+export const TIGHT_WAIT_MS = 4 * 60_000;
+/** ... and after this long it starts wherever the most is left. */
+export const TIGHT_MAX_WAIT_MS = 25 * 60_000;
+/** A job that may run on this server waits at most this long for a worker while this server's own machine is busy. */
+export const HOST_BUSY_WAIT_MS = 5 * 60_000;
+/** Memory a job of unknown size is taken to need, MB. */
+export const UNKNOWN_NEED_MB = 1024;
+/** A job that has waited this long no longer steps back for other chats. */
+export const FAIR_WAIT_MS = 5 * 60_000;
+/** A machine on call that did not come up is not asked again for this long just because it is faster. */
+export const WAKE_RETRY_MS = 15 * 60_000;
 /** A job that could run here waits at most this long for a worker while this server is short of memory. */
 export const LOCAL_WAIT_MS = 60_000;
 /** The most jobs that run on this server at once. */
@@ -125,6 +144,10 @@ export interface AcquireRequest {
   copyMB?: number;
   /** How long the command usually takes; null or absent: never seen. */
   usualMs?: number | null;
+  /** How long the job would run on a machine with cores free for it, ms ({@link PlacementRequest.runMs}). */
+  runMs?(machineId: string): number | null;
+  /** Whose job it is (the chat), so that one with many jobs does not hold up the others. */
+  owner?: string;
 }
 
 export interface WaitingInfo {
@@ -152,7 +175,8 @@ export interface WorkerLease {
 
 export type Acquired =
   /** `caveat`: why the worker is a compromise (memory), in plain words, when it is one. */
-  | { kind: "worker"; lease: WorkerLease; waitedMs: number; freeCores: number; caveat?: string }
+  /** `expected`: how long the job should take there and on the next best worker, when jobs like it have run before. */
+  | { kind: "worker"; lease: WorkerLease; waitedMs: number; freeCores: number; caveat?: string; expected?: { ms: number; next?: { label: string; expectedMs: number } } }
   /** `release`: give this server's slot back when the job ends. Safe to call twice. */
   | { kind: "local"; why: string; waitedMs: number; release(): void }
   | { kind: "refused"; why: string; waitedMs: number }
@@ -173,6 +197,9 @@ interface LeaseRecord {
   machine: WorkerMachine;
   at: number;
   released: boolean;
+  /** The memory the job will need, MB. */
+  needMB: number;
+  owner: string | undefined;
 }
 
 interface CachedProbe {
@@ -192,6 +219,10 @@ export class WorkerScheduler {
   private cancelTick: (() => void) | null = null;
   /** Jobs granted a run on this server that have not given it back. */
   private localRunning = 0;
+  /** When each chat last got a place, for as long as that sets its turn. */
+  private readonly served = new Map<string, number>();
+  /** When each machine on call last failed to come up in time. */
+  private readonly wakeFailed = new Map<string, number>();
 
   constructor(private readonly deps: SchedulerDeps) {}
 
@@ -335,38 +366,47 @@ export class WorkerScheduler {
     return task;
   }
 
-  /** Decide for every queued job, oldest first, with what is known right now. */
+  /**
+   * The waiting jobs in the order they are served: the chat with the fewest jobs running or ahead of this one, then
+   * the one served longest ago, then the oldest job. One that has waited {@link FAIR_WAIT_MS} goes by its age alone.
+   */
+  private turns(now: number): Waiter[] {
+    for (const [owner, at] of this.served) if (now - at >= FAIR_WAIT_MS) this.served.delete(owner);
+    const ahead = new Map<string, number>();
+    for (const set of this.leases.values()) for (const { owner } of set) if (owner !== undefined) ahead.set(owner, (ahead.get(owner) ?? 0) + 1);
+    return this.queue
+      .map((waiter, index) => {
+        const { owner } = waiter.request;
+        const turn = owner === undefined ? 0 : (ahead.get(owner) ?? 0);
+        if (owner !== undefined) ahead.set(owner, turn + 1);
+        const aged = owner === undefined || now - waiter.enqueuedAt >= FAIR_WAIT_MS;
+        return { waiter, index, turn: aged ? 0 : turn, last: aged ? 0 : (this.served.get(owner) ?? 0) };
+      })
+      .sort((a, b) => a.turn - b.turn || a.last - b.last || a.index - b.index)
+      .map(({ waiter }) => waiter);
+  }
+
+  /** Decide for every queued job, in turn, with what is known right now. */
   private pass(): void {
     const now = this.deps.clock.now();
     const machines = this.deps.listWorkers();
     const local = this.deps.memory?.local() ?? null;
-    for (const waiter of [...this.queue]) {
+    for (const waiter of this.turns(now)) {
       if (!this.queue.includes(waiter)) continue;
       const { request } = waiter;
       const waitedMs = now - waiter.enqueuedAt;
       const candidates = this.candidates(machines, now, local);
-      const wanted = {
+      const wanted: PlacementRequest = {
         arch: request.arch,
         tools: request.tools,
         excluded: request.excluded,
         needMB: request.needMB,
         minCapMB: request.minCapMB,
         copyMB: request.copyMB,
+        ...(request.runMs ? { runMs: request.runMs } : {}),
       };
       const placement = place(candidates, wanted);
-
-      // Nothing but a busy server's own worker takes it now with the memory it needs: a machine on call may be worth waking.
-      // A short command waits for an always-on worker instead, unless none of them could ever take it.
-      const worthIt = request.usualMs == null || request.usualMs >= WAKE_MIN_USUAL_MS || needsOnCall(candidates, wanted);
-      const target = worthIt ? wakeTarget(candidates, wanted) : null;
-      if (target && (waiter.waiting || this.queue.filter((other) => other.waiting).length < MAX_QUEUE)) {
-        waiter.wakeSince ??= now;
-        if (now - waiter.wakeSince < WAKE_WAIT_MS) {
-          waiter.waiting = true;
-          this.notify(waiter, `waking ${target.label}`, waitedMs, target.label);
-          continue;
-        }
-      }
+      if (this.wakeFor(waiter, candidates, wanted, now)) continue;
 
       // Running here, if this server may take another job now: the lease is counted at once, so two jobs in one pass cannot both take the last slot.
       const hold: { reason: string | null } = { reason: null };
@@ -376,39 +416,56 @@ export class WorkerScheduler {
         waiter.settle({ kind: "local", why, waitedMs, release: this.takeLocal() });
         return true;
       };
+      /** This server's own machine is busy: a job here would slow every chat. */
+      const hostBusy = candidates.some(lastResort);
 
-      if (placement.kind === "placed") {
-        const machine = machines.find((candidate) => candidate.id === placement.id);
-        if (machine) {
-          const spare = localSpareMB(local);
-          if (placement.tight && request.local && request.needMB && spare !== null && spare >= request.needMB
-            && goLocal(`no worker had the ${gigabytes(request.needMB * 1024 * 1024)} GB of memory this command needed lately free, and this server had ${gigabytes(spare * 1024 * 1024)} GB to spare`)) {
+      let why: string;
+      const machine = placement.kind === "placed" ? machines.find((candidate) => candidate.id === placement.id) : undefined;
+      if (placement.kind === "placed" && machine) {
+        const spare = localSpareMB(local);
+        if (placement.tight && request.local && !hostBusy && request.needMB && spare !== null && spare >= request.needMB
+          && goLocal(`no worker had the ${gigabytes(request.needMB * 1024 * 1024)} GB of memory jobs like this one lately needed to spare, and this server had ${gigabytes(spare * 1024 * 1024)} GB`)) {
+          continue;
+        }
+        const later = placement.tight && waitedMs < (placement.roomNow ? TIGHT_WAIT_MS : TIGHT_MAX_WAIT_MS)
+          ? candidates.find((candidate) => candidate.running > 0 && candidate.healthy && (candidate.onCall === undefined || candidate.onCall === "ready") && couldTake(candidate, wanted))
+          : undefined;
+        if (!later || !request.needMB) {
+          const { expectedMs: expected, next } = placement;
+          waiter.settle({
+            kind: "worker",
+            lease: this.grant(machine, now, request),
+            waitedMs,
+            freeCores: placement.freeCores,
+            ...(placement.caveat ? { caveat: placement.caveat } : {}),
+            ...(expected !== undefined ? { expected: { ms: expected, ...(next ? { next } : {}) } } : {}),
+          });
+          continue;
+        }
+        why = `jobs like this one lately needed about ${gigabytes(request.needMB * 1024 * 1024)} GB of memory, and the jobs already on ${later.label} leave less than that for now`;
+      } else {
+        why = placement.kind === "none" ? describeRefusals(placement.refusals) : placement.kind === "busy" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
+        if (!request.local) {
+          if (placement.kind === "none") {
+            waiter.settle({ kind: "refused", why, waitedMs });
             continue;
           }
-          waiter.settle({ kind: "worker", lease: this.grant(machine, now), waitedMs, freeCores: placement.freeCores, ...(placement.caveat ? { caveat: placement.caveat } : {}) });
-          continue;
-        }
-      }
-      let why = placement.kind === "none" ? describeRefusals(placement.refusals) : placement.kind === "busy" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
-      if (!request.local) {
-        if (placement.kind === "none") {
-          waiter.settle({ kind: "refused", why, waitedMs });
-          continue;
-        }
-      } else {
-        if (placement.kind === "none") {
-          if (goLocal(why)) continue;
         } else {
-          const strain = localStrain(local);
-          if (!strain) {
+          if (placement.kind === "none") {
             if (goLocal(why)) continue;
-          } else if (waitedMs >= LOCAL_WAIT_MS) {
-            if (goLocal(`${why}; ${strain}, so it waited ${Math.round(waitedMs / 1000)} s for a worker first`)) continue;
           } else {
-            why = `${why}; ${strain}, so it waits up to ${Math.round(LOCAL_WAIT_MS / 1000)} s for a worker before running here`;
+            const strain = localStrain(local) ?? (hostBusy ? "this server is busy" : null);
+            const patience = hostBusy ? HOST_BUSY_WAIT_MS : LOCAL_WAIT_MS;
+            if (!strain) {
+              if (goLocal(why)) continue;
+            } else if (waitedMs >= patience) {
+              if (goLocal(`${why}; ${strain}, so it waited ${Math.round(waitedMs / 1000)} s for a worker first`)) continue;
+            } else {
+              why = `${why}; ${strain}, so it waits up to ${Math.round(patience / 1000)} s for a worker before running here`;
+            }
           }
+          if (hold.reason) why = `${why}; ${hold.reason}`;
         }
-        if (hold.reason) why = `${why}; ${hold.reason}`;
       }
       if (!waiter.waiting) {
         const waitingNow = this.queue.filter((other) => other.waiting).length;
@@ -426,6 +483,27 @@ export class WorkerScheduler {
       }
       this.notify(waiter, why, waitedMs);
     }
+  }
+
+  /** Ask for the machine on call when it is worth it for this job, and say so. True: the job waits for it. */
+  private wakeFor(waiter: Waiter, candidates: readonly WorkerCandidate[], wanted: PlacementRequest, now: number): boolean {
+    const target = wakeTarget(candidates, wanted);
+    if (!target) return false;
+    const { machine, faster } = target;
+    const { usualMs } = waiter.request;
+    // A short command waits for an always-on worker instead, unless none of them could ever take it.
+    if (!faster && usualMs != null && usualMs < WAKE_MIN_USUAL_MS && !needsOnCall(candidates, wanted)) return false;
+    // A machine that did not come up lately costs every job the wait for nothing: then only one that needs it asks.
+    if (faster && now - (this.wakeFailed.get(machine.id) ?? -Infinity) < WAKE_RETRY_MS) return false;
+    if (!waiter.waiting && this.queue.filter((other) => other.waiting).length >= MAX_QUEUE) return false;
+    waiter.wakeSince ??= now;
+    if (now - waiter.wakeSince >= WAKE_WAIT_MS) {
+      this.wakeFailed.set(machine.id, now);
+      return false;
+    }
+    waiter.waiting = true;
+    this.notify(waiter, `waking ${machine.label}`, now - waiter.enqueuedAt, machine.label);
+    return true;
   }
 
   /**
@@ -490,6 +568,7 @@ export class WorkerScheduler {
       const cooling = memory?.cooling(machine.id, now) ?? null;
       const ours = [...(this.leases.get(machine.id) ?? [])];
       const onCall = machine.onCall ? (this.deps.page?.onCall(machine.id) ?? "no") : undefined;
+      if (onCall === "ready") this.wakeFailed.delete(machine.id);
       return {
         id: machine.id,
         label: machine.label,
@@ -498,6 +577,7 @@ export class WorkerScheduler {
         // Jobs of other Cody instances show up only in the probe.
         running: Math.max(ours.length, live),
         recentLaunches: ours.filter((record) => now - record.at < RECENT_LAUNCH_MS).length,
+        ...(ours.length > 0 ? { reservedMB: ours.reduce((sum, record) => sum + record.needMB, 0) } : {}),
         load,
         ...(cooling ? { cooling } : {}),
         ...(load?.bootId && local?.bootId === load.bootId ? { sameHost: true } : {}),
@@ -511,14 +591,15 @@ export class WorkerScheduler {
 
   // ── Leases ─────────────────────────────────────────────────────────────────
 
-  private grant(machine: WorkerMachine, now: number): WorkerLease {
-    const record: LeaseRecord = { machine, at: now, released: false };
+  private grant(machine: WorkerMachine, now: number, request: AcquireRequest): WorkerLease {
+    const record: LeaseRecord = { machine, at: now, released: false, needMB: request.needMB ?? UNKNOWN_NEED_MB, owner: request.owner };
     let set = this.leases.get(machine.id);
     if (!set) {
       set = new Set();
       this.leases.set(machine.id, set);
     }
     set.add(record);
+    if (request.owner !== undefined) this.served.set(request.owner, now);
     this.deps.publishJobs(machine.id, set.size);
     return { machine, release: () => this.release(record) };
   }

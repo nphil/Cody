@@ -1,5 +1,5 @@
 import { localSpareMB } from "../machines/memory";
-import { countJobStart, jobNeedMB, jobUsualMs, recordJobDuration, recordJobRun } from "../machines/memory-store";
+import { countJobStart, jobForecastMs, jobNeedMB, jobUsualMs, recordJobEnd, recordJobRun } from "../machines/memory-store";
 import { readLocalMemory } from "../machines/memory-watch";
 import { normalizeWorkerArch, WORKER_TOOL_PATTERN } from "../machines/types";
 import type { WorkerArch } from "../machines/types";
@@ -161,7 +161,8 @@ function liveDeps(): JobDeps {
       countJob: countJobStart,
       localSpareMB: () => localSpareMB(readLocalMemory()),
       usualMs: jobUsualMs,
-      recordDuration: recordJobDuration,
+      forecastMs: jobForecastMs,
+      recordEnd: recordJobEnd,
     },
     page: pageBoard(),
   };

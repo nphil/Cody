@@ -452,7 +452,7 @@ open too.
   change that names the machine it changes, applied to the list as it is now; a
   field left out is left alone. `add` is `{name, destination, worker?, onCall?}`;
   `change` is `{id, name?, destination?, worker?, onCall?}` (`worker` is the "Use as
-  worker" switch, `onCall` "Only when the others are full"; saved facts are dropped when the destination changes); `remove`
+  worker" switch, `onCall` "Only when needed"; saved facts are dropped when the destination changes); `remove`
   is a machine id, and the only way a machine leaves the list. The list itself is
   never sent: a `machines` field (a page loaded before this) or a `change` of an
   id that is gone is `400 machine_unknown`. Answers like `GET`. Anything invalid

@@ -53,14 +53,28 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   (a warning when low), and `workerDiskLow` is pushed once until the worker has twice the floor free again.
 - **Placement** (`placement.ts`, pure). Eligible = known healthy worker of the requested `arch` with every requested
   tool, enough disk (above) and a free slot (`running < slots`), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.
-  Best = not short of memory, then the command's recent memory need fits, then most free cores (idle cores minus a slot's share for each job Cody started in the last 6 s), then fewest
+  Best = not short of memory, then room for the memory the job will need, then where it is expected to END first, then
+  most free cores (idle cores minus a slot's share for each job Cody started in the last 15 s), then fewest
   running jobs, then most free memory, then name. `busy` (would fit once something ends: queue) and `none` (nobody ever
   could: wrong arch, missing tools, down) are different answers. A worker on Cody's own machine (its probe's boot id is
   Cody's: `sameHost`) counts `SAME_HOST_CORES` (2) fewer free cores, so a separate machine wins a near tie: its jobs
   would slow Cody's own chats.
+- **Where a job ends first** (`expectedMs` in `placement.ts`, `forecastMs` in `lib/machines/memory.ts`). Expected time =
+  how long such a job runs on that machine × how few cores are free there (a job wants 6, `WANT_CORES`; at most 6 times as
+  long). The run time comes from the ledger: the same command in the project, else the same KIND of work in the project
+  (`jobKind`: "Rust tests", "ios-check", plus the tools asked for), else that kind anywhere; agents rarely write a command
+  twice. The machine's own runs count alone; runs elsewhere are converted by the machines' speeds (the worker check times
+  a fixed small task in processor time once a week, `<work root>/.speed`) and by whether the project was built there within
+  a week (a cold build counts `COLD_BUILD`, 1.8 times as long), so a project tends to stay where its caches are until
+  that machine is clearly busier. Nothing known: 90 s everywhere, so free cores decide. The result's Timing line says what
+  was expected there and on the next best machine.
+- **Promised memory** (`spareMemoryMB`). Every job Cody has on a worker counts with what it will need at its peak (1 GB when
+  unknown), not with what it holds now: two 6 GB builds asked for in one moment never share a 10 GB machine. A job that
+  fits nowhere for now, but would once something ends, waits: 4 min for full room, then until that much is free at the
+  moment, 25 min at most (`TIGHT_WAIT_MS`, `TIGHT_MAX_WAIT_MS`). One bigger than every machine starts at once where the most is left.
 - **Memory** (`lib/machines/memory.ts` pure, `memory-store.ts` ledger `cody-worker-memory.json` in the agent dir,
   `memory-watch.ts`). Costs no model tokens and nothing while all is well. Each job's peak memory comes back in its exit
-  marker; a command's need (project + command shape) is the biggest of its last 3 runs in 14 days × 1.2, and placement
+  marker; a command's need (project + command shape) is the biggest of its last 3 runs in 14 days × 1.2, else the upper quarter of runs of its kind, and placement
   puts the workers where it fits first, after the ones short of memory have been put behind the calm ones. A worker whose kernel killed a job for lack of memory goes behind the others for
   5 min, one short of it (PSI `some avg10` ≥ 10%) for 2 min. A job killed for memory gets its one rerun only on a machine
   with MORE memory (`minCapMB`); with none, it fails and says so. Memory never refuses a job by itself: it only reorders.
@@ -68,11 +82,11 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   climb): an out-of-memory kill is a line in the recent memory events, passing 90% of the limit sends one `memoryHigh`
   notification naming the biggest processes (again only after it fell under 80%). `GET /api/machines/memory` (any
   signed-in person, like the meters) feeds the Machines panel: jobs per machine in the last 24 h and the week's events.
-- **Queue and fallback** (`scheduler.ts`). One dispatcher per server, first in first out; a freed slot goes to the
-  oldest job that can use it. 16 jobs wait at most, 30 min each. It re-looks every 5 s while anything waits. Knowledge
+- **Queue and fallback** (`scheduler.ts`). One dispatcher per server; a freed slot goes to the oldest job that can use it,
+  except that chats take turns (`turns`: fewest jobs running or ahead, then served longest ago; after 5 min only age counts). 16 jobs wait at most, 30 min each. It re-looks every 5 s while anything waits. Knowledge
   of a worker, newest wins: live meter (6 s fresh), ssh probe (cached 15 s, a failure 30 s, dropped when a job ends
   there), Cody's own job count. `local: true` in the request (the agent allowed `fallbackLocal` and this server has the
-  arch and tools — `localFits`) means "busy" answers "run here" at once; `none` with nothing local fitting is refused
+  arch and tools — `localFits`) means "busy" answers "run here" at once, unless this server's own machine is at 50% CPU or more (then it waits up to 5 min for a worker, `HOST_BUSY_WAIT_MS`); `none` with nothing local fitting is refused
   with every machine's reason in plain words. `fallbackLocal: false` waits in the queue instead. While this server is short
   of memory (85% of its limit), a job that may run here waits up to `LOCAL_WAIT_MS` (60 s) for a worker, then runs here anyway.
   **Local budget** (`LOCAL_JOBS_MAX`, `LOCAL_PRESSURE_WAIT_MS`; pressure from `lib/machines/psi.ts`, injected as `deps.pressure`):
@@ -241,14 +255,16 @@ Cody. With no page set up there is no timer, no request and nothing else changes
   what runs there goes on. A report unanswered for 4 s with no answer for 15 s makes the page gone: every machine on
   call reads `no`, nothing is closed or watched, and everything else is as without a page. A job already on a machine
   keeps running until its own connection says otherwise.
-- **A machine on call** (`onCall: true` on a worker in `cody-machines.json`; "Only when the others are full" under "Use
+- **A machine on call** (`onCall: true` on a worker in `cody-machines.json`; "Only when needed" under "Use
   as worker") may sleep. Unless the page says `ready`, NOTHING connects to it: no probe, no check or Test (409
   `worker_on_call_not_ready`), no meter collector, no disk reading, no cleanup. Sleeping is never an error,
   notification or red dot: its meter state is `standby` (the top bar leaves it out, the panel says asleep, waking, in a
   game or not available), and a check or collector it stops answering once the page no longer calls it ready says
   nothing about it. Sign-in and host-key failures of a ready machine still show.
-- **Placement and waking** (`placement.ts`, `scheduler.ts`). A ready machine on call gets a job only when no always-on
-  worker has room and the memory the command needs. A worker on this server's own machine (`sameHost`) does not count
+- **Placement and waking** (`placement.ts`, `scheduler.ts`). A ready machine on call gets a job when it ends at least 30 s
+  sooner there (`ON_CALL_SAVES_MS`), or when no always-on worker has room, calm and the memory it needs. A sleeping one is
+  woken when the job ends at least 60 s sooner there with 30 s for waking counted (`WAKE_SAVES_MS`, `WAKE_COST_MS`); one that
+  did not come up is not asked again for 15 min for that reason alone. A worker on this server's own machine (`sameHost`) does not count
   while that machine's CPU is at 50% or more (`SAME_HOST_BUSY_PERCENT`): its jobs slow every chat, so it then comes last,
   after the machine on call, which is woken to spare it. When none has and the command usually takes 3 min or more
   (`WAKE_MIN_USUAL_MS`), was never timed, or could never run on any always-on worker (`needsOnCall`: a tool only the machine on call has), and the page says the machine is `asleep` or `waking`, the job reports

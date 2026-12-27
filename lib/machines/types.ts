@@ -32,7 +32,7 @@ export interface MachineConfig {
   destination?: string;
   /** Settings' "Use as worker" switch: Cody may send heavy jobs here. */
   worker?: boolean;
-  /** "Only when the others are full": a machine on call. Cody connects to it only when the workers page says it is ready. */
+  /** "Only when needed": a machine on call. Cody connects to it only when the workers page says it is ready. */
   onCall?: boolean;
   /** What the last good check read from the machine's `/etc/cody-worker.json`;
    * null (or absent) until one succeeded. */

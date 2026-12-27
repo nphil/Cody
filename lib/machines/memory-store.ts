@@ -5,20 +5,22 @@ import {
   checkLedger,
   coolingDown,
   countJob,
-  DURATION_RUNS,
   emptyLedger,
-  estimateBytes,
+  forecastBytes,
+  forecastMs,
   EVENT_MAX_AGE_MS,
   jobsLast24h,
   noteOomCount,
   pruneLedger,
   recordEvent,
+  recordKind,
   recordPeak,
   startCooldown,
   underPressure,
   usualDurationMs,
   type Cooldown,
   type CooldownReason,
+  type JobIdentity,
   type MemoryEvent,
   type MemoryEventDetail,
   type MemoryOverview,
@@ -100,10 +102,23 @@ function coolDown(ledger: MemoryLedger, machine: string, label: string, why: Coo
   if (!job) recordEvent(ledger, { at: now, machine, kind: why, text: words, detail: { what: "cooldown", minutes } });
 }
 
-/** What a command needed lately (with the margin), MB; null when it has not run lately. */
-export function jobNeedMB(key: string, now = Date.now()): number | null {
-  const bytes = peek((ledger) => estimateBytes(ledger, key, now), now);
+/** Memory the job will need, MB, from its own last runs or runs like it; null when there is none. */
+export function jobNeedMB(job: JobIdentity, now = Date.now()): number | null {
+  const bytes = peek((ledger) => forecastBytes(ledger, job, now), now);
   return bytes === null ? null : Math.ceil(bytes / (1024 * 1024));
+}
+
+/** How long the job would run on a machine that has cores free for it, ms; null when nothing like it ran lately. */
+export function jobForecastMs(job: JobIdentity, machine: string, now = Date.now()): number | null {
+  return peek((ledger) => forecastMs(ledger, job, machine, now), now);
+}
+
+/** The processor time the fixed small task took on a machine, ms ({@link MemoryLedger.speeds}). */
+export function noteMachineSpeed(machine: string, ms: number, now = Date.now()): void {
+  if (peek((ledger) => ledger.speeds[machine] === ms, now)) return;
+  mutate((ledger) => {
+    ledger.speeds[machine] = ms;
+  }, now);
 }
 
 /** How long the command usually takes, ms; null when it has not succeeded lately. */
@@ -111,11 +126,9 @@ export function jobUsualMs(key: string, now = Date.now()): number | null {
   return peek((ledger) => usualDurationMs(ledger, key, now), now);
 }
 
-/** A run of the command succeeded after this long. */
-export function recordJobDuration(key: string, ms: number, now = Date.now()): void {
-  mutate((ledger) => {
-    ledger.durations[key] = [...(ledger.durations[key] ?? []), { at: now, ms: Math.round(ms) }].slice(-DURATION_RUNS);
-  }, now);
+/** A run ended by itself: how long it took when it succeeded, and what it needed. */
+export function recordJobEnd(job: JobIdentity, run: { machine: string; ms: number | null; bytes: number | null }, now = Date.now()): void {
+  mutate((ledger) => recordKind(ledger, job, { at: now, machine: run.machine, ms: run.ms === null ? null : Math.round(run.ms), bytes: run.bytes }), now);
 }
 
 /** A run ended. `oom`: the kernel stopped part of it for lack of memory, so the machine cools down and the command counts as needing at least `capBytes`. */

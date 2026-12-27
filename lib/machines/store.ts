@@ -43,7 +43,7 @@ interface StoredMachine {
   destination: string;
   /** Set only for a machine switched on as a worker. */
   worker?: true;
-  /** Set only for a worker on call ("Only when the others are full"). */
+  /** Set only for a worker on call ("Only when needed"). */
   onCall?: true;
   /** The last good reading of the worker's own description; only with `worker`. */
   workerFacts?: WorkerFacts;

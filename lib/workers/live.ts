@@ -1,5 +1,5 @@
 import { setWorkerJobs } from "../machines/jobs";
-import { machineCooldown, noteMachineMemory } from "../machines/memory-store";
+import { machineCooldown, noteMachineMemory, noteMachineSpeed } from "../machines/memory-store";
 import { readLocalMemory } from "../machines/memory-watch";
 import { currentPressureReason } from "../machines/psi";
 import { getMachineStates, notifyMachinesChanged } from "../machines/sampler";
@@ -54,6 +54,7 @@ export function workerScheduler(): WorkerScheduler {
     memory: {
       noteLoad(machine, load, now) {
         noteMachineMemory(machine.id, machine.label, { bootId: load.bootId, oomKills: load.oomKills, pressure: load.pressure }, now);
+        if (load.speedMs !== undefined) noteMachineSpeed(machine.id, load.speedMs, now);
       },
       cooling: (machineId, now) => machineCooldown(machineId, now)?.why ?? null,
       local: () => readLocalMemory(),

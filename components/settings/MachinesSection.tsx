@@ -418,7 +418,7 @@ function MachineRow({ machine, workerCheck, canEdit, sshAvailable, busy, onEdit,
   onRemove: () => void;
   /** Saves the worker switch; resolves true when it was saved. */
   onSetWorker: (on: boolean) => Promise<boolean>;
-  /** Saves "only when the others are full". */
+  /** Saves "only when needed". */
   onSetOnCall: (on: boolean) => void;
 }) {
   const { t } = useI18n();

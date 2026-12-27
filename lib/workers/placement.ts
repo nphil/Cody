@@ -12,16 +12,20 @@ import type { Placement, PlacementRequest, Refusal, WorkerCandidate } from "./ty
  * it says `onlyWhenIdle`) is quiet right now, and (after the job ran out of
  * memory somewhere) has more memory than that machine. A machine the workers
  * page closed takes nothing, and a machine on call only while the page says it
- * is ready, and only when no always-on worker with the memory the command
- * needed can. A worker on this server's own machine competes with every chat,
+ * is ready. A worker on this server's own machine competes with every chat,
  * so while that machine is busy it comes last, after a machine on call too.
- * Among those, in this order: one that is not short of memory and did not just run out of it, one
- * with the memory the command needed lately free, the most free cores (a worker
- * on this server's own machine counts two fewer even while it is calm), the
- * fewest running jobs, the most free memory, then the name, so the same
- * inputs always give the same answer. Memory only orders the choices: when no
- * worker has what the command needed, or every one is short, the best of them
- * still takes the job, and the answer says why it is a compromise.
+ * Among those, in this order: one that is not short of memory and did not just
+ * run out of it, one with room for the memory the job will need (what running
+ * jobs will still take counts as taken), then the one where the job is expected
+ * to END first ({@link expectedMs}: how long such a job runs there, stretched
+ * by how few cores are free), then an always-on machine, the most free cores (a
+ * worker on this server's own machine counts two fewer even while it is calm),
+ * the fewest running jobs, the most free memory, then the name, so the same
+ * inputs always give the same answer. A machine on call has to win clearly:
+ * see {@link ON_CALL_SAVES_MS} and {@link WAKE_SAVES_MS}. Memory only orders
+ * the choices: when no worker has what the job needs, or every one is short,
+ * the best of them still takes the job, and the answer says why it is a
+ * compromise.
  *
  * "Busy" and "none" are different answers: busy means a worker that matches
  * would take the job once something finishes (worth queueing for), none means
@@ -42,6 +46,19 @@ export const MIN_FREE_DISK_MB = 3 * 1024;
 export const MIN_FREE_SYSTEM_MB = 1024;
 /** Docker keeps images and containers on the system disk, so a job that asks for `docker` needs more there. */
 export const MIN_FREE_SYSTEM_DOCKER_MB = 2 * 1024;
+
+/** Cores a job is taken to use: with this many free a machine runs it at full speed. */
+export const WANT_CORES = 6;
+/** However busy a machine is, a job there is not expected to take longer than this many times its usual. */
+export const MAX_SLOWDOWN = 6;
+/** What a job nobody has seen the like of is taken to run. */
+export const DEFAULT_RUN_MS = 90_000;
+/** A machine on call that is up takes a job an always-on worker has room for only when it ends this much sooner. */
+export const ON_CALL_SAVES_MS = 30_000;
+/** Waking one costs about this long ... */
+export const WAKE_COST_MS = 30_000;
+/** ... and is worth it, while an always-on worker has room, only when the job still ends this much sooner. */
+export const WAKE_SAVES_MS = 60_000;
 
 const ON_CALL_REFUSALS = {
   asleep: "it is asleep",
@@ -79,6 +96,31 @@ export function freeMemoryMB(candidate: WorkerCandidate): number | null {
   return underCap === null ? available : Math.min(available, underCap);
 }
 
+/**
+ * Memory a new job can count on, MB: what is free now, and no more than what is
+ * left when every job already there has taken what it will need (a build that
+ * just started holds a fraction of its peak).
+ */
+export function spareMemoryMB(candidate: WorkerCandidate): number | null {
+  const free = freeMemoryMB(candidate);
+  const cap = memoryCapMB(candidate);
+  if (!candidate.reservedMB || cap === null) return free;
+  const unclaimed = Math.max(0, cap - candidate.reservedMB);
+  return free === null ? unclaimed : Math.min(free, unclaimed);
+}
+
+/** How long the job is expected to take on the machine from its start, ms. */
+export function expectedMs(candidate: WorkerCandidate, request: PlacementRequest): number {
+  const free = freeCores(candidate) - (candidate.sameHost ? SAME_HOST_CORES : 0);
+  const slowdown = Math.min(MAX_SLOWDOWN, Math.max(1, WANT_CORES / Math.max(0.5, free)));
+  return (request.runMs?.(candidate.id) ?? DEFAULT_RUN_MS) * slowdown;
+}
+
+/** Expected times this close are the same: a forecast is no better than about a tenth. */
+function timeClass(ms: number): number {
+  return Math.round(Math.log(Math.max(1, ms)) / Math.log(1.1));
+}
+
 /** The most memory a job could ever have on the worker, MB: its own limit when one was read, else its description's. */
 export function memoryCapMB(candidate: WorkerCandidate): number | null {
   return candidate.load?.capMB ?? candidate.facts?.memMB ?? null;
@@ -91,8 +133,8 @@ function megabytes(mb: number): string {
 /** The command's known need fits in the worker's free memory (an unknown need or unknown free memory fits). */
 function fits(candidate: WorkerCandidate, needMB: number | null | undefined): boolean {
   if (!needMB) return true;
-  const free = freeMemoryMB(candidate);
-  return free === null || needMB <= free;
+  const spare = spareMemoryMB(candidate);
+  return spare === null || needMB <= spare;
 }
 
 /** Short of memory now, or it ran out of it (or was short) a few minutes ago. */
@@ -101,7 +143,7 @@ function strained(candidate: WorkerCandidate): boolean {
 }
 
 /** On this server's own machine while that is busy: only when nothing else takes the job. */
-function lastResort(candidate: WorkerCandidate): boolean {
+export function lastResort(candidate: WorkerCandidate): boolean {
   return candidate.sameHost === true && (busyPercent(candidate) ?? 0) >= SAME_HOST_BUSY_PERCENT;
 }
 
@@ -143,8 +185,14 @@ function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refu
   return null;
 }
 
+/** An always-on worker that is a good home for the job now: calm, with room for its memory, and not a busy server's own. */
+function isSteady(candidate: WorkerCandidate, needMB: number | null | undefined): boolean {
+  return candidate.onCall === undefined && !strained(candidate) && fits(candidate, needMB) && !lastResort(candidate);
+}
+
 /** Best first. */
-function compare(a: WorkerCandidate, b: WorkerCandidate, needMB: number | null | undefined): number {
+function compare(a: WorkerCandidate, b: WorkerCandidate, request: PlacementRequest): number {
+  const { needMB } = request;
   // A worker short of memory never beats a calm one, even one with less free than the command needed last time.
   const strain = Number(strained(a)) - Number(strained(b));
   if (strain !== 0) return strain;
@@ -152,6 +200,13 @@ function compare(a: WorkerCandidate, b: WorkerCandidate, needMB: number | null |
   if (fit !== 0) return fit;
   const last = Number(lastResort(a)) - Number(lastResort(b));
   if (last !== 0) return last;
+  if (needMB && !fits(a, needMB)) {
+    // Neither has the room: where the most is left it goes wrong last.
+    const room = (spareMemoryMB(b) ?? 0) - (spareMemoryMB(a) ?? 0);
+    if (room !== 0) return room;
+  }
+  const time = timeClass(expectedMs(a, request)) - timeClass(expectedMs(b, request));
+  if (time !== 0) return time;
   const onCall = Number(a.onCall !== undefined) - Number(b.onCall !== undefined);
   if (onCall !== 0) return onCall;
   const coresA = freeCores(a) - (a.sameHost ? SAME_HOST_CORES : 0);
@@ -173,19 +228,22 @@ export function place(candidates: readonly WorkerCandidate[], request: Placement
     if (refusal) refusals.push(refusal);
     else open.push(candidate);
   }
-  // A machine on call comes after every always-on worker that has room and enough memory, except a busy server's own.
-  const roomy = open.some((candidate) => candidate.onCall === undefined && !lastResort(candidate) && fits(candidate, request.needMB));
-  const [best] = (roomy ? open.filter((candidate) => candidate.onCall === undefined) : [...open]).sort((a, b) => compare(a, b, request.needMB));
+  open.sort((a, b) => compare(a, b, request));
+  let best: WorkerCandidate | undefined = open[0];
+  const steady = open.find((candidate) => isSteady(candidate, request.needMB));
+  if (steady && best?.onCall !== undefined && expectedMs(steady, request) - expectedMs(best, request) < ON_CALL_SAVES_MS) best = steady;
   if (best) {
     const tight = !fits(best, request.needMB);
     const caveats: string[] = [];
     if (tight && request.needMB) {
       const who = open.some((candidate) => fits(candidate, request.needMB)) ? "no worker that was not short of memory" : "no worker";
-      caveats.push(`the last runs of this command needed about ${megabytes(request.needMB)} of memory and ${who} had that much free (${best.label} had ${megabytes(freeMemoryMB(best) ?? 0)})`);
+      caveats.push(`jobs like this one lately needed about ${megabytes(request.needMB)} of memory and ${who} had that much to spare (${best.label} had ${megabytes(spareMemoryMB(best) ?? 0)})`);
     }
     if (strained(best)) {
       caveats.push(`${best.label} ${best.cooling === "oom" ? "ran out of memory a few minutes ago" : "is short of memory"}, and was still the best choice`);
     }
+    const chosen = best;
+    const other = open.find((candidate) => candidate !== chosen);
     return {
       kind: "placed",
       id: best.id,
@@ -193,13 +251,15 @@ export function place(candidates: readonly WorkerCandidate[], request: Placement
       freeCores: freeCores(best),
       ...(caveats.length > 0 ? { caveat: caveats.join("; ") } : {}),
       ...(tight ? { tight: true as const } : {}),
+      ...(tight && request.needMB && (freeMemoryMB(best) ?? 0) >= request.needMB ? { roomNow: true as const } : {}),
+      ...(request.runMs?.(best.id) != null ? { expectedMs: expectedMs(best, request), ...(other ? { next: { label: other.label, expectedMs: expectedMs(other, request) } } : {}) } : {}),
     };
   }
   return { kind: refusals.some((refusal) => refusal.kind === "busy") ? "busy" : "none", refusals };
 }
 
 /** Could the machine take the job once it is up: nothing about it rules the job out. */
-function couldTake(candidate: WorkerCandidate, request: PlacementRequest): boolean {
+export function couldTake(candidate: WorkerCandidate, request: PlacementRequest): boolean {
   const { facts } = candidate;
   if (candidate.closed || request.excluded.has(candidate.id)) return false;
   // Never read yet: it may well fit.
@@ -216,13 +276,20 @@ export function needsOnCall(candidates: readonly WorkerCandidate[], request: Pla
 }
 
 /**
- * The machine on call worth waking for this job, or null: none while a worker
- * takes it now with the memory it needs. A busy server's own worker does not
- * count: it is what the machine on call is woken to spare.
+ * The machine on call worth waking for this job, or null. While a steady
+ * always-on worker has room, only when the job ends much sooner on the sleeping
+ * one, waking included (`faster`). Otherwise the workers that could take it now
+ * are full, short of memory, or a busy server's own, which it is woken to spare.
  */
-export function wakeTarget(candidates: readonly WorkerCandidate[], request: PlacementRequest): WorkerCandidate | null {
-  if (candidates.some((candidate) => !lastResort(candidate) && !refusalFor(candidate, request) && fits(candidate, request.needMB))) return null;
-  return candidates.find((candidate) => (candidate.onCall === "asleep" || candidate.onCall === "waking") && couldTake(candidate, request)) ?? null;
+export function wakeTarget(candidates: readonly WorkerCandidate[], request: PlacementRequest): { machine: WorkerCandidate; faster: boolean } | null {
+  const machine = candidates.find((candidate) => (candidate.onCall === "asleep" || candidate.onCall === "waking") && couldTake(candidate, request));
+  if (!machine) return null;
+  const open = candidates.filter((candidate) => !refusalFor(candidate, request));
+  if (open.some((candidate) => candidate.onCall === "ready" && !strained(candidate) && fits(candidate, request.needMB))) return null;
+  const steady = open.filter((candidate) => isSteady(candidate, request.needMB));
+  if (steady.length === 0) return { machine, faster: false };
+  const soonest = Math.min(...steady.map((candidate) => expectedMs(candidate, request)));
+  return soonest - expectedMs(machine, request) - WAKE_COST_MS >= WAKE_SAVES_MS ? { machine, faster: true } : null;
 }
 
 /** One line per refusal, for a message to the agent or the person. */

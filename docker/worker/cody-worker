@@ -135,7 +135,8 @@ CANDIDATES="node:node nodejs:node npm:npm npx:npx bun:bun yarn:yarn pnpm:pnpm de
 pip:pip3,pip uv:uv rust:rustc cargo:cargo rustc:rustc rustup:rustup cargo-zigbuild:cargo-zigbuild
 cargo-nextest:cargo-nextest sccache:sccache zig:zig go:go golang:go gcc:gcc g++:g++ cc:cc clang:clang make:make
 cmake:cmake ninja:ninja meson:meson pkg-config:pkg-config patchelf:patchelf git:git rg:rg ripgrep:rg ffmpeg:ffmpeg
-ffprobe:ffprobe xvfb:Xvfb xvfb-run:xvfb-run weston:weston chromium:chromium java:java javac:javac gradle:gradle
+ffprobe:ffprobe xvfb:Xvfb xvfb-run:xvfb-run weston:weston chromium:chromium chrome:chromium,google-chrome
+headless-chrome:chromium,google-chrome java:java javac:javac gradle:gradle
 mvn:mvn kotlin:kotlinc dotnet:dotnet swift:swift docker:docker shellcheck:shellcheck qemu:qemu-aarch64-static,qemu-aarch64"
 EXTRA=$(printf '%s\n' ${CODY_WORKER_TOOLS_EXTRA:-} | grep -E '^[A-Za-z0-9._+-]+=/[A-Za-z0-9._+/-]+$' || true)
 probe='CODY_JOB_MAPPED=0
