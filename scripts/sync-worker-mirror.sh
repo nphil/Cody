@@ -27,6 +27,9 @@ step() { echo "=== $(date +%T) $*"; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# Which ~/.cache folders are tools: Cody tidies the others once nothing changed in them for a while (lib/workers/tidy.ts).
+printf '%s\n' toolchains ms-playwright $CACHES > "$tmp/.mirrored"
+step mirrored-list; rs "$@" --checksum "$tmp/.mirrored" "$WORKER:$WORK_ROOT/"
 step cargo-bin;     rs "$@" "$SRC_HOME/.cargo/bin/" "$DEST/.cargo/bin/"
 step rustup;        rs "$@" --exclude=downloads --exclude=tmp --exclude='toolchains/*/share/doc' "$SRC_HOME/.rustup/" "$DEST/.rustup/"
 step local-bin;     rs "$@" --exclude=__pycache__ "$SRC_HOME/.local/bin/" "$DEST/.local/bin/"

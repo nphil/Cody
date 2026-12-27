@@ -9,6 +9,7 @@ import { onCallAway } from "./page-board";
 import { MIN_FREE_DISK_MB, MIN_FREE_SYSTEM_MB } from "./placement";
 import { forgetWorker } from "./scheduler";
 import { describeRemoteFailure, runRemote, sshShell, type RemoteShell } from "./shell";
+import { tidyWorkerWhenDue } from "./tidy";
 import type { ProbeOutcome } from "./types";
 
 /**
@@ -117,6 +118,7 @@ export async function probeAndRecord(machine: { id: string; destination: string;
   const startedAt = Date.now();
   const outcome = await probeMachine(machine.destination);
   recordProbe({ id: machine.id, destination: machine.destination, name: machine.label, onCall: machine.onCall }, outcome, startedAt, Date.now());
+  if (outcome.ok && outcome.load) void tidyWorkerWhenDue({ id: machine.id, destination: machine.destination, name: machine.label }, outcome.load);
   return outcome;
 }
 
@@ -175,7 +177,10 @@ export function checkWorkerMachine(machineId: string): Promise<WorkerCheckResult
   const target = { id: machine.id, destination: machine.destination, name: machine.name, onCall: machine.onCall };
   const startedAt = Date.now();
   const task = probeMachine(target.destination)
-    .then((outcome) => recordProbe(target, outcome, startedAt, Date.now()))
+    .then((outcome) => {
+      if (machine.worker && outcome.ok && outcome.load) void tidyWorkerWhenDue(target, outcome.load);
+      return recordProbe(target, outcome, startedAt, Date.now());
+    })
     .finally(() => checks.delete(machine.id));
   checks.set(machine.id, task);
   return task;

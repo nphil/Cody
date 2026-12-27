@@ -15,11 +15,6 @@ import { DEFAULT_WORK_ROOT, WORKER_FACTS_PATH, type WorkerLoad } from "./types";
  * anything a person or an agent typed. */
 const SAFE_PATH = /^\/[A-Za-z0-9_./-]*$/;
 
-/** Warm build state (`keep/`) and per-chat scratch (`scratch/`) that nothing has touched for this long is deleted. */
-export const CACHE_MAX_AGE_DAYS = 14;
-/** When the work disk is fuller than this, the oldest caches go first, until it is under {@link CACHE_RELIEF_PERCENT}. */
-export const CACHE_PRESSURE_PERCENT = 85;
-export const CACHE_RELIEF_PERCENT = 70;
 /** With less than this free on a system disk of its own (KiB), docker's leftovers there are cleared. */
 export const SYSTEM_PRUNE_KB = 4 * 1024 * 1024;
 const MIB = 1024 * 1024;
@@ -33,10 +28,7 @@ const MIB = 1024 * 1024;
  * - `@FACTS` the file; `@ROOT` `yes`/`no`: the work root is a writable
  *   directory; `@JOBS` how many job directories have a live process (it also
  *   removes the ones a crash left behind, untouched for two hours and not
- *   running (`<job>-ext` belongs to its job and lives as long as it), and
- *   tidies the warm caches jobs leave under `keep/` and
- *   `scratch/`: anything untouched for two weeks, and the oldest first when
- *   the disk is over 85% full; a cache used in the last hour is never taken;
+ *   running (`<job>-ext` belongs to its job and lives as long as it);
  *   and it ends processes of jobs whose directory is already gone);
  *   `@MEM` the machine's boot id and its control group's memory (in use,
  *   limit, droppable cache, out-of-memory kills so far, how much of the
@@ -46,15 +38,12 @@ const MIB = 1024 * 1024;
  *   still read.
  */
 export function buildWorkerCheckCommand(
-  options: { factsPath?: string; workRoot?: string; cachePressure?: number; cacheRelief?: number; systemPruneKB?: number } = {},
+  options: { factsPath?: string; workRoot?: string; systemPruneKB?: number } = {},
 ): string {
   const factsPath = options.factsPath ?? WORKER_FACTS_PATH;
   const workRoot = options.workRoot ?? DEFAULT_WORK_ROOT;
-  const pressure = options.cachePressure ?? CACHE_PRESSURE_PERCENT;
-  const relief = options.cacheRelief ?? CACHE_RELIEF_PERCENT;
   const systemPruneKB = options.systemPruneKB ?? SYSTEM_PRUNE_KB;
   if (!SAFE_PATH.test(factsPath) || !SAFE_PATH.test(workRoot)) throw new Error("Refusing to build a worker check around an unsafe path");
-  if (![pressure, relief].every((value) => Number.isInteger(value) && value >= 0 && value <= 100)) throw new Error("Refusing a cache threshold outside 0-100");
   const script = [
     `F=${factsPath}`,
     `R=${workRoot}`,
@@ -69,12 +58,6 @@ export function buildWorkerCheckCommand(
     "echo $n",
     // A job whose directory is gone has ended, however it ended: whatever still runs of it is a leftover.
     'grep -aoHs "CODY_JOB_DIR=[^[:cntrl:]]*" /proc/[0-9]*/environ 2>/dev/null | while IFS=: read f v; do [ -d "${v#*=}" ] && continue; f=${f#/proc/}; kill -KILL "${f%/environ}" 2>/dev/null; done',
-    `for d in "$R"/keep/* "$R"/scratch/*; do [ -d "$d" ] || continue; [ -n "$(find "$d" -maxdepth 0 -mtime +${CACHE_MAX_AGE_DAYS} 2>/dev/null)" ] && wipe "$d"; done`,
-    'u=$(df -P "$R" 2>/dev/null | tail -n 1); u=${u%%%*}; u=${u##* }',
-    `if [ "\${u:-0}" -gt ${pressure} ] 2>/dev/null; then for d in $(ls -1dtr "$R"/keep/* "$R"/scratch/* 2>/dev/null); do `
-    + '[ -n "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue; wipe "$d"; '
-    + 'u=$(df -P "$R" 2>/dev/null | tail -n 1); u=${u%%%*}; u=${u##* }; '
-    + `[ "\${u:-100}" -le ${relief} ] && break; done; fi`,
     // A system disk of its own (docker's images live there, whatever its data folder is): its free space, and docker's
     // leftovers go in the background when it runs short: containers of yesterday, build cache, untagged images.
     'y=; if [ "$(df -P / 2>/dev/null | tail -n 1 | cut -d" " -f1)" = "$(df -P "$R" 2>/dev/null | tail -n 1 | cut -d" " -f1)" ]; then :; else y=$(df -Pk / 2>/dev/null | tail -n 1 | { read d t u a x; echo "$a"; }); fi',

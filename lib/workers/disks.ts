@@ -8,10 +8,8 @@ import { DEFAULT_WORK_ROOT } from "./types";
 /**
  * The workers' disks for Settings › Storage › Machines: how full they are, how
  * much of what they hold finished jobs left behind, and a clear for exactly
- * that. The check that runs every minute (facts.ts) already removes dead jobs
- * after two hours and caches after two weeks, or sooner when the disk fills up;
- * this is the same clean-up on request, for everything nothing used in the last
- * hour.
+ * that. Cody also tidies by itself (tidy.ts); this clears at once everything
+ * nothing used in the last hour.
  */
 
 const SAFE_PATH = /^\/[A-Za-z0-9_./-]*$/;

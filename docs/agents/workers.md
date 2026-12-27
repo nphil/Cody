@@ -36,12 +36,21 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   an ssh reason), worded in the browser (`machines.worker.problem.*`). `POST /api/machines/worker-check {id}` (admin)
   backs the "Check worker" button (at most 2 checks at once, `429 worker_check_busy`); `startWorkerMonitor` checks every
   worker each 60 s while at least one `GET /api/machines/stream` is open (the last viewer leaving stops it).
-- **Housekeeping on the worker** (the same check script, so nothing runs on a schedule of its own). Besides crashed `j-*` jobs it deletes
-  the kept Cargo `target` dirs (`<work root>/keep/*`) and per-chat scratch (`<work root>/scratch/*`) untouched for 14 days, and when the
-  work root's disk is over 85% full it deletes the oldest of those first (never one used in the last hour) until it is at or under 70%
-  (`CACHE_MAX_AGE_DAYS`, `CACHE_PRESSURE_PERCENT`, `CACHE_RELIEF_PERCENT` in `facts.ts`). Jobs that ran docker with bind
+- **Housekeeping on the worker** (the same check script): crashed `j-*` jobs. Jobs that ran docker with bind
   mounts leave root-owned files the ssh user cannot delete: where the worker has docker, `wipe` (`WIPE_FUNCTION` in
   `remote.ts`, also used by a job's own cleanup) empties them with a throwaway container from an image already there.
+- **Tidying a worker's disk** (`tidy.ts`). After a good check of a worker (monitor, "Check" button, the scheduler's look
+  before a job) `tidyWorkerWhenDue` runs one low-priority script there: every 6 h, every 30 min while space is short, 10 min
+  later when a chat that holds too much was at work. "Short" = 70% used and under 40 GB free; it goes on to 60%; "nearly
+  gone" = 85%. In order: (1) a chat's scratch ENTRY BY ENTRY (a busy chat never leaves its folder alone; one had 51 GB of
+  build folders less than a day old): unchanged for 24 h, 3 h in a chat over 10 GB, 1 h when short, never while a process of
+  that chat runs (its scratch path in `/proc/*/environ`); (2) `~/.cache` folders jobs made in a mirrored home: 14 days, 3 days
+  when short; (3) `keep/*`: 14 days, 12 h when short, 1 h when nearly gone and nothing runs; (4) package downloads (`DOWNLOADS`,
+  each removed whole): 14 days, or when nearly gone; (5) docker build data over 5 GB. 2 and 4 only while no job runs.
+  "Unchanged" is the change time (`find -cmin`) of everything inside. **Never touched:** tools. `<work root>/.mirrored` lists the
+  mirrored `~/.cache` folders (the mirror script writes it from `CACHES`); no list = rule 2 does nothing, so a tool put into a
+  worker's `~/.cache` by hand must be added to `CACHES`. A home on another filesystem is the server's own (a worker beside Cody)
+  and is never looked at.
 - **System disk.** Where `/` is another disk than the work root's, the check reads that one too (`systemFreeMB`). Docker 29
   keeps images and containers in containerd's folder on `/`, whatever its own data folder is, so that disk can fill up while
   the work disk has room, and then nothing starts. Below `MIN_FREE_SYSTEM_MB` (1 GB; 2 GB for a job that lists `docker` in
