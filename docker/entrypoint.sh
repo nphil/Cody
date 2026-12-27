@@ -477,7 +477,9 @@ unset _node _nodes _r _rank _shell _vendor _why _missing _sys CODY_GPU_VENDOR CO
 _install_packages() {
   local p missing="" try
   for p in ${CODY_PACKAGES}; do
-    [[ "$p" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || { echo "[Cody] packages: '$p' is not a package name — skipped"; continue; }
+    case "$p" in
+      [!a-z0-9]* | *[!a-z0-9.+-]*) echo "[Cody] packages: '$p' is not a package name — skipped"; continue ;;
+    esac
     dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing="$missing $p"
   done
   [ -n "$missing" ] || return 0
