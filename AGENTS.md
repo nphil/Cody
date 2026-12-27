@@ -279,7 +279,8 @@ lib/
   preview-url.ts  loopback preview URL normalize/extract/probe
   preview-autoopen.ts  when a mentioned URL auto-opens Preview
   app-panels.ts, app-panels-store.ts  registered app panels: validator; `<agent dir>/cody-app-panels.json`
-  app-panel-bridge.ts, app-panel-autoopen.ts  iframe message validator; tool-result link opens its panel
+  app-panel-bridge.ts, app-panel-autoopen.ts  iframe message validator; a result's `Viewer: <address>` line opens its panel
+  panel-focus.ts  each chat's own Preview/app tab; a missed display request
   preview-screenshot.ts  server-side Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot/read_app_logs/forge: one definition + handler for omp AND the ACP bridge
   browser-host-calls.ts  one pending-call table for open_url/notify/open_file: omp's wrapper and every ACP session use it
@@ -666,7 +667,8 @@ Details: docs/agents/display-preview.md
 ### App panels (`lib/app-panels*.ts`, `components/AppPanel.tsx`)
 - An admin registers a web app; it is a right-panel tab. Its exact origin joins CSP `frame-src` ONLY, never `connect-src`.
 - A bridge message counts only from that iframe AND that origin; `compose` fills the message box, never sends.
-- Auto-open: only LIVE tool results (`message_end`), never history or replay; same address never reopens.
+- Auto-open: only LIVE tool results (`message_end`), never history or replay; same address never reopens. Only a line `Viewer: <address>` counts: an address merely mentioned put the app over Preview.
+- Preview and app tabs belong to a chat (`lib/panel-focus.ts`): switching chats selects its own; a display request missed while the phone slept selects Preview once, never opens the panel.
 Details: docs/agents/display-preview.md
 
 ### Preview screenshots (`lib/preview-screenshot.ts`)

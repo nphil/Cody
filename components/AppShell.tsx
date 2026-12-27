@@ -59,6 +59,7 @@ import { STORAGE_KEYS } from "@/lib/storage-keys";
 import { AppPanel, type AppPanelTarget } from "./AppPanel";
 import { APP_PANELS_ROUTE, type AppPanelIcon, type AppPanelsPayload } from "@/lib/app-panels";
 import { createAppPanelAutoOpener } from "@/lib/app-panel-autoopen";
+import { createChatPanels, isChatPanelTab } from "@/lib/panel-focus";
 import { useSettingsRoute } from "@/hooks/useSettingsData";
 import { useTheme } from "@/hooks/useTheme";
 import { createPreviewAutoOpener, type PreviewAutoOpener } from "@/lib/preview-autoopen";
@@ -651,11 +652,24 @@ export function AppShell() {
   const [rightPanelMode, setRightPanelModeState] = useState<WorkspacePanelId>("file");
   // file + terminal always mount (pre-existing behavior); the rest join on first activation.
   const [mountedPanels, setMountedPanels] = useState<ReadonlySet<WorkspacePanelId>>(() => new Set(["file", "terminal", "devices"]));
-  const setRightPanelMode = useCallback((mode: WorkspacePanelId) => {
+  const rightPanelModeRef = useRef<WorkspacePanelId>("file");
+  const showRightPanelTab = useCallback((mode: WorkspacePanelId) => {
+    rightPanelModeRef.current = mode;
     setRightPanelModeState(mode);
     setMountedPanels((prev) => (prev.has(mode) ? prev : new Set([...prev, mode])));
-    try { localStorage.setItem(STORAGE_KEYS.workspacePanel, mode); } catch { /* storage may be unavailable */ }
   }, []);
+  // Preview and the registered apps belong to a chat: each keeps the one it showed last.
+  const [chatPanels] = useState(() => createChatPanels({
+    read: () => localStorage.getItem(STORAGE_KEYS.chatPanels),
+    write: (value) => localStorage.setItem(STORAGE_KEYS.chatPanels, value),
+  }));
+  const selectedSessionIdRef = useRef<string | null>(null);
+  selectedSessionIdRef.current = selectedSession?.id ?? null;
+  const setRightPanelMode = useCallback((mode: WorkspacePanelId) => {
+    showRightPanelTab(mode);
+    try { localStorage.setItem(STORAGE_KEYS.workspacePanel, mode); } catch { /* storage may be unavailable */ }
+    if (selectedSessionIdRef.current && isChatPanelTab(mode)) chatPanels.note(selectedSessionIdRef.current, mode);
+  }, [chatPanels, showRightPanelTab]);
   // Side questions (`/btw`) are asked about the main chat and shown in the Side
   // Bar tab. The chat publishes its state on this bridge and the Side Bar reads
   // it there, so a streaming answer never re-renders AppShell. A `/btw` typed in
@@ -669,29 +683,41 @@ export function AppShell() {
     // On mobile the workspace panel is full-screen; close the drawer so it shows.
     if (isMobile) setSidebarOpen(false);
   }, [isMobile, setRightPanelMode]);
-  const handleLiveDisplayRequest = useCallback((request: DisplayRequestV1) => {
-    // A live request marks its (session, url) pair handled so follow-up prose
+  const handleDisplayRequest = useCallback((request: DisplayRequestV1, live: boolean) => {
+    const chat = selectedSessionIdRef.current ?? request.sessionId;
+    // A phone that slept through the request, or a page that showed another
+    // chat, learns of it on connecting. It then selects the tab, once: the panel
+    // would otherwise open on whatever was used last. It opens nothing.
+    if (!live && !chatPanels.isMissed(chat, request.id)) return;
+    chatPanels.note(chat, "preview", request.id);
+    // The request marks its (session, url) pair handled so follow-up prose
     // mentions of the same URL do not re-open a panel the user closed.
     if (request.source.kind === "web") {
       previewAutoOpenerRef.current?.markHandled(normalizePreviewUrl(request.source.url) ?? request.source.url, request.sessionId);
     }
     setRightPanelMode("preview");
+    if (!live) return;
     setRightPanelOpen(true);
     // On mobile the workspace panel is full-screen; close the drawer so it shows.
     if (isMobile) setSidebarOpen(false);
-  }, [isMobile, setRightPanelMode]);
-  const displayRequest = useDisplayRequests(selectedSession?.id ?? null, handleLiveDisplayRequest);
+  }, [chatPanels, isMobile, setRightPanelMode]);
+  const displayRequest = useDisplayRequests(selectedSession?.id ?? null, handleDisplayRequest);
   useNotificationPresence(selectedSession?.id ?? null);
   // Restore the last-used tool after mount (localStorage is unavailable during SSR).
   useEffect(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.workspacePanel);
-      if (isWorkspacePanelId(stored) && stored !== "file") {
-        setRightPanelModeState(stored);
-        setMountedPanels((prev) => (prev.has(stored) ? prev : new Set([...prev, stored])));
-      }
+      if (isWorkspacePanelId(stored) && stored !== "file") showRightPanelTab(stored);
     } catch { /* storage may be unavailable */ }
-  }, []);
+  }, [showRightPanelTab]);
+  // Another chat: its own Preview or app instead of the previous chat's. A tool
+  // that belongs to the person (Files, Git, Terminal, …) stays.
+  const selectedChatId = selectedSession?.id ?? null;
+  useEffect(() => {
+    if (!selectedChatId || !isChatPanelTab(rightPanelModeRef.current)) return;
+    const own = chatPanels.tabFor(selectedChatId);
+    if (own && own !== rightPanelModeRef.current) showRightPanelTab(own);
+  }, [chatPanels, selectedChatId, showRightPanelTab]);
 
   // Tab badges + workspace git identity (branch/repo root for the Info panel).
   const [gitBadgeCount, setGitBadgeCount] = useState<number | null>(null);
@@ -1184,7 +1210,7 @@ export function AppShell() {
     setRightPanelOpen(true);
     // On mobile the workspace panel is full-screen; close the drawer so it shows.
     if (isMobile) setSidebarOpen(false);
-    const sid = sessionId ?? previewSessionIdRef.current;
+    const sid = sessionId ?? selectedSessionIdRef.current;
     if (!sid) return;
     void fetch(`/api/agent/${encodeURIComponent(sid)}/display`, {
       method: "POST",
@@ -1197,8 +1223,6 @@ export function AppShell() {
   // probes asynchronously, so it must never close over a stale render.
   const openPreviewPanelRef = useRef(openPreviewPanel);
   openPreviewPanelRef.current = openPreviewPanel;
-  const previewSessionIdRef = useRef<string | null>(null);
-  previewSessionIdRef.current = selectedSession?.id ?? null;
 
   const previewAutoOpenerRef = useRef<PreviewAutoOpener | null>(null);
   if (previewAutoOpenerRef.current === null) {
@@ -1209,7 +1233,7 @@ export function AppShell() {
       // creating its session, the shell's selected id briefly lags the id
       // the chat hook already reports.
       isSessionActive: (sessionId) =>
-        sessionId === null || previewSessionIdRef.current === null || previewSessionIdRef.current === sessionId,
+        sessionId === null || selectedSessionIdRef.current === null || selectedSessionIdRef.current === sessionId,
     });
   }
 

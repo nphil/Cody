@@ -69,6 +69,9 @@ export const STORAGE_KEYS = {
   soundEnabled: "cody:sound-enabled",
   /** Selected right-panel tool (files / git / terminal / preview / tasks / info). */
   workspacePanel: "cody:workspace-panel",
+  /** Per chat: the Preview or app tab it showed last and the last display
+   * request shown on this device (lib/panel-focus.ts). */
+  chatPanels: "cody:chat-panels",
   /** Git panel changed-file presentation ("list" | "tree"). */
   gitFileView: "cody:git-file-view",
   /** Right workspace panel width in pixels (unset = CSS default). */

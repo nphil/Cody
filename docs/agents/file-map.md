@@ -481,7 +481,8 @@ lib/
   app-panels.ts        registered app panels: types and the one entry validator (browser-safe)
   app-panels-store.ts  `<agent dir>/cody-app-panels.json` (also read by the CSP)
   app-panel-bridge.ts  validator for what an app panel's iframe may post (compose, ready, title)
-  app-panel-autoopen.ts  a live tool result linking a registered app opens its panel
+  app-panel-autoopen.ts  a live tool result with a `Viewer: <address>` line of a registered app opens its panel
+  panel-focus.ts  which Preview or app tab each chat shows, and which display request this device missed
   preview-screenshot.ts server-side headless-Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot, read_app_logs and forge: ONE definition + handler each, used by omp's host tools AND the ACP bridge (via /api/internal/server-tools)
   browser-host-calls.ts  pending table + round trip for open_url/notify/open_file (BrowserHostCalls): omp's wrapper and every AcpEngineSession share it

@@ -56,12 +56,12 @@ test("Statistics reads again on a wake without forcing the server's re-scan", ()
   assert.doesNotMatch(statistics, /usePageWake\(refresh\)/);
 });
 
-test("the display stream is a self-healing stream that opens again on a wake, and a wake never replays the live handler", () => {
+test("the display stream is a self-healing stream that opens again on a wake, and says which request is not live", () => {
   assert.doesNotMatch(display, /new EventSource/);
   assert.match(display, /openLiveStream\(\{/);
   assert.match(display, /usePageWake\(\(\) => streamRef\.current\?\.reopen\(\)\);/);
-  // The greeting of a new connection is a snapshot; only a live `request` event runs the handler.
-  assert.match(display, /if \(event\.type === "request" && event\.request\) liveHandler\.current\(event\.request\);/);
+  // The greeting of a new connection is a snapshot; only a `request` event is live and may open the panel.
+  assert.match(display, /handler\.current\(event\.request, event\.type === "request"\);/);
   // The bus is quiet until the agent publishes something: no silence limit.
   assert.doesNotMatch(display, /silenceLimitMs/);
 });

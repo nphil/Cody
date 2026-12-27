@@ -5,10 +5,15 @@ import { usePageWake } from "@/hooks/usePageWake";
 import { openLiveStream, type LiveStream } from "@/lib/live-stream";
 import type { DisplayBusEvent, DisplayRequestV1 } from "@/lib/display/types";
 
-export function useDisplayRequests(sessionId: string | null, onLiveRequest: (request: DisplayRequestV1) => void): DisplayRequestV1 | null {
+/**
+ * The chat's display request, and `onRequest` for each one that arrives. `live`
+ * is false for the current request a new connection is greeted with: old, or
+ * published while this page slept or showed another chat.
+ */
+export function useDisplayRequests(sessionId: string | null, onRequest: (request: DisplayRequestV1, live: boolean) => void): DisplayRequestV1 | null {
   const [request, setRequest] = useState<DisplayRequestV1 | null>(null);
-  const liveHandler = useRef(onLiveRequest);
-  liveHandler.current = onLiveRequest;
+  const handler = useRef(onRequest);
+  handler.current = onRequest;
   const streamRef = useRef<LiveStream | null>(null);
 
   useEffect(() => {
@@ -22,7 +27,7 @@ export function useDisplayRequests(sessionId: string | null, onLiveRequest: (req
           const event = JSON.parse(message.data) as DisplayBusEvent;
           if ((event.type !== "snapshot" && event.type !== "request") || !("request" in event)) return;
           setRequest(event.request);
-          if (event.type === "request" && event.request) liveHandler.current(event.request);
+          if (event.request) handler.current(event.request, event.type === "request");
         } catch { /* malformed/reconnect frames are ignored */ }
       },
     });
@@ -34,8 +39,8 @@ export function useDisplayRequests(sessionId: string | null, onLiveRequest: (req
   }, [sessionId]);
 
   // A page that slept holds this stream open on paper only. A new connection
-  // is greeted with the current request (a snapshot, which never re-runs the
-  // live handler, so waking does not re-open the panel).
+  // is greeted with the current request (a snapshot, so not live: waking never
+  // opens the panel over the chat).
   usePageWake(() => streamRef.current?.reopen());
 
   return request;

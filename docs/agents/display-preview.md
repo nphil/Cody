@@ -32,6 +32,14 @@ Sections in this file:
   the latest `DisplayRequestV1` from `useDisplayRequests` (SSE snapshot + live
   events), and a live event both opens the panel and marks the (session, url)
   pair handled for the auto-opener.
+- A request can be missed: iOS cuts the stream of a page in the background, and
+  a page listens only to the open chat. It then arrives as the snapshot of the
+  next connection. `lib/panel-focus.ts` remembers per chat, on this device, the
+  last request shown; a snapshot with another one selects the Preview tab once
+  and opens nothing (a panel must not pop over the chat on wake).
+- Preview and app tabs belong to a chat, the other tools to the person. Moving
+  to another chat while Preview or an app is selected selects that chat's own
+  last one; Files, Git, Terminal and the rest stay selected.
 - Host tools exist only on omp's rpc-ui protocol; every other engine gets the
   assistant-text detection path here, plus the bundled display MCP server (see
   `lib/display/` below) — as `--mcp-config` on a per-turn CLI's argv, or as an
@@ -73,9 +81,11 @@ may be any http(s) host.
   png/jpeg/webp images of ≤ 4 MB each. `compose` inserts the text and attaches
   the images in the message box, focuses it, and never sends; on a phone the
   panel gives way to the chat.
-- **Auto-open** (`lib/app-panel-autoopen.ts`): a finished tool result whose text
-  holds a URL on a registered origin opens that app at that URL (the last such
-  URL). Fed from the non-replayed `message_end` of a `toolResult` in
+- **Auto-open** (`lib/app-panel-autoopen.ts`): a finished tool result with a line
+  of its own `Viewer: <address on the registered origin>` opens that app there
+  (the last such line). An app's tools end their answer with that line. An
+  address anywhere else opens nothing: reading a file that names the app used to
+  put it over the person's Preview. Fed from the non-replayed `message_end` of a `toolResult` in
   `useAgentSession`, which every engine emits (an ACP `tool_execution_end` has
   no result text), so history and reconnect replay never open anything. Per
   chat and app the same address opens once: closing the panel is respected.

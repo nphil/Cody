@@ -1,25 +1,29 @@
-// When a tool result points at a registered app, its panel opens on that page.
+// When a tool result shows a page of a registered app, its panel opens there.
 // Pure and browser-safe. The caller feeds it LIVE tool results of the open chat
 // only, never history or a reconnect replay.
 import { appPanelOrigin, type AppPanel } from "./app-panels";
 
-const URL_PATTERN = /https?:\/\/[^\s<>"'`\\|]+/g;
-/** A result's tail is what names the page (a "Viewer: …" last line); a huge one is not scanned whole. */
+/**
+ * The app says so itself, on a line of its own: `Viewer: <address>`. An address
+ * that merely occurs in a result (a file that was read, a list of services)
+ * opened the app over the person's Preview.
+ */
+const VIEWER_LINE = /^[ \t]*Viewer:[ \t]+(https?:\/\/[^\s<>"'`\\|]+)[ \t\r]*$/gm;
+/** The line stands at the end of an answer; a huge result is not scanned whole. */
 const MAX_SCAN = 100_000;
 const MAX_REMEMBERED = 256;
 
-/** The last address in `text` that belongs to a registered app. */
+/** The page the last `Viewer:` line of a registered app names. */
 export function findAppPanelUrl(text: string, panels: readonly AppPanel[]): { panelId: string; url: string } | null {
-  if (panels.length === 0 || !text.includes("://")) return null;
+  if (panels.length === 0 || !text.includes("Viewer:")) return null;
   const byOrigin = new Map(panels.map((panel) => [appPanelOrigin(panel.url), panel.id]));
-  const matches = text.slice(-MAX_SCAN).match(URL_PATTERN) ?? [];
-  for (let index = matches.length - 1; index >= 0; index -= 1) {
-    const raw = matches[index].replace(/[.,;:!?)\]}*_]+$/, "");
+  let found: { panelId: string; url: string } | null = null;
+  for (const [, raw] of text.slice(-MAX_SCAN).matchAll(VIEWER_LINE)) {
     const origin = appPanelOrigin(raw);
     const panelId = origin === null ? undefined : byOrigin.get(origin);
-    if (panelId !== undefined) return { panelId, url: new URL(raw).href };
+    if (panelId !== undefined) found = { panelId, url: new URL(raw).href };
   }
-  return null;
+  return found;
 }
 
 /**
