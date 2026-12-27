@@ -131,11 +131,11 @@ export function recordJobEnd(job: JobIdentity, run: { machine: string; ms: numbe
   mutate((ledger) => recordKind(ledger, job, { at: now, machine: run.machine, ms: run.ms === null ? null : Math.round(run.ms), bytes: run.bytes }), now);
 }
 
-/** A run ended. `oom`: the kernel stopped part of it for lack of memory, so the machine cools down and the command counts as needing at least `capBytes`. */
-export function recordJobRun(run: { key: string; machine: string; label: string; peakBytes: number | null; oom: boolean; capBytes: number | null; text?: string }, now = Date.now()): void {
+/** A run ended. `oom`: the kernel stopped part of it for lack of memory, so the machine cools down and the command counts as needing at least `capBytes`, unless it `shared` the machine with other jobs (then only what it held itself says anything). */
+export function recordJobRun(run: { key: string; machine: string; label: string; peakBytes: number | null; oom: boolean; capBytes: number | null; shared?: boolean; text?: string }, now = Date.now()): void {
   if (run.peakBytes === null && !run.oom) return;
   mutate((ledger) => {
-    recordPeak(ledger, run.key, { at: now, bytes: run.peakBytes, machine: run.machine, oom: run.oom, capBytes: run.capBytes });
+    recordPeak(ledger, run.key, { at: now, bytes: run.peakBytes, machine: run.machine, oom: run.oom, capBytes: run.shared && run.peakBytes ? null : run.capBytes });
     if (!run.oom) return;
     const job = run.text ? { text: run.text, detail: { what: "job" as const, capBytes: run.capBytes, peakBytes: run.peakBytes } } : undefined;
     if (run.machine !== "local") coolDown(ledger, run.machine, run.label, "oom", now, job);

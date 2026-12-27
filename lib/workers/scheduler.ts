@@ -46,6 +46,9 @@ import type { PlacementRequest, ProbeOutcome, Refusal, WorkerCandidate, WorkerLo
  * what it will need at its peak. A job that fits nowhere for now, but will once
  * something ends, waits for that ({@link TIGHT_WAIT_MS}, {@link TIGHT_MAX_WAIT_MS})
  * instead of being started where it would run out of memory.
+ *
+ * A busy server is the last choice also for the worker beside Cody: a job waits
+ * up to {@link HOST_BUSY_WAIT_MS} for a place on another machine that is full now.
  */
 
 /** At most this many jobs wait at once; the next one is told to try later. */
@@ -68,7 +71,7 @@ export const RECENT_LAUNCH_MS = 15_000;
 export const TIGHT_WAIT_MS = 4 * 60_000;
 /** ... and after this long it starts wherever the most is left. */
 export const TIGHT_MAX_WAIT_MS = 25 * 60_000;
-/** A job that may run on this server waits at most this long for a worker while this server's own machine is busy. */
+/** While this server's own machine is busy, a job waits at most this long for another one before it runs here or on the worker beside Cody. */
 export const HOST_BUSY_WAIT_MS = 5 * 60_000;
 /** Memory a job of unknown size is taken to need, MB. */
 export const UNKNOWN_NEED_MB = 1024;
@@ -171,6 +174,8 @@ export interface WorkerLease {
   machine: WorkerMachine;
   /** Give the slot back. Safe to call twice. */
   release(): void;
+  /** Another job of Cody's was on the machine at some time during this one. */
+  shared?(): boolean;
 }
 
 export type Acquired =
@@ -200,6 +205,7 @@ interface LeaseRecord {
   /** The memory the job will need, MB. */
   needMB: number;
   owner: string | undefined;
+  shared: boolean;
 }
 
 interface CachedProbe {
@@ -427,10 +433,13 @@ export class WorkerScheduler {
           && goLocal(`no worker had the ${gigabytes(request.needMB * 1024 * 1024)} GB of memory jobs like this one lately needed to spare, and this server had ${gigabytes(spare * 1024 * 1024)} GB`)) {
           continue;
         }
-        const later = placement.tight && waitedMs < (placement.roomNow ? TIGHT_WAIT_MS : TIGHT_MAX_WAIT_MS)
+        const later = placement.tight && request.needMB && waitedMs < (placement.roomNow ? TIGHT_WAIT_MS : TIGHT_MAX_WAIT_MS)
           ? candidates.find((candidate) => candidate.running > 0 && candidate.healthy && (candidate.onCall === undefined || candidate.onCall === "ready") && couldTake(candidate, wanted))
           : undefined;
-        if (!later || !request.needMB) {
+        const other = candidates.some((candidate) => candidate.id === placement.id && lastResort(candidate)) && waitedMs < HOST_BUSY_WAIT_MS
+          ? candidates.find((candidate) => !lastResort(candidate) && candidate.running > 0 && candidate.healthy && (candidate.onCall === undefined || candidate.onCall === "ready") && couldTake(candidate, wanted))
+          : undefined;
+        if (!later && !other) {
           const { expectedMs: expected, next } = placement;
           waiter.settle({
             kind: "worker",
@@ -442,7 +451,9 @@ export class WorkerScheduler {
           });
           continue;
         }
-        why = `jobs like this one lately needed about ${gigabytes(request.needMB * 1024 * 1024)} GB of memory, and the jobs already on ${later.label} leave less than that for now`;
+        why = later && request.needMB
+          ? `jobs like this one lately needed about ${gigabytes(request.needMB * 1024 * 1024)} GB of memory, and the jobs already on ${later.label} leave less than that for now`
+          : `this server is busy, so it waits for a place on ${other?.label} first`;
       } else {
         why = placement.kind === "none" ? describeRefusals(placement.refusals) : placement.kind === "busy" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
         if (!request.local) {
@@ -592,16 +603,17 @@ export class WorkerScheduler {
   // ── Leases ─────────────────────────────────────────────────────────────────
 
   private grant(machine: WorkerMachine, now: number, request: AcquireRequest): WorkerLease {
-    const record: LeaseRecord = { machine, at: now, released: false, needMB: request.needMB ?? UNKNOWN_NEED_MB, owner: request.owner };
+    const record: LeaseRecord = { machine, at: now, released: false, needMB: request.needMB ?? UNKNOWN_NEED_MB, owner: request.owner, shared: false };
     let set = this.leases.get(machine.id);
     if (!set) {
       set = new Set();
       this.leases.set(machine.id, set);
     }
     set.add(record);
+    if (set.size > 1) for (const each of set) each.shared = true;
     if (request.owner !== undefined) this.served.set(request.owner, now);
     this.deps.publishJobs(machine.id, set.size);
-    return { machine, release: () => this.release(record) };
+    return { machine, release: () => this.release(record), shared: () => record.shared };
   }
 
   private release(record: LeaseRecord): void {

@@ -110,8 +110,8 @@ export interface JobDeps {
 export interface JobMemoryDeps {
   /** Memory the job will need, MB, from its last runs or runs like it; null when there is none. */
   needMB(job: JobIdentity): number | null;
-  /** A run ended: its peak, and whether the kernel stopped it for lack of memory (with the memory of the machine it ran on). */
-  recordRun(run: { key: string; machine: string; label: string; peakBytes: number | null; oom: boolean; capBytes: number | null; text?: string }): void;
+  /** A run ended: its peak, and whether the kernel stopped it for lack of memory (with the memory of the machine it ran on, and whether it had the machine to itself). */
+  recordRun(run: { key: string; machine: string; label: string; peakBytes: number | null; oom: boolean; capBytes: number | null; shared?: boolean; text?: string }): void;
   /** A run started on a machine (`local` for this server). */
   countJob(place: string): void;
   /** Memory a job may use on this server now, MB, with what Cody keeps for itself taken off; null when unknown. */
@@ -513,10 +513,11 @@ class JobRun {
     const capMB = machine.facts?.memMB ?? null;
     const peak = execution.memory?.peakBytes ?? null;
     const oom = killedForMemory(execution.code, execution.memory);
+    const shared = acquired.lease.shared?.() ?? false;
     const oomText = `${label} ran out of memory: its kernel stopped the command after ${formatDuration(ranMs)} (the worker has ${capMB !== null ? `${gigabytes(capMB * MIB)} GB of` : "an unknown amount of"} memory${peak !== null ? `; the command's processes held ${gigabytes(peak)} GB at the last reading` : ""})`;
-    deps.memory?.recordRun({ key: this.memoryKey, machine: machine.id, label, peakBytes: peak, oom, capBytes: capMB !== null ? capMB * MIB : null, ...(oom ? { text: `${oomText}.` } : {}) });
+    deps.memory?.recordRun({ key: this.memoryKey, machine: machine.id, label, peakBytes: peak, oom, capBytes: capMB !== null ? capMB * MIB : null, ...(shared ? { shared } : {}), ...(oom ? { text: `${oomText}.` } : {}) });
     if (oom) {
-      deps.memory?.recordEnd?.(this.identity, { machine: machine.id, ms: null, bytes: Math.max(peak ?? 0, (capMB ?? 0) * MIB) || null });
+      deps.memory?.recordEnd?.(this.identity, { machine: machine.id, ms: null, bytes: (shared && peak) || Math.max(peak ?? 0, (capMB ?? 0) * MIB) || null });
       if (this.reruns === 0) {
         const saved = sink.hasLog && sink.logPath ? ` Its output (${formatCount(sink.lineCount, "line")}) is in ${sink.logPath}.` : "";
         return {

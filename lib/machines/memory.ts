@@ -362,15 +362,24 @@ export function forecastMs(ledger: MemoryLedger, job: JobIdentity, machine: stri
   );
 }
 
-/** Memory the job will need, bytes: its own last runs with a margin, else the upper end of runs like it; null when there is none. */
+/**
+ * Memory the job will need, bytes; null when nothing like it ran lately. A
+ * command seen often enough is judged by its own last runs. Before that the most
+ * such work took in the project counts too: the same build is a quick, small one
+ * or a full one by what is cached, and taking a full one for small puts two on a
+ * machine that holds one. Work new to the project is judged by nearly the most it
+ * took anywhere (one odd run aside).
+ */
 export function forecastBytes(ledger: MemoryLedger, job: JobIdentity, now: number): number | null {
   const exact = estimateBytes(ledger, job.key, now);
-  if (exact !== null) return exact;
-  for (const key of kindKeys(job)) {
-    const sizes = kindRuns(ledger, key, now).flatMap((run) => (run.bytes !== null ? [run.bytes] : [])).sort((a, b) => a - b);
-    if (sizes.length > 0) return sizes[Math.ceil(sizes.length * 0.75) - 1];
-  }
-  return null;
+  const seen = (ledger.peaks[job.key] ?? []).filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).length;
+  if (exact !== null && seen >= ESTIMATE_RUNS) return exact;
+  const [inProject, anywhere] = kindKeys(job);
+  const sizes = (key: string) => kindRuns(ledger, key, now).flatMap((run) => (run.bytes !== null ? [run.bytes] : [])).sort((x, y) => x - y);
+  const here = sizes(inProject);
+  if (exact !== null || here.length > 0) return Math.max(exact ?? 0, here.at(-1) ?? 0);
+  const all = sizes(anywhere);
+  return all.length > 0 ? all[Math.ceil(all.length * 0.9) - 1] : null;
 }
 
 /** Remember a run that ended by itself under its kind, and that the machine now has the project's caches. */

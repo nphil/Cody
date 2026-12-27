@@ -214,6 +214,13 @@ export function mountableExternal(map: ExecMap | undefined, external: readonly s
     .sort((a, b) => a.length - b.length || a.localeCompare(b));
 }
 
+/** Percent of the last 10 seconds in which every process waited for memory, from which on a worker counts as choking. */
+export const CHOKED_PERCENT = 40;
+/** So many looks in a row (one about every 2 seconds). */
+export const CHOKED_ROUNDS = 30;
+/** Read by `older`, the check of a job's age against the others in the same work directory. */
+const OLDER_FUNCTION = 'older() { for x in "${D%/*}"/j-*/.pid; do [ "$x" -ot "$D/.pid" ] && [ ! -e "${x%.pid}.done" ] && kill -0 "$(cat "$x" 2>/dev/null)" 2>/dev/null && return 0; done; return 1; }';
+
 /**
  * Run the agent's command in the copy of its working directory.
  *
@@ -224,6 +231,11 @@ export function mountableExternal(map: ExecMap | undefined, external: readonly s
  * job's processes held together (summed every 2 seconds from `/proc`), the OOM
  * count how many processes the kernel killed for memory in the worker's
  * control group while it ran; either is empty when the worker cannot tell.
+ * Two jobs that need more memory than there is can crawl for a quarter of an
+ * hour before the kernel stops one. So the script looks at the control group's
+ * memory pressure too: when everything there mostly waited for memory for
+ * {@link CHOKED_ROUNDS} looks in a row and an older job is alive beside this
+ * one, this one stops itself and reports a kill, and Cody runs it elsewhere.
  *
  * The job runs at low priority in its own process group (when `setsid` exists)
  * with no stdin, and it is the first thing the kernel stops when memory runs
@@ -280,12 +292,15 @@ export function buildExecCommand(options: {
     "S=; command -v setsid >/dev/null 2>&1 && S=setsid",
     'N=; command -v nice >/dev/null 2>&1 && N="nice -n 19"',
     REAP_FUNCTION,
+    OLDER_FUNCTION,
     'E=/sys/fs/cgroup/memory.events; o=$(sed -n "s/^oom_kill //p" $E 2>/dev/null)',
     ...launch,
     "p=$!",
     '( cat <&3 >/dev/null 2>&1; [ -e "$D/.done" ] && exit 0; kill -TERM -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 5; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; reap "$D" ) >/dev/null 2>&1 &',
     "w=$!",
-    "( m=0; while kill -0 $p 2>/dev/null; do t=$(cat /proc/[0-9]*/status 2>/dev/null | awk -v s=$p '/^Name:/{a=0} /^NSsid:/{a=($2==s)} /^VmRSS:/{if(a)r+=$2} END{print r+0}'); [ \"${t:-0}\" -gt \"$m\" ] 2>/dev/null && m=$t && echo $m > \"$D/.peak\"; sleep 2; done ) >/dev/null 2>&1 3<&- &",
+    "( m=0; c=0; while kill -0 $p 2>/dev/null; do f=0; while read a b x; do [ \"$a\" = full ] && f=${b#avg10=}; done 2>/dev/null < /sys/fs/cgroup/memory.pressure; f=${f%%.*}; "
+      + `if [ "\${f:-0}" -ge ${CHOKED_PERCENT} ] 2>/dev/null; then c=$((c+1)); else c=0; fi; if [ $c -ge ${CHOKED_ROUNDS} ] && older; then : > "$D/.choked"; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; break; fi; `
+      + "t=$(cat /proc/[0-9]*/status 2>/dev/null | awk -v s=$p '/^Name:/{a=0} /^NSsid:/{a=($2==s)} /^VmRSS:/{if(a)r+=$2} END{print r+0}'); [ \"${t:-0}\" -gt \"$m\" ] 2>/dev/null && m=$t && echo $m > \"$D/.peak\"; sleep 2; done ) >/dev/null 2>&1 3<&- &",
     "q=$!",
     "wait $p",
     "rc=$?",
@@ -295,6 +310,7 @@ export function buildExecCommand(options: {
     "kill $w $q 2>/dev/null",
     'k=$(sed -n "s/^oom_kill //p" $E 2>/dev/null)',
     'case "$o:$k" in *[!0-9:]*|:*|*:) k= ;; *) k=$((k-o)); [ "$k" -ge 0 ] || k= ;; esac',
+    '[ -e "$D/.choked" ] && [ "${k:-0}" -eq 0 ] && k=1',
     'm=$(cat "$D/.peak" 2>/dev/null); case "$m" in *[!0-9]*) m= ;; esac',
     `printf '\\n@@cody-${token}-exit:%s:%s:%s\\n' "$rc" "$m" "$k"`,
   ]);

@@ -74,7 +74,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   moment, 25 min at most (`TIGHT_WAIT_MS`, `TIGHT_MAX_WAIT_MS`). One bigger than every machine starts at once where the most is left.
 - **Memory** (`lib/machines/memory.ts` pure, `memory-store.ts` ledger `cody-worker-memory.json` in the agent dir,
   `memory-watch.ts`). Costs no model tokens and nothing while all is well. Each job's peak memory comes back in its exit
-  marker; a command's need (project + command shape) is the biggest of its last 3 runs in 14 days × 1.2, else the upper quarter of runs of its kind, and placement
+  marker; a command's need (project + command shape) is the biggest of its last 3 runs in 14 days × 1.2; with fewer than 3 the most that kind of work took in the project counts too, and work new to the project is judged by nearly the most (90th percentile) it took anywhere (the same build is small or big by what is cached: two full ones judged by quick ones choked Proxmox for 18 min on 2026-12-27); a job the kernel stopped beside another one counts with what it held itself, not the whole machine, and placement
   puts the workers where it fits first, after the ones short of memory have been put behind the calm ones. A worker whose kernel killed a job for lack of memory goes behind the others for
   5 min, one short of it (PSI `some avg10` ≥ 10%) for 2 min. A job killed for memory gets its one rerun only on a machine
   with MORE memory (`minCapMB`); with none, it fails and says so. Memory never refuses a job by itself: it only reorders.
@@ -275,6 +275,11 @@ Cody. With no page set up there is no timer, no request and nothing else changes
   `wake: true`, waits up to 90 s (`WAKE_WAIT_MS`; progress "Waking <name>…") and then goes on as it would without it.
   An always-on worker that frees up meanwhile takes the job. "Usually takes" is the median of the command's last five
   successful runs (`durations` in the memory ledger), time the machine stood still left out.
+- That holds for the worker beside Cody as well: while the server is busy a job waits up to `HOST_BUSY_WAIT_MS` (5 min) for a place on another
+  machine that is full but could take it, before it goes there.
+- Two jobs that need more memory than a worker has can crawl for a quarter of an hour before the kernel stops one. The job script therefore
+  watches the control group's `memory.pressure` ("full", 10 s): 40% or more for about a minute with an older job alive beside it, and the newer
+  job stops itself, reports a kill (`.choked`) and is run elsewhere (`CHOKED_PERCENT`, `CHOKED_ROUNDS`, `OLDER_FUNCTION` in `remote.ts`).
 - **While it runs there.** `paused` (the owner plays a game on it): the job's time limit and every start, stall and
   silence limit stand still (`pause.ts`), no ssh keepalive is sent (its host drops a connection with unanswered packets within seconds, so an ssh alias or `ProxyCommand` on the way must send none to that machine either), and progress says it stands still. `no`: the
   run is lost at once, reported as `lost`, and gets the job's one re-run elsewhere (the job goes on under a new id).
