@@ -41,13 +41,18 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   `remote.ts`, also used by a job's own cleanup) empties them with a throwaway container from an image already there.
 - **Tidying a worker's disk** (`tidy.ts`). After a good check of a worker (monitor, "Check" button, the scheduler's look
   before a job) `tidyWorkerWhenDue` runs one low-priority script there: every 6 h, every 30 min while space is short, 10 min
-  later when a chat that holds too much was at work. "Short" = 70% used and under 40 GB free; it goes on to 60%; "nearly
+  later when something of a chat at work had to stay (`@LATER`). "Short" = 70% used and under 40 GB free; it goes on to 60%; "nearly
   gone" = 85%. In order: (1) a chat's scratch ENTRY BY ENTRY (a busy chat never leaves its folder alone; one had 51 GB of
-  build folders less than a day old): unchanged for 24 h, 3 h in a chat over 10 GB, 1 h when short, never while a process of
-  that chat runs (its scratch path in `/proc/*/environ`); (2) `~/.cache` folders jobs made in a mirrored home: 14 days, 3 days
-  when short; (3) `keep/*`: 14 days, 12 h when short, 1 h when nearly gone and nothing runs; (4) package downloads (`DOWNLOADS`,
+  build folders less than a day old): unchanged for 24 h, 3 h in a chat over 10 GB, 1 h when short. While that chat has a
+  process there (its scratch path in `/proc/*/environ`) an entry goes only when it is unchanged for 3 h (longer than any job
+  lasts) and no such process has it open, runs from it or names it. Sparing the whole chat instead kept 11 GB on Proxmox on
+  28 December: it sent a job every few minutes, and the downloads went in its place; (2) `~/.cache` folders jobs made in a
+  mirrored home, and what they wrote at a chat's own data scratch path in the mirror: 14 days, 3 days when short; (3) `keep/*`: 14 days, 12 h when short, 1 h when nearly gone and nothing runs; (4) package downloads (`DOWNLOADS`,
   each removed whole): 14 days, or when nearly gone; (5) docker build data over 5 GB. 2 and 4 only while no job runs.
-  "Unchanged" is the change time (`find -cmin`) of everything inside. **Never touched:** tools. `<work root>/.mirrored` lists the
+  "Unchanged" is the change time (`find -cmin`) of everything inside. In 1 and 2 a folder in use as a whole is searched for build
+  folders with a `CACHEDIR.TAG` (Cargo, uv and `ios-check` write one; three levels down), each judged by itself; a tagged
+  virtualenv stays, as one in daily use never changes. Everything is renamed into `<work root>/.gone` before it is deleted, so
+  a job starting just then finds a whole folder or none; the next run deletes what an interrupted one left there. **Never touched:** tools. `<work root>/.mirrored` lists the
   mirrored `~/.cache` folders (the mirror script writes it from `CACHES`); no list = rule 2 does nothing, so a tool put into a
   worker's `~/.cache` by hand must be added to `CACHES`. A home on another filesystem is the server's own (a worker beside Cody)
   and is never looked at.
@@ -148,6 +153,9 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   directory>`; when it ends, `reap` (`REAP_FUNCTION` in `remote.ts`) ends every process that still carries it, and the
   minute check (`facts.ts`) ends processes whose job directory is gone (what a lost connection left). A mapped job's `/tmp` is
   its chat's scratch on the work disk, so what it writes there is cleared with the scratch and never fills the system disk.
+- **`TMPDIR` is the job's own** (`<job>-ext/.tmp`) and goes with the job. Tests rarely delete what they make there (1,900 folders
+  of one chat in a day). `/tmp/<name>` and `CODY_SCRATCH` stay for the chat, because agents keep warm build folders under
+  names of their own there. `TMPDIR` is the real path, not `/tmp`: docker resolves mounted paths outside the namespace.
 - **Clearing a worker by hand** (`disks.ts`, `GET`/`POST /api/machines/storage`, Settings › Storage › Machines). The same
   clean-up as the minute check, on request, for everything nothing used in the last hour (12 hours while any job runs there:
   a long job does not touch its build folder again): dead job directories (a `<job>-ext` counts as its job), kept build folders, chat scratch, day-old
@@ -158,8 +166,8 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   at the SAME absolute path: the wrapper starts the command in a private user+mount namespace (`unshare --user --map-root-user --mount`,
   no root needed), bind-mounts the overlay over the EMPTY real `<anchor>` and the job's copy over the project's path, so absolute
   paths in configs, `$HOME`-relative venvs and `.cargo/config.toml` resolve unchanged. It sources `<work root>/env.sh` (HOME and PATH of
-  the mirror; the worker's own node/bun/python 3.11 come first) and gives the job `CODY_SCRATCH`/`CODY_DATA_SCRATCH`/`TMPDIR` under
-  `<work root>/scratch/<chat scratch name>`, which persists for the chat. The topmost Cargo workspace's `target` directory is a keep-mount
+  the mirror; the worker's own node/bun/python 3.11 come first) and gives the job `CODY_SCRATCH`/`CODY_DATA_SCRATCH` under
+  `<work root>/scratch/<chat scratch name>`, which persists for the chat, and a `TMPDIR` of its own. The topmost Cargo workspace's `target` directory is a keep-mount
   (`<work root>/keep/<hash of the project path>/…`), so the next build is incremental. Anything that does not hold (no namespaces, the
   anchor or the project path not empty, no overlay, a project outside every anchor or with an odd path) prints a
   `[cody] not run at <path> (<why>)` line and the command runs in the plain job directory instead; the result then also says so in its

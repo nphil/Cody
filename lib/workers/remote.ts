@@ -101,8 +101,10 @@ export interface ExecMap {
  * with `@@cody-<token>-missing:` and exit 97. Any step that fails
  * leaves the command running in the plain job directory, with one line saying
  * why, so the agent knows its absolute paths do not resolve. Then: the chat's
- * persistent scratch, the worker's own `env.sh` (when it has no syntax error),
- * and the command. The job is the first thing the kernel stops when the
+ * persistent scratch (`CODY_SCRATCH`, and `/tmp` in a namespace), a `TMPDIR` of
+ * the job's own that goes with it (what tests leave there was never cleared by
+ * them: 1,900 folders of one chat in a day), the worker's own `env.sh` (when it
+ * has no syntax error), and the command. The job is the first thing the kernel stops when the
  * worker runs out of memory (`oom_score_adj` 1000).
  */
 const JOB_WRAPPER = [
@@ -151,10 +153,11 @@ const JOB_WRAPPER = [
   '  echo "[cody] $NOTE"',
   "fi",
   'if [ -n "$K" ]; then',
-  '  Z=$W/scratch/$K',
-  '  if mkdir -p "$Z/tmp" "$Z/data" 2>/dev/null; then',
-  '    touch "$Z" 2>/dev/null',
-  '    CODY_SCRATCH=$Z/tmp CODY_DATA_SCRATCH=$Z/data TMPDIR=$Z/tmp TMP=$Z/tmp TEMP=$Z/tmp',
+  '  Z=$W/scratch/$K I=$D-ext/.tmp',
+  '  if mkdir -p "$Z/tmp" "$Z/data" "$I" 2>/dev/null; then',
+  '    touch "$Z" 2>/dev/null; chmod 1777 "$I" 2>/dev/null',
+  // A real path, not /tmp: docker resolves the paths a job mounts outside the job's namespace.
+  '    CODY_SCRATCH=$Z/tmp CODY_DATA_SCRATCH=$Z/data TMPDIR=$I TMP=$I TEMP=$I',
   "    export CODY_SCRATCH CODY_DATA_SCRATCH TMPDIR TMP TEMP",
   // What a job writes to a plain /tmp path lands in the same managed folder: it used to stay on the worker for good (21 GB on one of them).
   '    [ "$ok" = 1 ] && [ "$NS" = 1 ] && chmod 1777 "$Z/tmp" 2>/dev/null && mount --bind "$Z/tmp" /tmp 2>/dev/null',
@@ -261,7 +264,7 @@ export function buildExecCommand(options: {
   command: string;
   token: string;
   map?: ExecMap;
-  /** The chat's scratch directory name: the job gets its own persistent `CODY_SCRATCH`, `CODY_DATA_SCRATCH` and `TMPDIR`. */
+  /** The chat's scratch directory name: the job gets the chat's persistent `CODY_SCRATCH` and `CODY_DATA_SCRATCH`, and a `TMPDIR` of its own. */
   scratch?: string;
   /** Server paths of directories outside the project the job needs, copied to `<directory>-ext<path>`. */
   external?: readonly string[];

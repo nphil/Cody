@@ -10,10 +10,12 @@ import { DEFAULT_WORK_ROOT, type WorkerLoad } from "./types";
  *
  * 1. entries of a chat's scratch, one by one (a chat that works all day never
  *    leaves its folder alone, and one had 51 GB): unchanged for a day; for 3
- *    hours in a chat over its limit; for an hour when space runs short. Never
- *    of a chat with a live process there;
- * 2. what jobs made under the mirrored ~/.cache (project build folders, venvs):
- *    unchanged for 14 days, 3 days when space runs short;
+ *    hours in a chat over its limit; for an hour when space runs short. While
+ *    that chat has a process there, only what is unchanged for 3 hours (longer
+ *    than a job lasts) and neither open in nor named by one of them;
+ * 2. what jobs made under the mirrored ~/.cache (project build folders, venvs)
+ *    or at a chat's own path in the mirror: unchanged for 14 days, 3 days when
+ *    space runs short;
  * 3. warm Cargo targets (`keep/`): unused for 14 days, 12 hours when space runs
  *    short, an hour when it is nearly gone;
  * 4. package downloads, which come back by themselves: unchanged for 14 days,
@@ -21,7 +23,10 @@ import { DEFAULT_WORK_ROOT, type WorkerLoad } from "./types";
  * 5. docker build data over 5 GB.
  *
  * 2 and 4 need a moment with no job running. "Unchanged" looks inside, at the
- * change time, which copying cannot fake. Mirrored tools are never touched:
+ * change time, which copying cannot fake. In 1 and 2 a folder that is in use as
+ * a whole may hold build folders of their own (marked CACHEDIR.TAG, as Cargo, uv
+ * and ios-check do): each is judged by itself. Everything is renamed before it
+ * is deleted, so a job starting just then finds a whole folder or none. Mirrored tools are never touched:
  * the ~/.cache folders named in `<work root>/.mirrored` (written by
  * scripts/sync-worker-mirror.sh) stay, and without that list rule 2 does
  * nothing. A home on another filesystem (the server's own, which a worker
@@ -37,10 +42,12 @@ export const TIDY_HARD_PERCENT = 85;
 export const ROOMY_KB = 40 * 1024 * 1024;
 /** One chat's scratch on one worker, beyond which its older entries go sooner. */
 export const CHAT_SCRATCH_KB = 10 * 1024 * 1024;
+/** What no running job can have changed since it started (a job ends after two hours at the latest). */
+const LONGER_THAN_A_JOB_MIN = 180;
 
 const TIDY_EVERY_MS = 6 * 60 * 60_000;
 const TIDY_PRESSED_EVERY_MS = 30 * 60_000;
-/** A chat that holds too much was at work: look again soon, or one that builds back to back is never tidied. */
+/** Something of a chat at work had to stay for now: look again soon. */
 const TIDY_AGAIN_MS = 10 * 60_000;
 const TIDY_TIMEOUT_MS = 30 * 60_000;
 const SAFE_PATH = /^\/[A-Za-z0-9_./-]*$/;
@@ -74,33 +81,43 @@ export function buildWorkerTidyCommand(options: TidyOptions = {}): string {
     'cd "$R" 2>/dev/null || { echo "@NOROOT"; exit 0; }',
     WIPE_FUNCTION,
     // Go's module cache and the like are read-only folders.
-    'gone() { rm -rf -- "$1" 2>/dev/null; [ -e "$1" ] || return 0; chmod -R u+rwX "$1" 2>/dev/null; wipe "$1" </dev/null; }',
+    'erase() { rm -rf -- "$1" 2>/dev/null; [ -e "$1" ] || return 0; chmod -R u+rwX "$1" 2>/dev/null; wipe "$1" </dev/null; }',
     'free_kb() { df -Pk "$R" | tail -n 1 | { read -r d t u a x; echo "$a"; }; }',
     'over() { df -Pk "$R" | tail -n 1 | { read -r d t u a x; [ "$a" -lt "$ROOMY" ] && [ $((u * 100 / (u + a + 1))) -ge "$1" ]; }; }',
     'disk_of() { df -P "$1" 2>/dev/null | tail -n 1 | cut -d" " -f1; }',
+    'here() { [ "$(disk_of "$1")" = "$(disk_of "$R")" ]; }',
     // A folder of this worker's own that may be tidied: real, writable and on the work disk.
-    'ours() { [ -d "$1" ] && [ ! -L "$1" ] && [ -w "$1" ] && [ "$(disk_of "$1")" = "$(disk_of "$R")" ]; }',
+    'ours() { [ -d "$1" ] && [ ! -L "$1" ] && [ -w "$1" ] && here "$1"; }',
+    // Renamed first (at once, on the same disk), then deleted. What an interrupted run left there goes at the start.
+    'gone() { t_=$1; if here "${1%/*}" && mkdir -p "$R/.gone"; then t_=$(mktemp -u "$R/.gone/XXXXXXXXXX"); mv -- "$1" "$t_" 2>/dev/null || t_=$1; fi; erase "$t_"; }',
     // Nothing in it, at any depth, changed within so many minutes. What cannot be read counts as changed.
     'still() { s_=$(find "$1" -cmin "-$2" -print -quit 2>/dev/null) || return 1; [ -z "$s_" ]; }',
     'jobs() { for j_ in "$R"/j-*; do [ -f "$j_/.pid" ] && kill -0 "$(cat "$j_/.pid")" 2>/dev/null && return 0; done; return 1; }',
-    // A chat is at work when a process has its scratch in the environment, or a job touched the folder just now.
-    'at_work() { [ -n "$(find "$R/scratch/$1" -maxdepth 0 -mmin -5 2>/dev/null)" ] || grep -qsF "$R/scratch/$1/" /proc/[0-9]*/environ; }',
+    // Build folders inside that are marked as such, each a thing of its own. Not a virtualenv: one in daily use never changes.
+    'parts() { find "$1" -mindepth 2 -maxdepth 4 -name CACHEDIR.TAG -type f 2>/dev/null | sed "s|/[^/]*$||" | while IFS= read -r p; do [ -e "$p/pyvenv.cfg" ] || printf "%s\\n" "$p"; done; }',
+    // For the chat whose scratch is $s: it is at work when a process has that path in its environment.
+    'at_work() { grep -qsF "$s/" /proc/[0-9]*/environ; }',
+    // Open in, run from or named by one of its processes. A job sees the same folder as /tmp, so only the path below it counts.
+    'used() { u_=/${1#"$s"/*/}; for f_ in $(grep -lsF "$s/" /proc/[0-9]*/environ); do f_=${f_%/environ}; ls -l "$f_/cwd" "$f_/exe" "$f_/fd" 2>/dev/null; tr "\\0" "\\n" 2>/dev/null < "$f_/cmdline"; cat "$f_/maps" 2>/dev/null; done | grep -qF -- "$u_"; }',
+    `spent() { still "$1" "$m" || return 1; at_work || return 0; still "$1" ${LONGER_THAN_A_JOB_MIN} && ! used "$1" && return 0; [ "$m" -lt 1440 ] && echo "@LATER"; return 1; }`,
     'echo "@BEFORE $(free_kb)"',
-    `short= later=; over ${pressure} && short=1`,
+    `short=; over ${pressure} && short=1`,
     `more() { [ -n "$short" ] && over ${relief}; }`,
+    'dated() { still "$1" 20160 || { more && still "$1" 4320; }; }',
+    '[ -d "$R/.gone" ] && [ ! -L "$R/.gone" ] && erase "$R/.gone"',
 
     'for s in "$R"/scratch/*; do',
     '  [ -d "$s" ] && [ ! -L "$s" ] || continue',
-    '  if [ -n "$(find "$s" -maxdepth 0 -mtime +14 2>/dev/null)" ]; then gone "$s"; continue; fi',
+    '  if [ -n "$(find "$s" -maxdepth 0 -mtime +14 2>/dev/null)" ] && ! at_work; then gone "$s"; continue; fi',
     `  m=1440; [ "$(du -skx "$s" 2>/dev/null | cut -f1)" -gt ${chat} ] && m=180; [ -n "$short" ] && m=60`,
-    '  if at_work "${s##*/}"; then [ "$m" -lt 1440 ] && later=1; continue; fi',
     '  for e in "$s"/tmp/* "$s"/tmp/.[!.]* "$s"/data/* "$s"/data/.[!.]*; do',
     '    [ -e "$e" ] || [ -L "$e" ] || continue',
-    '    still "$e" "$m" && gone "$e"',
+    '    if spent "$e"; then gone "$e"; continue; fi',
+    '    [ -d "$e" ] && [ ! -L "$e" ] && parts "$e" | while IFS= read -r p; do spent "$p" && gone "$p"; done',
     "  done",
     "done",
 
-    'if [ -f "$R/.mirrored" ]; then for c in "$R"/root/*/home/.cache; do',
+    'if [ -f "$R/.mirrored" ]; then for c in "$R"/root/*/home/.cache "$R"/root/*/*/cody-data-scratch; do',
     '  ours "$c" || continue',
     '  for e in "$c"/*; do',
     '    [ -d "$e" ] && [ ! -L "$e" ] || continue',
@@ -108,7 +125,8 @@ export function buildWorkerTidyCommand(options: TidyOptions = {}): string {
     '    grep -qxF -- "$n" "$R/.mirrored" && continue',
     '    case " $DOWNLOADS " in *" .cache/$n "*) continue ;; esac',
     "    jobs && break 2",
-    '    if still "$e" 20160 || { more && still "$e" 4320; }; then gone "$e"; fi',
+    '    if dated "$e"; then gone "$e"; continue; fi',
+    '    parts "$e" | while IFS= read -r p; do jobs && break; dated "$p" && gone "$p"; done',
     "  done",
     "done; fi",
 
@@ -129,14 +147,13 @@ export function buildWorkerTidyCommand(options: TidyOptions = {}): string {
     "done",
 
     "if command -v docker >/dev/null 2>&1; then docker builder prune -f --max-used-space 5GB </dev/null >/dev/null 2>&1 || docker builder prune -f --keep-storage 5GB </dev/null >/dev/null 2>&1; fi",
-    '[ -n "$later" ] && echo "@LATER"',
     'echo "@AFTER $(free_kb)"',
   ];
   return `nice -n 19 sh -c ${shQuote(lines.join("\n"))}`;
 }
 
 interface TidyState {
-  /** When each worker was last tidied, and whether a chat has to be looked at again soon. */
+  /** When each worker was last tidied, and whether something has to be looked at again soon. */
   last: Map<string, { at: number; again: boolean }>;
   running: Set<string>;
 }
