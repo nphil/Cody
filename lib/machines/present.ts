@@ -316,6 +316,8 @@ export function memoryEventWords(
       const words = t("machines.memory.high", { used: formatGigabytes(detail.usedBytes), limit: formatGigabytes(detail.limitBytes), percent });
       return detail.biggest.length > 0 ? `${words} ${t("machines.memory.biggest", { list: detail.biggest.join(", ") })}` : words;
     }
+    case "stopped":
+      return t("machines.memory.stopped", { command: detail.command, size: formatGigabytes(detail.bytes), used: formatGigabytes(detail.usedBytes), limit: formatGigabytes(detail.limitBytes) });
     case "cooldown":
       return t(event.kind === "oom" ? "machines.memory.cooldownOom" : "machines.memory.cooldownPressure", { minutes: detail.minutes });
     case "job":

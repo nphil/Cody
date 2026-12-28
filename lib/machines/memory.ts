@@ -125,6 +125,8 @@ export type MemoryEventDetail =
   | { what: "killed"; count: number; usedBytes: number; limitBytes: number }
   /** Cody's own memory crossed the alert line; `biggest` names its largest processes ("node 2.1 GB"). */
   | { what: "high"; usedBytes: number; limitBytes: number; biggest: string[] }
+  /** Cody ended a chat's command because its own memory was nearly gone. */
+  | { what: "stopped"; command: string; bytes: number; usedBytes: number; limitBytes: number }
   /** A worker goes behind the others for `minutes` (the event's kind says why). */
   | { what: "cooldown"; minutes: number }
   /** A job's command ran out of memory there: the machine's memory, and what the command held at the last reading, when known. */
@@ -188,6 +190,9 @@ function checkDetail(raw: unknown): MemoryEventDetail | undefined {
   }
   if (raw.what === "high" && count(raw.usedBytes) && count(raw.limitBytes) && Array.isArray(raw.biggest) && raw.biggest.every((entry) => typeof entry === "string")) {
     return { what: "high", usedBytes: raw.usedBytes, limitBytes: raw.limitBytes, biggest: raw.biggest as string[] };
+  }
+  if (raw.what === "stopped" && typeof raw.command === "string" && count(raw.bytes) && count(raw.usedBytes) && count(raw.limitBytes)) {
+    return { what: "stopped", command: raw.command, bytes: raw.bytes, usedBytes: raw.usedBytes, limitBytes: raw.limitBytes };
   }
   if (raw.what === "cooldown" && count(raw.minutes)) return { what: "cooldown", minutes: raw.minutes };
   if (raw.what === "job" && bytesOrNull(raw.capBytes) && bytesOrNull(raw.peakBytes)) return { what: "job", capBytes: raw.capBytes, peakBytes: raw.peakBytes };
@@ -484,7 +489,7 @@ export function underPressure(pressure: number | null | undefined): boolean {
 export interface LocalMemory {
   /** In use, caches the kernel can drop already taken off. */
   usedBytes: number;
-  /** The control group's limit, or the machine's memory when it has none. */
+  /** The control group's limit (the lower of `memory.max` and `memory.high`), or the machine's memory when it has none. */
   limitBytes: number;
   /** PSI `some avg10` of the control group, percent; null when unknown. */
   pressure: number | null;

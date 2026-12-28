@@ -3416,6 +3416,7 @@
   "machines.memory.killed.one": "The kernel stopped a process for lack of memory ({used} of {limit} GB in use).",
   "machines.memory.killed.other": "The kernel stopped {count} processes for lack of memory ({used} of {limit} GB in use).",
   "machines.memory.high": "Using {used} of {limit} GB of memory ({percent}%).",
+  "machines.memory.stopped": "Cody ended {command} ({size} GB) to keep the chats running: {used} of {limit} GB of memory were in use.",
   "machines.memory.biggest": "Biggest: {list}.",
   "machines.memory.cooldownOom": "Its kernel stopped a process for lack of memory, so it goes behind the other workers for {minutes} min.",
   "machines.memory.cooldownPressure": "It was short of memory, so it goes behind the other workers for {minutes} min.",

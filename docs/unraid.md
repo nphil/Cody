@@ -229,8 +229,10 @@ xfs **vDisk image on ZFS** deadlocked.
 2. **`memory.high` below `memory.max`.** The Memory limit field sets the hard
    ceiling (`memory.max`, e.g. 24 GB); above it the kernel kills processes.
    Also set `memory.high` a few GB lower (e.g. 21 of 24 GB): past it the kernel
-   throttles and reclaims instead of killing, so Cody gets slow before it gets
-   killed.
+   throttles and reclaims instead of killing. Cody counts from that lower
+   figure: at 80% it warns you and the chats, at 92% it ends the biggest
+   program a chat runs there (never a chat), because past the line every chat
+   stands still.
 3. **A small swap limit.** Unlimited swap let one container push 25 GB onto the
    disk; a few GB is enough to absorb a spike and keeps the host responsive.
 4. Set 2 and 3 with the **Headroom plugin** (Settings → Headroom: *Soft limit*

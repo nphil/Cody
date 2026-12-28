@@ -4,30 +4,44 @@ import { reportNtfyFailure } from "../notifications/dispatch";
 import { publishNtfy } from "../notifications/ntfy";
 import { recipientsForAccountEvent } from "../notifications/recipients";
 import { isConfigured } from "../notifications/store";
+import { readEnv } from "../env";
 import { gigabytes as gb, parseOomKills, parsePressure, type LocalMemory } from "./memory";
+import { stoppedNote, tellChat, warnNote } from "./memory-chats";
+import { endCommand, findCommands, MIN_COMMAND_BYTES, type HeavyCommand } from "./memory-relief";
 import { noteMemoryEvent } from "./memory-store";
 import { parseMeminfo } from "./proc";
 
 /**
  * This server's own memory: read on demand when a job is placed, and watched
- * for the two moments worth telling someone about. The watch costs nothing
- * while all is well: the kernel wakes it when the control group's
- * `memory.events` changes (it hit its limit, or killed something), and a
- * quarter-minute timer catches a slow climb, which that file does not show.
+ * so that Cody never freezes on it. The limit that counts is the lower of
+ * `memory.max` and `memory.high`: at `memory.high` the kernel already stops
+ * everything in the control group, this server included.
  *
+ * - From {@link HIGH_FRACTION} of the limit: one line in the recent memory
+ *   events, a `memoryHigh` notification naming the biggest processes, and a
+ *   word to each working chat with a big command here. Once until it is back
+ *   under {@link CLEAR_FRACTION}.
+ * - From {@link STOP_FRACTION}: the biggest command a chat runs here is ended
+ *   (memory-relief.ts), one at a time, until there is room again.
+ *   `CODY_MEMORY_GUARD=0` turns this part off.
  * - The kernel stopped a process here for lack of memory: one line in the
  *   recent memory events.
- * - Cody passed {@link HIGH_FRACTION} of its limit: one line and a `memoryHigh`
- *   notification naming the biggest processes, once until it is back under
- *   {@link CLEAR_FRACTION}.
  */
 
 const ROOT = "/sys/fs/cgroup";
 /** Cody is high on memory from this share of its limit, ... */
-export const HIGH_FRACTION = 0.9;
+export const HIGH_FRACTION = 0.8;
 /** ... and back to normal under this one. */
-export const CLEAR_FRACTION = 0.8;
-const POLL_MS = 15_000;
+export const CLEAR_FRACTION = 0.7;
+/** From here the biggest command is ended, when two looks in a row say so, ... */
+export const STOP_FRACTION = 0.92;
+/** ... or at once from here. */
+export const STOP_NOW_FRACTION = 0.96;
+/** An ended command gets this long to give its memory back before the next one is considered. */
+const SETTLE_MS = 5_000;
+const POLL_MS = 5_000;
+/** How often it looks once {@link CLEAR_FRACTION} is passed: a big test can add a gigabyte in seconds. */
+const FAST_POLL_MS = 1_000;
 /** Changes of `memory.events` come in bursts while the limit is hit: at most one reading per this long. */
 const MIN_GAP_MS = 1_000;
 
@@ -45,12 +59,13 @@ export function readLocalMemory(root = ROOT, procRoot = "/proc"): LocalMemory | 
   const machineBytes = meminfo ? meminfo.totalKb * 1024 : null;
   const current = Number.parseInt(readText(`${root}/memory.current`) ?? "", 10);
   const max = Number.parseInt(readText(`${root}/memory.max`) ?? "", 10);
+  const high = Number.parseInt(readText(`${root}/memory.high`) ?? "", 10);
   let usedBytes: number;
   let limitBytes: number;
   if (Number.isSafeInteger(current)) {
     const inactive = /^inactive_file (\d+)$/m.exec(readText(`${root}/memory.stat`) ?? "");
     usedBytes = Math.max(0, current - Number(inactive?.[1] ?? 0));
-    const limits = [Number.isSafeInteger(max) && max > 0 ? max : null, machineBytes].filter((value): value is number => value !== null);
+    const limits = [max, high, machineBytes].filter((value): value is number => value !== null && Number.isSafeInteger(value) && value > 0);
     if (limits.length === 0) return null;
     limitBytes = Math.min(...limits);
   } else if (meminfo && machineBytes !== null) {
@@ -99,6 +114,10 @@ interface WatchState {
   lastAt: number;
   high: boolean;
   oomKills: number | null;
+  /** Looks in a row at or over {@link STOP_FRACTION}. */
+  over: number;
+  /** No command is ended before this. */
+  settleUntil: number;
 }
 
 declare global {
@@ -122,13 +141,53 @@ export async function notifyMachineEvent(event: "memoryHigh" | "workerDiskLow", 
   }
 }
 
-/** Look at this server's memory once, and say what is new. */
-export function checkLocalMemory(state: WatchState, memory: LocalMemory | null, now: number, tell: { event: typeof noteMemoryEvent; notify: (title: string, message: string) => Promise<void>; biggest: () => string[] }): void {
+/** How the watch acts on what it reads. Tests hand in their own. */
+export interface MemoryWatchActions {
+  event: typeof noteMemoryEvent;
+  notify: (title: string, message: string) => Promise<void>;
+  biggest: () => string[];
+  /** The commands chats run here, biggest first. */
+  commands: () => HeavyCommand[];
+  end: (command: HeavyCommand) => void;
+  /** Tell the chat of a command that memory is short, or that the command was ended. */
+  tell: (command: HeavyCommand, what: "warn" | "stopped", memory: LocalMemory, now: number) => Promise<void>;
+}
+
+/** Work nobody waits for: a failure is a line in the log. */
+function later(what: string, work: Promise<void>): void {
+  void work.catch((error: unknown) => {
+    console.warn(`[memory] ${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
+}
+
+/** End the biggest command when memory is nearly gone. True when it did. */
+function relieve(state: WatchState, memory: LocalMemory, share: number, now: number, act: MemoryWatchActions): boolean {
+  if (share < STOP_FRACTION) {
+    state.over = 0;
+    return false;
+  }
+  state.over += 1;
+  if (now < state.settleUntil || (state.over < 2 && share < STOP_NOW_FRACTION)) return false;
+  const [command] = act.commands();
+  if (!command || command.bytes < MIN_COMMAND_BYTES) return false;
+  state.over = 0;
+  state.settleUntil = now + SETTLE_MS;
+  act.end(command);
+  const text = `Cody ended ${command.label} (${gb(command.bytes)} GB): ${gb(memory.usedBytes)} of ${gb(memory.limitBytes)} GB of memory were in use, and a full server freezes every chat.`;
+  console.warn(`[memory] ${text}`);
+  act.event({ at: now, machine: "local", kind: "high", text, detail: { what: "stopped", command: command.label, bytes: command.bytes, usedBytes: memory.usedBytes, limitBytes: memory.limitBytes } });
+  later("telling the chat", act.tell(command, "stopped", memory, now));
+  later("the notification", act.notify("Cody ended a program to stay alive", `${text} The chat that ran it has been told.`));
+  return true;
+}
+
+/** Look at this server's memory once, and act on what is new. */
+export function checkLocalMemory(state: WatchState, memory: LocalMemory | null, now: number, act: MemoryWatchActions): void {
   if (!memory) return;
   if (memory.oomKills !== null) {
     if (state.oomKills !== null && memory.oomKills > state.oomKills) {
       const killed = memory.oomKills - state.oomKills;
-      tell.event({
+      act.event({
         at: now,
         machine: "local",
         kind: "oom",
@@ -139,16 +198,32 @@ export function checkLocalMemory(state: WatchState, memory: LocalMemory | null, 
     state.oomKills = memory.oomKills;
   }
   const share = memory.usedBytes / memory.limitBytes;
+  // Ending something says all the warning would.
+  if (relieve(state, memory, share, now, act)) state.high = true;
   if (share < CLEAR_FRACTION) state.high = false;
   if (share < HIGH_FRACTION || state.high) return;
   state.high = true;
-  const biggest = tell.biggest();
+  const biggest = act.biggest();
   const text = `Cody's server is using ${gb(memory.usedBytes)} of its ${gb(memory.limitBytes)} GB of memory (${Math.round(share * 100)}%).${biggest.length > 0 ? ` Biggest: ${biggest.join(", ")}.` : ""}`;
-  tell.event({ at: now, machine: "local", kind: "high", text, detail: { what: "high", usedBytes: memory.usedBytes, limitBytes: memory.limitBytes, biggest } });
-  void tell.notify("Cody is low on memory", `${text} New jobs go to workers while it lasts.`).catch((error: unknown) => {
-    console.warn(`[workers] the memory notification failed: ${error instanceof Error ? error.message : String(error)}`);
-  });
+  act.event({ at: now, machine: "local", kind: "high", text, detail: { what: "high", usedBytes: memory.usedBytes, limitBytes: memory.limitBytes, biggest } });
+  later("the notification", act.notify("Cody is low on memory", `${text} New jobs go to workers while it lasts.`));
+  const told = new Set<string>();
+  for (const command of act.commands()) {
+    if (command.bytes < MIN_COMMAND_BYTES) break;
+    if (told.has(command.scratch)) continue;
+    told.add(command.scratch);
+    later("telling a chat", act.tell(command, "warn", memory, now));
+  }
 }
+
+const ACTIONS: MemoryWatchActions = {
+  event: noteMemoryEvent,
+  notify: (title, message) => notifyMachineEvent("memoryHigh", title, message),
+  biggest: () => biggestProcesses(),
+  commands: () => (readEnv("MEMORY_GUARD")?.trim() === "0" ? [] : findCommands()),
+  end: (command) => endCommand(command),
+  tell: (command, what, memory, now) => tellChat(command.scratch, (what === "warn" ? warnNote : stoppedNote)(command, memory.usedBytes, memory.limitBytes), now),
+};
 
 function check(): void {
   const state = globalThis.__codyMemoryWatch;
@@ -163,17 +238,23 @@ function check(): void {
     return;
   }
   state.lastAt = now;
+  let share = 0;
   try {
-    checkLocalMemory(state, readLocalMemory(), now, { event: noteMemoryEvent, notify: (title, message) => notifyMachineEvent("memoryHigh", title, message), biggest: () => biggestProcesses() });
+    const memory = readLocalMemory();
+    if (memory) share = memory.usedBytes / memory.limitBytes;
+    checkLocalMemory(state, memory, now, ACTIONS);
   } catch (error) {
-    console.warn(`[workers] reading this server's memory failed: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[memory] reading this server's memory failed: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = setTimeout(check, share >= CLEAR_FRACTION ? FAST_POLL_MS : POLL_MS);
+  state.timer.unref();
 }
 
 /** Start watching (the server calls this once at startup; a second call does nothing). */
 export function startMemoryWatch(): void {
   if (globalThis.__codyMemoryWatch) return;
-  const state: WatchState = { watcher: null, timer: null, pending: null, lastAt: 0, high: false, oomKills: null };
+  const state: WatchState = { watcher: null, timer: null, pending: null, lastAt: 0, high: false, oomKills: null, over: 0, settleUntil: 0 };
   globalThis.__codyMemoryWatch = state;
   try {
     state.watcher = fs.watch(`${ROOT}/memory.events`, { persistent: false }, check);
@@ -184,8 +265,6 @@ export function startMemoryWatch(): void {
   } catch {
     // no cgroup v2 here: the timer alone does it
   }
-  state.timer = setInterval(check, POLL_MS);
-  state.timer.unref();
   check();
 }
 
@@ -193,7 +272,7 @@ export function stopMemoryWatch(): void {
   const state = globalThis.__codyMemoryWatch;
   if (!state) return;
   state.watcher?.close();
-  clearInterval(state.timer ?? undefined);
+  clearTimeout(state.timer ?? undefined);
   clearTimeout(state.pending ?? undefined);
   globalThis.__codyMemoryWatch = undefined;
 }

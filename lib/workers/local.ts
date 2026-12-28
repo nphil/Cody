@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { engineChildEnv } from "../harness/provider-keys";
 import { parseOomKills } from "../machines/memory";
+import { LOCAL_JOB_ENV } from "../machines/memory-relief";
 import type { WorkerArch } from "../machines/types";
 import type { JobMemory } from "./remote";
 
@@ -156,6 +157,7 @@ export function runLocalCommand(options: LocalRunOptions): Promise<LocalRunResul
   let finished = false;
 
   const env = engineChildEnv(undefined, { scratchDir: options.scratchDir ?? null });
+  env[LOCAL_JOB_ENV] = "1";
   const inner = ["-c", '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec sh -c "$0" 2>&1', options.command];
   const cgroupRoot = options.cgroupRoot ?? "/sys/fs/cgroup";
   const oomBefore = oomKillsIn(cgroupRoot);

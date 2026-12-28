@@ -3416,6 +3416,7 @@
   "machines.memory.killed.one": "内存不足，内核停止了 1 个进程（已用 {used} / {limit} GB）。",
   "machines.memory.killed.other": "内存不足，内核停止了 {count} 个进程（已用 {used} / {limit} GB）。",
   "machines.memory.high": "内存已用 {used} / {limit} GB（{percent}%）。",
+  "machines.memory.stopped": "为保持聊天运行，Cody 结束了 {command}（{size} GB）：当时内存已用 {used} / {limit} GB。",
   "machines.memory.biggest": "占用最多：{list}。",
   "machines.memory.cooldownOom": "内核因内存不足停止了一个进程，所以它在 {minutes} 分钟内排在其他工作机之后。",
   "machines.memory.cooldownPressure": "它内存紧张，所以在 {minutes} 分钟内排在其他工作机之后。",

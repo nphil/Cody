@@ -3416,6 +3416,7 @@
   "machines.memory.killed.one": "メモリ不足のため、カーネルがプロセスを1つ停止しました（{limit} GB 中 {used} GB を使用中）。",
   "machines.memory.killed.other": "メモリ不足のため、カーネルがプロセスを{count}個停止しました（{limit} GB 中 {used} GB を使用中）。",
   "machines.memory.high": "メモリを {limit} GB 中 {used} GB 使用しています（{percent}%）。",
+  "machines.memory.stopped": "チャットを動かし続けるため、Cody が {command}（{size} GB）を終了しました（メモリ {limit} GB 中 {used} GB 使用）。",
   "machines.memory.biggest": "使用量の多いもの: {list}。",
   "machines.memory.cooldownOom": "メモリ不足でカーネルがプロセスを停止したため、{minutes} 分間はほかのワーカーより後回しにします。",
   "machines.memory.cooldownPressure": "メモリが足りなかったため、{minutes} 分間はほかのワーカーより後回しにします。",

@@ -87,10 +87,23 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   puts the workers where it fits first, after the ones short of memory have been put behind the calm ones. A worker whose kernel killed a job for lack of memory goes behind the others for
   5 min, one short of it (PSI `some avg10` ≥ 10%) for 2 min. A job killed for memory gets its one rerun only on a machine
   with MORE memory (`minCapMB`); with none, it fails and says so. Memory never refuses a job by itself: it only reorders.
-  This server's own control group is watched by the kernel (`fs.watch` on `memory.events`, plus a 15 s timer for a slow
-  climb): an out-of-memory kill is a line in the recent memory events, passing 90% of the limit sends one `memoryHigh`
-  notification naming the biggest processes (again only after it fell under 80%). `GET /api/machines/memory` (any
+  This server's own control group is watched too, next item. `GET /api/machines/memory` (any
   signed-in person, like the meters) feeds the Machines panel: jobs per machine in the last 24 h and the week's events.
+- **Cody's own memory: the guard** (`lib/machines/memory-watch.ts`, `memory-relief.ts`, `memory-chats.ts`). All chats,
+  engines and commands share one control group. At `memory.high` the kernel puts every one of them to sleep, the server
+  included, so THAT is the limit (`readLocalMemory`: the lower of `memory.max`, `memory.high` and the machine). Before,
+  the alarm stood at 90% of `memory.max` (21.6 of 24 GB) behind a brake at 21 GB and could never sound: twenty
+  emulators of one test froze Cody for three minutes (2026-12-27). It looks every 5 s, every second from 70%.
+  From 80% (once until back under 70%): a line in the memory events, the `memoryHigh` push, and a steer to each WORKING
+  chat with a command of 512 MB or more here. From 92% on two looks in a row, or 96% at once: the biggest command is
+  ended (SIGTERM, 3 s later SIGKILL), one per 5 s, and its chat and the person are told. `CODY_MEMORY_GUARD=0` turns off
+  the chat notes and the ending. A command = the first process below an engine that carries the chat's `CODY_SCRATCH`
+  and is no engine itself (Cody's tools folder, or an engine's name), with all it started; also what such a command left
+  behind under init, and a job `run_on_worker` runs here (`CODY_LOCAL_JOB`). The server's direct children, engines,
+  their workers, browsers and a person's terminals are never candidates; MCP and language servers an engine started are.
+  Nothing on this path may load a module late: loading the session manager while memory was gone added 20 s of silence
+  in the proof. Measured with a real `memory.high` of 3 GB on the Proxmox worker (12 programs filling it): 97 to 114 s
+  without an answer before, 0.2 s after; up to 14 s when they take 3 GB within 2 s.
 - **Queue and fallback** (`scheduler.ts`). One dispatcher per server; a freed slot goes to the oldest job that can use it,
   except that chats take turns (`turns`: fewest jobs running or ahead, then served longest ago; after 5 min only age counts). 16 jobs wait at most, 30 min each. It re-looks every 5 s while anything waits. Knowledge
   of a worker, newest wins: live meter (6 s fresh), ssh probe (cached 15 s, a failure 30 s, dropped when a job ends

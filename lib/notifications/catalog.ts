@@ -158,7 +158,7 @@ export const NOTIFICATION_EVENTS: readonly NotificationEventSpec[] = [
     id: "memoryHigh",
     group: "problems",
     label: "Cody low on memory",
-    description: "Cody's server passed 90% of its memory limit. Once until it is back under 80%.",
+    description: "Cody's server passed 80% of its memory limit, or had to end a big program to keep the chats running.",
     scope: "account",
     defaultEnabled: true,
     defaultPriority: 4,
