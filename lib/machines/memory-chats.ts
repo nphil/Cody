@@ -19,24 +19,44 @@ declare global {
 
 const AUTOMATIC = "This is an automatic message from Cody, not from the user.";
 const INSTEAD = "Run fewer of them at once (count all your helpers together), or use `run_on_worker`.";
+/** More than this many are not named one by one. */
+const NAMED_MAX = 4;
 
-/** The server is getting full and this chat has a big command here. */
-export function warnNote(command: HeavyCommand, usedBytes: number, limitBytes: number): string {
+/** What to do about what a chat holds, by kind; the same words whether it was ended or not. */
+const ADVICE: Record<HeavyCommand["kind"], string> = {
+  command: INSTEAD,
+  kernel: "Drop big variables as soon as you have what you need (`reset: true` on an eval call empties the kernel).",
+  database: "An open database keeps its memory until every handle to it is closed, your helpers' too: `close()` each one as soon as you have what you need, and never keep several open.",
+};
+
+/** The server is getting full and this chat holds much of it: `commands` are the chat's own, biggest first. */
+export function warnNote(commands: readonly HeavyCommand[], usedBytes: number, limitBytes: number): string {
+  const named = commands.slice(0, NAMED_MAX);
+  const list = named.map((command) => `\`${command.label}\` ${gb(command.bytes)} GB`).join(", ");
+  const kinds = new Set(named.map((command) => command.kind));
   return [
     AUTOMATIC,
-    `Cody's server is using ${gb(usedBytes)} of its ${gb(limitBytes)} GB of memory, which all chats share, and \`${command.label}\` from this chat holds ${gb(command.bytes)} GB of it.`,
-    `Start nothing more of that size here. ${INSTEAD}`,
-    "If it keeps growing, Cody ends the biggest command on the server so that the chats keep running.",
+    `Cody's server is using ${gb(usedBytes)} of its ${gb(limitBytes)} GB of memory, which all chats share. From this chat: ${list}${commands.length > named.length ? `, and ${commands.length - named.length} more` : ""}.`,
+    "Start nothing more of that size here.",
+    ...[...kinds].map((kind) => ADVICE[kind]),
+    "If it keeps growing, Cody ends the biggest one on the server so that the chats keep running.",
   ].join(" ");
 }
 
 /** This chat's command was ended. */
 export function stoppedNote(command: HeavyCommand, usedBytes: number, limitBytes: number): string {
+  const what = command.kind === "command" ? `(${command.processes.length} ${command.processes.length === 1 ? "process" : "processes"}, ${gb(command.bytes)} GB)` : `(${gb(command.bytes)} GB)`;
+  const after: Record<HeavyCommand["kind"], string> = {
+    command: "Its result is incomplete, so do not count it as a failure of the code. Do not start it again the same way.",
+    kernel: "Its variables are gone and the cell that ran is incomplete, so do not count it as a failure of the code. Do not load the same amount again.",
+    database: "Saved work is kept (omp saves ten seconds after an edit): open it again when you need it.",
+  };
   return [
     AUTOMATIC,
-    `Cody ended \`${command.label}\` (${command.processes.length} ${command.processes.length === 1 ? "process" : "processes"}, ${gb(command.bytes)} GB): it was the biggest command on the server when ${gb(usedBytes)} of ${gb(limitBytes)} GB of memory were in use, and a full server freezes every chat.`,
-    `Its result is incomplete, so do not count it as a failure of the code. Do not start it again the same way. ${INSTEAD}`,
-    "If one of your helpers ran it, tell that helper.",
+    `Cody ended \`${command.label}\` ${what}: it was the biggest program a chat ran on the server when ${gb(usedBytes)} of ${gb(limitBytes)} GB of memory were in use, and a full server freezes every chat.`,
+    after[command.kind],
+    ADVICE[command.kind],
+    "If one of your helpers used it, tell that helper.",
   ].join(" ");
 }
 

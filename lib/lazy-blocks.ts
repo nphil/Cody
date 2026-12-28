@@ -13,7 +13,7 @@
  *  - Only strings longer than LAZY_BLOCK_MIN_CHARS (UTF-16 units) are stubbed.
  *  - Block order and indexes never change: `blockIndex` is the index in
  *    `message.content`, which is what the detail route addresses.
- *  - assistant thinking (not narration): `thinking: ""`, `deferred: true`,
+ *  - assistant thinking: `thinking: ""`, `deferred: true`,
  *    `lazyChars`, `lazyEntry`.
  *  - toolResult text block (only of a generic call paired on the walk, see
  *    projectLazyBlocks): `text` = first LAZY_PREVIEW_CHARS units,
@@ -141,7 +141,7 @@ function classifyCall(toolName: string, input: unknown): "specialized" | "comman
 
 function projectAssistantBlock(block: AssistantContentBlock, entryId: string, genericCalls: Set<string> | undefined): AssistantContentBlock {
   if (block.type === "thinking") {
-    if (block.narration || block.deferred || !isOversizedText(block.thinking)) return block;
+    if (block.deferred || !isOversizedText(block.thinking)) return block;
     // An allowlisted stub, not a spread of the stored block: engine-only fields (thinkingSignature, ...) stay on disk.
     return { type: "thinking", thinking: "", deferred: true, lazyChars: block.thinking.length, lazyEntry: entryId };
   }

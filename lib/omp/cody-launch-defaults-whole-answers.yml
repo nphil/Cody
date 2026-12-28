@@ -1,0 +1,14 @@
+# Cody launch layer (see cody-launch-defaults.ts). Unlike the other layers this one
+# also applies when config.yml says otherwise.
+#
+# What the agent writes to the person between two steps can come back from Anthropic
+# as a signed thinking block; omp marks it `narration` and Cody shows it as the
+# answer it is. Both settings below ask the provider for something shorter INSTEAD of
+# the thinking text, and that hits those blocks too: a headline of about 60 characters
+# with titles, an empty text with omit. The real text never reaches this computer, so
+# nothing can bring it back (measured on the real API with omp 19.8.15, 2026-12-28: every
+# longer text of three hours was gone in all chats). They only tidy up omp's own terminal
+# UI; Cody folds thinking by itself. Older engines have no such keys and ignore them.
+
+thinkingTitles: false
+omitThinking: false

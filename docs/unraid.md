@@ -165,12 +165,17 @@ behind an authenticating reverse proxy.
   container log prints a warning at boot while the limit is under 8192). To
   check a running container: `cat /sys/fs/cgroup/pids.max` inside it, and
   `/sys/fs/cgroup/pids.events` (`max` counts refused forks).
-- **Overnight runs carry on by themselves.** If a chat's engine stops making
-  progress (a tool call that never answers), dies, or the container restarts
-  in the middle of a run, Cody restarts the engine and tells the agent what
-  happened so it can continue (at most 3 times per chat in 12 hours), and
-  sends a push notification if you set them up. Set `CODY_RUN_RECOVERY=0` to
-  turn this off.
+- **Cut-off chats carry on by themselves.** If a chat's engine stops making
+  progress (a tool call that never answers) or dies, or the container goes down
+  in the middle of its work (an update, a crash, a full memory, a power cut),
+  Cody starts that chat again, tells the agent what happened and what it lost,
+  and hands over messages that were still waiting. Chats that were idle stay
+  closed. After a restart you get one push notification that names the chats
+  that go on, if you set them up. A chat whose engine fails three times in 12
+  hours, or that was working through three crashes of Cody in two hours, is
+  left to you. This needs a container that comes back by itself (`--restart
+  unless-stopped`, as in the bundled template). Set `CODY_RUN_RECOVERY=0` to
+  turn it off.
 
 ## Resilience: Tailscale, limits and snapshots
 
@@ -642,7 +647,8 @@ An update recreates the container, and with it goes every Debian package install
 the background, so Cody itself never waits. Without network it tries three times, says so in the container log and goes on.
 
 **Extra tools** (`CODY_TOOLS_EXTRA`) names tools that are not on PATH as `name=/absolute/path`, so a job that asks for
-one with `run_on_worker` may run on this server when no worker takes it.
+one with `run_on_worker` may run on this server when no worker takes it. A command that runs one of these files counts as
+a whole build, so on a loaded server Cody sends it to a worker.
 
 ## SSH into the container
 

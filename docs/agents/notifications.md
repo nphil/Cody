@@ -66,6 +66,11 @@ edits them; `app/api/notifications/{route,test,presence,action}`.
   `<codyUrl>/?settings=providers`: `AppShell` opens the Settings hub named by
   `?settings=<hub>` on load (`getInitialSettingsTab`,
   `lib/initial-navigation.ts`; an unknown hub opens nothing).
+  The same kind reminds once on each of the last three days before a login with
+  a known end stops working (`evaluateLoginEnding`; Claude logins last about 30
+  days, omp 19.8.15+): "Claude · Secondary: sign in again soon" with the time in
+  the reader's zone. Remembered per account and day, and forgotten a day after
+  that end; signing in again moves the end by weeks and stops it.
 - **Scheduled messages** (`lib/scheduled/notify.ts`): the `scheduled` kind
   (progress group, on by default, priority 3) says a scheduled message was sent
   into its chat, or gave up and why ("Open the chat to retry or cancel it").
@@ -73,8 +78,9 @@ edits them; `app/api/notifications/{route,test,presence,action}`.
   The preview is the person's own words, clipped to a line.
 - **Engine crash alerts.** When a chat's engine exits without anyone asking (not
   Stop, close, a settings/routing restart, idle dispose or server shutdown),
-  `AgentSessionWrapper.handleProcessExit` (lib/rpc-manager.ts) classifies the
-  exit with `classifyEngineExit` (lib/engine-crash.ts, browser-safe, tested in
+  `AgentSessionWrapper.handleProcessExit` (lib/rpc-manager.ts) and an ACP
+  session's exit in the middle of a turn call `reportEngineExit`
+  (lib/engine-exit.ts), which classifies the exit with `classifyEngineExit` (lib/engine-crash.ts, browser-safe, tested in
   lib/engine-crash.test.mjs) from the exit code/signal, the last stderr lines,
   the cgroup counter deltas (`oom_kill` in memory.events, `max` in pids.events,
   read once at spawn and once at exit by lib/engine-crash-host.ts, never
@@ -82,7 +88,10 @@ edits them; `app/api/notifications/{route,test,presence,action}`.
   reason comes out: `out_of_memory`, `disk_full` (names tmp/data/quota),
   `too_many_processes`, `crashed` (with the last error line, one line, capped,
   secrets stripped) or `server_restarted` (lib/run-recovery/supervisor.ts
-  `resumeInterrupted` on boot for chats the journal says were running).
+  `takeOver` at boot, for chats the journal says were running; `stop` says what
+  took the server down, and for an update `detail` is the new version. It is a
+  line in the chat and one push per person for all their chats, no pop-up per
+  chat).
   `crashRecoveryOutlook(session)` says whether Cody restarts the chat
   automatically (`automatic`), has given up after 3 tries (`gave_up`) or needs a
   message (`manual`). That one notice goes four ways: the wrapper's `notice`

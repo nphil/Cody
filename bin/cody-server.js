@@ -24,6 +24,7 @@ const { startMemoryWatch, stopMemoryWatch } = jiti("../lib/machines/memory-watch
 const { startScheduledSender, stopScheduledSender } = jiti("../lib/scheduled/scheduler.ts");
 const { startRunRecovery, stopRunRecovery } = jiti("../lib/run-recovery/supervisor.ts");
 const { markServerShuttingDown } = jiti("../lib/run-recovery/shutdown.ts");
+const { noteServerStopping } = jiti("../lib/run-recovery/server-life.ts");
 const { stopMachineSampler } = jiti("../lib/machines/sampler.ts");
 const { startPageReporter, stopPageReporter } = jiti("../lib/workers/page-report.ts");
 
@@ -176,6 +177,7 @@ async function main(argv = process.argv.slice(2)) {
   const shutdown = () => {
     // First: every engine this is about to close is dying with the server, so its run in flight is to be picked up again at the next boot, not forgotten.
     markServerShuttingDown();
+    noteServerStopping(Date.now());
     stopRunRecovery();
     getTerminalManager().dispose();
     stopEngineHousekeeping();

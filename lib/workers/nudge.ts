@@ -8,7 +8,7 @@
  * It fires for two reasons. The server is struggling (load above the core
  * count, or the kernel reports memory / disk waits: lib/machines/psi.ts), and
  * any heavy command then gets the line; or the command is a whole build or
- * test suite (`isWholeBuild`: cargo, gradle, `npm test`, `next build`…) and a
+ * test suite (`isWholeBuild`: cargo, gradle, swift, `npm test`, `next build`…) and a
  * worker is switched on, so such builds go to the worker by default, load or no load.
  *
  * Pure: its one import is pure too (./commands), so the omp extension that
@@ -138,6 +138,6 @@ export function refusalText(job: WholeJob, strain: Strain, cwd: string | undefin
   const directory = job.cwd ?? cwd;
   // The worker copies the project without node_modules.
   const command = job.kind === "package" || job.kind === "next" || job.kind === "js-tests" ? `npm ci && ${job.command}` : job.command;
-  const call = JSON.stringify(directory ? { command, cwd: directory } : { command });
+  const call = JSON.stringify({ command, ...(directory ? { cwd: directory } : {}), ...(job.tool ? { tools: [job.tool] } : {}) });
   return `Not run${job.others ? " (none of it)" : ""}: this server is overloaded (${why}), so whole builds and test suites run on a worker. Call run_on_worker ${call}${job.others ? " and do the rest in bash" : ""}. If it must run on this server (needs its services, ports or secrets), prefix ${RUN_HERE_MARK}.`;
 }

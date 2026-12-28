@@ -31,12 +31,20 @@ import { isRecord } from "./type-guards";
 
 export type EngineCrashReason = "out_of_memory" | "disk_full" | "too_many_processes" | "crashed" | "server_restarted" | "token_burn" | "helper_switched";
 
+/**
+ * What took Cody's server down (lib/run-recovery/server-life.ts): Cody was
+ * updated, somebody restarted it, its memory ran out, it stopped answering, the
+ * whole machine went down, or it died without a word.
+ */
+export type ServerStopWhy = "update" | "restart" | "memory" | "frozen" | "machine" | "crash";
+
 /** What Cody does next: restart the chat by itself, stopped trying, or waits for the person. */
 export type EngineCrashRecovery = "automatic" | "gave_up" | "manual";
 
 export type EngineCrashDisk = "tmp" | "data";
 
 export const ENGINE_CRASH_REASONS: readonly EngineCrashReason[] = ["out_of_memory", "disk_full", "too_many_processes", "crashed", "server_restarted", "token_burn", "helper_switched"];
+export const SERVER_STOP_WHYS: readonly ServerStopWhy[] = ["update", "restart", "memory", "frozen", "machine", "crash"];
 export const ENGINE_CRASH_RECOVERIES: readonly EngineCrashRecovery[] = ["automatic", "gave_up", "manual"];
 
 /** `customType` of the persistent line a crash leaves in a chat's transcript. */
@@ -96,8 +104,10 @@ export interface EngineExitInput {
 /** What went wrong, serializable: the notice, the stored record and the SSE frame all carry exactly this. */
 export interface EngineCrashInfo {
   reason: EngineCrashReason;
-  /** The engine's last error line, sanitized; null when it left none or the reason says it all. */
+  /** The engine's last error line, sanitized; null when it left none or the reason says it all. For an update, the new version. */
   detail: string | null;
+  /** What took the server down, for `server_restarted`. */
+  stop?: ServerStopWhy;
   /** Which disk, for `disk_full`; null when it could not be told. */
   disk: EngineCrashDisk | null;
   /** The disk is under a quota rather than full. */
@@ -207,7 +217,12 @@ export const ENGINE_CRASH_TEXT = {
   "engineCrash.crashed": "The engine crashed on its own.",
   "engineCrash.crashedCode": "The engine crashed on its own (exit code {code}).",
   "engineCrash.crashedSignal": "The engine crashed on its own (stopped by {signal}).",
-  "engineCrash.server_restarted": "Cody's server restarted, which stopped this chat's engine.",
+  "engineCrash.server_restarted.update": "Cody was updated to {version}. The restart cut this chat off in the middle of its work.",
+  "engineCrash.server_restarted.restart": "Cody's server was restarted, which cut this chat off in the middle of its work.",
+  "engineCrash.server_restarted.memory": "Cody's server ran out of memory and restarted, which cut this chat off in the middle of its work.",
+  "engineCrash.server_restarted.frozen": "Cody's server stopped responding and was restarted, which cut this chat off in the middle of its work.",
+  "engineCrash.server_restarted.machine": "The machine Cody runs on went down, which cut this chat off in the middle of its work.",
+  "engineCrash.server_restarted.crash": "Cody's server stopped without warning, which cut this chat off in the middle of its work.",
   "engineCrash.token_burn.chat": "Cody stopped this chat's run because it was using tokens far faster than normal.",
   "engineCrash.token_burn.helper": "Cody stopped a helper in this chat because it was using tokens far faster than normal.",
   "engineCrash.token_burn.unstopped": "A helper in this chat is using tokens far faster than normal, and Cody could not stop it.",
@@ -243,7 +258,7 @@ export interface EngineCrashNotice extends EngineCrashInfo {
 
 export interface EngineCrashWords {
   headline: string;
-  /** "Last error: …", when the engine left one; for `token_burn`, what the guard saw. */
+  /** "Last error: …", when the engine left one; for `token_burn`, what the guard saw. An update names its version in the headline instead. */
   detail: string | null;
   next: string;
 }
@@ -267,7 +282,7 @@ export function describeEngineCrash(notice: EngineCrashInfo & { recovery: Engine
       headline = tr("engineCrash.too_many_processes");
       break;
     case "server_restarted":
-      headline = tr("engineCrash.server_restarted");
+      headline = tr(`engineCrash.server_restarted.${notice.stop ?? "restart"}`, { version: notice.detail ?? "" });
       break;
     case "token_burn":
       headline = tr(notice.recovery === "automatic" ? "engineCrash.token_burn.helper" : notice.recovery === "gave_up" ? "engineCrash.token_burn.unstopped" : "engineCrash.token_burn.chat");
@@ -287,7 +302,7 @@ export function describeEngineCrash(notice: EngineCrashInfo & { recovery: Engine
   } else {
     next = notice.recovery === "gave_up" ? tr("engineCrash.next.gaveUp") : tr("engineCrash.next.manual");
   }
-  const detail = notice.detail === null ? null : tr(notice.reason === "token_burn" ? "engineCrash.token_burn.detail" : notice.reason === "helper_switched" ? "engineCrash.helper_switched.detail" : "engineCrash.detail", { detail: notice.detail });
+  const detail = notice.detail === null || notice.reason === "server_restarted" ? null : tr(notice.reason === "token_burn" ? "engineCrash.token_burn.detail" : notice.reason === "helper_switched" ? "engineCrash.helper_switched.detail" : "engineCrash.detail", { detail: notice.detail });
   return { headline, detail, next };
 }
 
@@ -314,6 +329,7 @@ export function readEngineCrashNotice(value: unknown): EngineCrashNotice | null 
   const recovery = ENGINE_CRASH_RECOVERIES.find((candidate) => candidate === raw.recovery);
   if (!reason || !recovery || typeof raw.at !== "number" || !Number.isFinite(raw.at)) return null;
   const disk = raw.disk === "tmp" || raw.disk === "data" ? raw.disk : null;
+  const stop = SERVER_STOP_WHYS.find((candidate) => candidate === raw.stop);
   const detail = typeof raw.detail === "string" && raw.detail.trim() !== "" ? sanitizeCrashLine(raw.detail) : null;
   return {
     reason,
@@ -321,6 +337,7 @@ export function readEngineCrashNotice(value: unknown): EngineCrashNotice | null 
     at: raw.at,
     detail,
     disk,
+    ...(stop ? { stop } : {}),
     quota: raw.quota === true,
     code: typeof raw.code === "number" && Number.isFinite(raw.code) ? raw.code : null,
     signal: typeof raw.signal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(raw.signal) ? raw.signal : null,

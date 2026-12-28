@@ -30,6 +30,7 @@
 import type { AgentMessage, AssistantMessage, SessionContext, SessionEntry } from "./types";
 import { aggregateMessageUsage, countEditRejections, emptyUsageTotals, type UsageTotals } from "./session-usage";
 import { isRecord } from "./type-guards";
+import { narrationAsText } from "./normalize";
 
 export const HISTORY_PAGE_DEFAULT_LIMIT = 80;
 export const HISTORY_PAGE_MAX_LIMIT = 200;
@@ -302,7 +303,7 @@ function slimTreeEntry(entry: SessionEntry): SessionEntry {
       preview = content.slice(0, TREE_LABEL_CHARS);
     } else if (Array.isArray(content)) {
       const blocks: Array<{ type: "text"; text: string }> = [];
-      for (const block of content) {
+      for (const block of narrationAsText(content as unknown[])) {
         if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
           blocks.push({ type: "text", text: block.text.slice(0, TREE_LABEL_CHARS) });
           if (blocks.length >= TREE_LABEL_BLOCKS) break;

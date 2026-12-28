@@ -161,7 +161,7 @@ export async function POST(request: Request) {
   // An update of the running engine must not leave live children on the old
   // binary; the browser reconnects sessions on demand with the fresh install.
   if (getHarness().id === adapter.id) {
-    await restartAllRpcSessions().catch(() => {});
+    await restartAllRpcSessions("updated").catch(() => {});
   }
 
   // The health probe proved the engine RUNS; it did not necessarily report

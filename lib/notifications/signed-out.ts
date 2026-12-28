@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { OmpCredentialRow } from "../harness/omp-credentials";
+import { formatToolTime } from "../tool-time";
 import { isSignedOutCause } from "../usage/credential-health";
 import { TITLE_MAX_CHARS, buildBody, clipChars, providerDisplayName, singleLine } from "./compose";
 
@@ -11,7 +12,10 @@ import { TITLE_MAX_CHARS, buildBody, clipChars, providerDisplayName, singleLine 
  * renew it for good, omp disabled the credential and wrote why, and the one fix
  * is for the owner to sign in again. A red chip on the Providers page was not
  * enough (an expired Claude login sat unnoticed for two days, mistaken for
- * quota), so it is pushed.
+ * quota), so it is pushed. A login with a known end (Claude's lasts about 30
+ * days) is announced on each of its last three days too: omp warns about that
+ * in its own terminal only, and a run cut off at night is the costly way to
+ * find out.
  *
  * Pure: the rows come from omp's credential store
  * (lib/harness/omp-credentials.ts) and nothing here knows what was announced
@@ -71,15 +75,55 @@ function accountName(position: number): string {
   return `Account ${position + 1}`;
 }
 
+function whoOf(alert: Pick<SignedOutAlert, "provider" | "position" | "providerAccounts">): string {
+  const provider = providerDisplayName(alert.provider);
+  return alert.providerAccounts > 1 ? `${provider} · ${accountName(alert.position)}` : provider;
+}
+
 /** What one alert says: which account, and whether Cody can carry on without it. */
 export function describeSignedOut(alert: SignedOutAlert): { title: string; body: string } {
-  const provider = providerDisplayName(alert.provider);
-  const who = alert.providerAccounts > 1 ? `${provider} · ${accountName(alert.position)}` : provider;
   const consequence = alert.otherUsable ? "so Cody is using your other accounts" : "so Cody cannot use it";
   return {
-    title: clipChars(singleLine(`${who} was signed out`), TITLE_MAX_CHARS),
+    title: clipChars(singleLine(`${whoOf(alert)} was signed out`), TITLE_MAX_CHARS),
     body: buildBody(`Its login expired, ${consequence}. Sign in again: Settings › Providers.`),
   };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** A login is announced once on each of its last this many days, as omp's terminal does. */
+export const LOGIN_ENDING_DAYS = 3;
+
+/** One stored account that has to be signed in again soon. */
+export interface LoginEndingAlert extends Pick<SignedOutAlert, "provider" | "credentialId" | "position" | "providerAccounts"> {
+  /** 3, 2 or 1. */
+  daysLeft: number;
+  /** Epoch ms from which the login stops working. */
+  endsAt: number;
+}
+
+/** Every login still working that ends within {@link LOGIN_ENDING_DAYS} days. */
+export function evaluateLoginEnding(rows: readonly OmpCredentialRow[], now: number): LoginEndingAlert[] {
+  return rows.flatMap((row) => {
+    const endsAt = row.disabledCause === null && row.loginEndsAt ? Date.parse(row.loginEndsAt) : Number.NaN;
+    const daysLeft = Math.ceil((endsAt - now) / DAY_MS);
+    if (!(daysLeft >= 1 && daysLeft <= LOGIN_ENDING_DAYS)) return [];
+    const siblings = rows.filter((other) => other.provider === row.provider);
+    return [{ provider: row.provider, credentialId: row.id, position: siblings.indexOf(row), providerAccounts: siblings.length, daysLeft, endsAt }];
+  });
+}
+
+/** What one reminder says, with the time in the reader's own zone. */
+export function describeLoginEnding(alert: LoginEndingAlert, zone: string): { title: string; body: string } {
+  return {
+    title: clipChars(singleLine(`${whoOf(alert)}: sign in again soon`), TITLE_MAX_CHARS),
+    body: buildBody(`Its login ends ${formatToolTime(alert.endsAt, zone)}. Sign in again before then and nothing stops: Settings › Providers.`),
+  };
+}
+
+/** One reminder per account and day. It can be forgotten a day after the login's end: signing in again moves that end by weeks. */
+export function loginEndingMemory(alert: LoginEndingAlert): { fingerprint: string; until: number } {
+  const digest = createHash("sha256").update(["login-ending", alert.provider, alert.credentialId, alert.daysLeft].join("|")).digest("hex");
+  return { fingerprint: digest.slice(0, 24), until: alert.endsAt + DAY_MS };
 }
 
 /** Starts every remembered signed-out alert, which tells it apart from a quota window's (those are bare hex). */

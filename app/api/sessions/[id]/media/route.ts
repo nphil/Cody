@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { readBlobRefSync } from "@/lib/omp/session-files";
-import { isDeferrableToolResultImage, loadSessionForHistoryPage } from "@/lib/session-reader";
+import { deferrableToolResultImages, loadSessionForHistoryPage } from "@/lib/session-reader";
 import { apiErrorResponse, resolveEngineSessionOr404, resolveSessionPathOr404 } from "@/lib/api-utils";
 import { findEngineToolResultImage } from "@/lib/engine-transcript";
 import { engineForSession } from "@/lib/harness/session-engine";
@@ -11,9 +11,9 @@ import { engineForSession } from "@/lib/harness/session-engine";
  * Streams one tool-result image's bytes. The context routes defer tool-result
  * images out of the history payload and replace each with a url-source image
  * block pointing here, so the browser fetches (and caches) them lazily.
- * `index` counts image blocks within the entry with the SAME predicate the
- * deferral uses (session-reader isDeferrableToolResultImage) — the two sides
- * must stay aligned. A chat on a turn-based engine has no entries: its
+ * `index` counts the entry's pictures the way the deferral does (session-reader
+ * deferrableToolResultImages) — the two sides must stay aligned. A chat on a
+ * turn-based engine has no entries: its
  * `entryId` is `engineMediaKey(toolCallId)` (lib/engine-transcript.ts).
  */
 export async function GET(
@@ -56,8 +56,7 @@ export async function GET(
       const content = entry?.type === "message" && Array.isArray((entry.message as { content?: unknown }).content)
         ? (entry.message as { content: unknown[] }).content
         : [];
-      const images = content.filter(isDeferrableToolResultImage);
-      const block = images[index] as { data?: string; mimeType?: string; source?: { data?: string; media_type?: string } } | undefined;
+      const block = deferrableToolResultImages(content)[index] as { data?: string; mimeType?: string; source?: { data?: string; media_type?: string } } | undefined;
       const data = typeof block?.data === "string" ? block.data : block?.source?.data;
       bytes = data ? readBlobRefSync(data) ?? (data.startsWith("blob:") ? null : Buffer.from(data, "base64")) : null;
       mime = block?.mimeType ?? block?.source?.media_type ?? "image/png";

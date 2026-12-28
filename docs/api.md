@@ -843,6 +843,10 @@ Body `{cwd, type, message?, …}`. `type: "prompt"` creates the session and send
 the first message; `type: "ensure_session"` only creates the runtime, which is
 what you want before querying available commands.
 
+Before the engine starts, the project folder `cwd` belongs to is fast-forwarded
+to its branch on the remote if it is a clean main checkout that no chat works in
+(up to 8 s; it never fails the call; `CODY_FRESH_CHECKOUT=0` turns it off).
+
 ```json
 {"success":true,"sessionId":"01a01320-5f8a-7000-b61a-6c288d285aa7","data":null}
 ```

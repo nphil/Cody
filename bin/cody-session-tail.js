@@ -95,6 +95,8 @@ function textOfContent(content) {
   for (const block of content) {
     if (!block || typeof block !== "object") continue;
     if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
+    // Text to the person that the provider returned as thinking (lib/normalize.ts, narrationAsText).
+    else if (block.type === "thinking" && block.narration === true && typeof block.thinking === "string") parts.push(block.thinking);
     else if (block.type === "image") parts.push(DIM + t("terminalTail.image") + RESET);
   }
   return parts.join("\n");

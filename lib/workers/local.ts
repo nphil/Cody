@@ -5,6 +5,7 @@ import { engineChildEnv } from "../harness/provider-keys";
 import { parseOomKills } from "../machines/memory";
 import { LOCAL_JOB_ENV } from "../machines/memory-relief";
 import type { WorkerArch } from "../machines/types";
+import { namedTools } from "./commands";
 import type { JobMemory } from "./remote";
 
 /**
@@ -63,16 +64,6 @@ function onPath(program: string, pathValue: string | undefined): boolean {
   return false;
 }
 
-/** The tools the owner names for this server because they are not on PATH: `name=/absolute/path` pairs (`CODY_TOOLS_EXTRA`), as a worker has them. */
-function namedTools(pairs: string | undefined): Set<string> {
-  const names = new Set<string>();
-  for (const pair of (pairs ?? "").split(/\s+/)) {
-    const [, name, file] = /^([A-Za-z0-9._+-]+)=(\/\S+)$/.exec(pair) ?? [];
-    if (name && fs.existsSync(file)) names.add(name);
-  }
-  return names;
-}
-
 export type LocalFit = { ok: true } | { ok: false; why: string };
 
 /** Could this server run a job that needs this architecture and these tools? */
@@ -82,8 +73,8 @@ export function localFits(request: { arch: WorkerArch | null; tools: readonly st
     return { ok: false, why: `this server is ${arch ?? process.arch}, the job needs ${request.arch}` };
   }
   const pathValue = environment.path ?? process.env.PATH;
-  const named = request.tools.length ? namedTools(environment.extra ?? process.env.CODY_TOOLS_EXTRA) : null;
-  const missing = request.tools.filter((tool) => !named?.has(tool) && !(TOOL_PROGRAMS[tool] ?? [tool]).some((program) => onPath(program, pathValue)));
+  const named = new Set(request.tools.length ? namedTools(environment.extra).filter(([, file]) => fs.existsSync(file)).map(([tool]) => tool) : []);
+  const missing = request.tools.filter((tool) => !named.has(tool) && !(TOOL_PROGRAMS[tool] ?? [tool]).some((program) => onPath(program, pathValue)));
   if (missing.length) return { ok: false, why: `this server does not have ${missing.join(", ")}` };
   return { ok: true };
 }

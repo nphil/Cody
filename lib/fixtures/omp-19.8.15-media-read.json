@@ -1,0 +1,372 @@
+{
+ "recorded": "omp 19.8.15, rpc-ui, a model with input [text, image, audio, video] on openai-completions; it read a one-second video, then a sound file (lib/omp/fixtures/model-controls/rpc-lab.mjs, own fake server)",
+ "entries": [
+  {
+   "type": "message",
+   "id": "04b7d44c",
+   "parentId": "a38a762a",
+   "timestamp": "2026-12-28T19:40:21.898Z",
+   "runtime": {
+    "version": "19.8.15"
+   },
+   "message": {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "LOOK"
+     }
+    ],
+    "attribution": "user",
+    "timestamp": 1798486820946
+   }
+  },
+  {
+   "type": "message",
+   "id": "db9211e4",
+   "parentId": "04b7d44c",
+   "timestamp": "2026-12-28T19:40:21.965Z",
+   "runtime": {
+    "version": "19.8.15"
+   },
+   "message": {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "toolCall",
+      "id": "call_1",
+      "name": "read",
+      "arguments": {
+       "path": "/work/clip.mp4",
+       "i": "Watching the clip"
+      },
+      "partialArgs": "{\"path\":\"/work/clip.mp4\",\"i\":\"Watching the clip\"}",
+      "streamIndex": 0
+     }
+    ],
+    "api": "openai-completions",
+    "provider": "mock",
+    "model": "lab-media",
+    "usage": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0,
+     "totalTokens": 0,
+     "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "total": 0
+     }
+    },
+    "stopReason": "toolUse",
+    "timestamp": 1798486821929,
+    "responseId": "x",
+    "duration": 16.563679999999295,
+    "ttft": 14.745584999998755,
+    "completedAt": 1798486821964,
+    "contextSnapshot": {
+     "promptTokens": 0,
+     "nonMessageTokens": 9487,
+     "toolSchemaTokens": 5748,
+     "compactionEpoch": 0
+    }
+   }
+  },
+  {
+   "type": "message",
+   "id": "cb8a9c8e",
+   "parentId": "539c8e64",
+   "timestamp": "2026-12-28T19:40:24.199Z",
+   "runtime": {
+    "version": "19.8.15"
+   },
+   "message": {
+    "role": "toolResult",
+    "toolCallId": "call_1",
+    "toolName": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "Video: Video: /work/clip.mp4\n- Container: video/mp4 (mov,mp4,m4a,3gp,3g2,mj2)\n- Duration: 1s (1.0s)\n- Resolution: 64x48\n- FPS: 5.00\n- Video codec: h264\n- Audio codec: aac\n- Size: 11.2 KiB\nAttached as video."
+     },
+     {
+      "type": "video",
+      "videoId": "vid_r_2ydvz9ujmmf7",
+      "sourcePath": "local://attached-video-e6616dd9ac2d2a2c.mp4",
+      "mimeType": "video/mp4",
+      "preview": {
+       "type": "image",
+       "data": "blob:sha256:2c2a692df968d5ad4c893a1edaa7a4ea051744109fe0ffe4c2a0f09df1a5299b",
+       "mimeType": "image/png"
+      },
+      "metadata": {
+       "durationSeconds": 1,
+       "width": 64,
+       "height": 48,
+       "sourceFps": 5,
+       "hasAudio": true,
+       "fileSize": 11511
+      }
+     }
+    ],
+    "details": {
+     "resolvedPath": "/work/clip.mp4",
+     "contentType": "video/mp4",
+     "fileSize": 11511,
+     "meta": {
+      "source": {
+       "type": "path",
+       "value": "/work/clip.mp4"
+      }
+     },
+     "readTarget": {
+      "path": "/work/clip.mp4"
+     },
+     "mediaPath": "/work/clip.mp4"
+    },
+    "isError": false,
+    "timestamp": 1798486824169
+   }
+  },
+  {
+   "type": "message",
+   "id": "57ae7c21",
+   "parentId": "cb8a9c8e",
+   "timestamp": "2026-12-28T19:40:24.265Z",
+   "runtime": {
+    "version": "19.8.15"
+   },
+   "message": {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "toolCall",
+      "id": "call_2",
+      "name": "read",
+      "arguments": {
+       "path": "/work/note.mp3",
+       "i": "Hearing the note"
+      },
+      "partialArgs": "{\"path\":\"/work/note.mp3\",\"i\":\"Hearing the note\"}",
+      "streamIndex": 0
+     }
+    ],
+    "api": "openai-completions",
+    "provider": "mock",
+    "model": "lab-media",
+    "usage": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0,
+     "totalTokens": 0,
+     "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "total": 0
+     }
+    },
+    "stopReason": "toolUse",
+    "timestamp": 1798486824243,
+    "responseId": "x",
+    "duration": 18.97812200000044,
+    "ttft": 17.549553000000742,
+    "completedAt": 1798486824264,
+    "contextSnapshot": {
+     "promptTokens": 0,
+     "nonMessageTokens": 9487,
+     "toolSchemaTokens": 5748,
+     "compactionEpoch": 0
+    }
+   }
+  },
+  {
+   "type": "message",
+   "id": "c579c4f8",
+   "parentId": "4d1539ad",
+   "timestamp": "2026-12-28T19:40:25.111Z",
+   "runtime": {
+    "version": "19.8.15"
+   },
+   "message": {
+    "role": "toolResult",
+    "toolCallId": "call_2",
+    "toolName": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "/work/note.mp3 (audio/mpeg, 0s, mp3, 8 kHz, mono, 765 B)"
+     },
+     {
+      "type": "audio",
+      "data": "SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU5LjI3LjEwMAAAAAAAAAAAAAAA/+M4wAAAAAAAAAAAAEluZm8AAAAPAAAABwAAAtAAZmZmZmZmZmZmZmZmZmaAgICAgICAgICAgICAgJmZmZmZmZmZmZmZmZmZs7Ozs7Ozs7Ozs7Ozs7OzzMzMzMzMzMzMzMzMzMzm5ubm5ubm5ubm5ubm5v//////////////////AAAAAExhdmM1OS4zNwAAAAAAAAAAAAAAACQEIAAAAAAAAALQlMDCnwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+MYxAALqALRuUEAAqgpQB/wAfB8H8oCBwpggCDoPvwQBDg////8Tg4CFQIA+ficHAQqBAHz9YEDHP9CBECCBDhzhWw5P+K1/+MYxAwQAPKU4ZQ4AAv6FugDdGTABsLLQBwYDeBRyhOwuYCZw6fgq4O4CQAQARGB8C7/8dGo1OOHhL/hIGhKdBr//////////+MYxAcM+IJAAd4AAduDDq6UMS8pgSAamAMAIRAMGcrAKZcw3JhsBDmDICOYEoGRgUgSGBWAwW22G/+u+jK38a2YAAARgMgP/+MYxA4M0Io0AAewKZghAsGF2J+ah1M5q/inmGIDMYJ4HpgQgTmA0A8YDoJJlK4lPgOVp7fcMKSxUpI3T5VKTG3MK2Fr1ByA/+MYxBUSML5cAV0QAAowiDAxULA0+u42hB0wJA1kzM0rxUBXZh+nt526TDm88+7zsYDQ/Bw4msEOJDnDHKO4Y6nBCCAAAkST/+MYxAcOwK6gUZNgABwEslUl47xKAnwDjpZkkn4EljSHYQdExZfj+Hgjn5YM9+XBMHAuc/lxIFwTFm/9YqLC7BZMQU1FMy4x/+MYxAcAAANIAcAAADAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV",
+      "mimeType": "audio/mpeg",
+      "durationSeconds": 0.504,
+      "sourcePath": "local://attached-audio-5aeef0b4e078ce97.mp3"
+     }
+    ],
+    "details": {
+     "resolvedPath": "/work/note.mp3",
+     "contentType": "audio/mpeg",
+     "fileSize": 765,
+     "meta": {
+      "source": {
+       "type": "path",
+       "value": "/work/note.mp3"
+      }
+     },
+     "readTarget": {
+      "path": "/work/note.mp3"
+     },
+     "mediaPath": "/work/note.mp3"
+    },
+    "isError": false,
+    "timestamp": 1798486825106
+   }
+  },
+  {
+   "type": "message",
+   "id": "dd0e290c",
+   "parentId": "c579c4f8",
+   "timestamp": "2026-12-28T19:40:25.163Z",
+   "runtime": {
+    "version": "19.8.15"
+   },
+   "message": {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "OK"
+     }
+    ],
+    "api": "openai-completions",
+    "provider": "mock",
+    "model": "lab-media",
+    "usage": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0,
+     "totalTokens": 0,
+     "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "total": 0
+     }
+    },
+    "stopReason": "stop",
+    "timestamp": 1798486825136,
+    "responseId": "x",
+    "duration": 19.325865999999223,
+    "ttft": 18.929925999998886,
+    "completedAt": 1798486825161,
+    "contextSnapshot": {
+     "promptTokens": 0,
+     "nonMessageTokens": 9487,
+     "toolSchemaTokens": 5748,
+     "compactionEpoch": 0
+    }
+   }
+  }
+ ],
+ "frames": [
+  {
+   "type": "message_end",
+   "message": {
+    "role": "toolResult",
+    "toolCallId": "call_1",
+    "toolName": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "Video: Video: /work/clip.mp4\n- Container: video/mp4 (mov,mp4,m4a,3gp,3g2,mj2)\n- Duration: 1s (1.0s)\n- Resolution: 64x48\n- FPS: 5.00\n- Video codec: h264\n- Audio codec: aac\n- Size: 11.2 KiB\nAttached as video."
+     },
+     {
+      "type": "video",
+      "videoId": "vid_r_2ydvz9ujmmf7",
+      "sourcePath": "local://attached-video-e6616dd9ac2d2a2c.mp4",
+      "mimeType": "video/mp4",
+      "preview": {
+       "type": "image",
+       "data": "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",
+       "mimeType": "image/png"
+      },
+      "metadata": {
+       "durationSeconds": 1,
+       "width": 64,
+       "height": 48,
+       "sourceFps": 5,
+       "hasAudio": true,
+       "fileSize": 11511
+      }
+     }
+    ],
+    "details": {
+     "resolvedPath": "/work/clip.mp4",
+     "contentType": "video/mp4",
+     "fileSize": 11511,
+     "meta": {
+      "source": {
+       "type": "path",
+       "value": "/work/clip.mp4"
+      }
+     },
+     "readTarget": {
+      "path": "/work/clip.mp4"
+     },
+     "mediaPath": "/work/clip.mp4"
+    },
+    "isError": false,
+    "timestamp": 1798486824169
+   },
+   "messageId": "msg-3"
+  },
+  {
+   "type": "message_end",
+   "message": {
+    "role": "toolResult",
+    "toolCallId": "call_2",
+    "toolName": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "/work/note.mp3 (audio/mpeg, 0s, mp3, 8 kHz, mono, 765 B)"
+     },
+     {
+      "type": "audio",
+      "data": "SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU5LjI3LjEwMAAAAAAAAAAAAAAA/+M4wAAAAAAAAAAAAEluZm8AAAAPAAAABwAAAtAAZmZmZmZmZmZmZmZmZmaAgICAgICAgICAgICAgJmZmZmZmZmZmZmZmZmZs7Ozs7Ozs7Ozs7Ozs7OzzMzMzMzMzMzMzMzMzMzm5ubm5ubm5ubm5ubm5v//////////////////AAAAAExhdmM1OS4zNwAAAAAAAAAAAAAAACQEIAAAAAAAAALQlMDCnwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+MYxAALqALRuUEAAqgpQB/wAfB8H8oCBwpggCDoPvwQBDg////8Tg4CFQIA+ficHAQqBAHz9YEDHP9CBECCBDhzhWw5P+K1/+MYxAwQAPKU4ZQ4AAv6FugDdGTABsLLQBwYDeBRyhOwuYCZw6fgq4O4CQAQARGB8C7/8dGo1OOHhL/hIGhKdBr//////////+MYxAcM+IJAAd4AAduDDq6UMS8pgSAamAMAIRAMGcrAKZcw3JhsBDmDICOYEoGRgUgSGBWAwW22G/+u+jK38a2YAAARgMgP/+MYxA4M0Io0AAewKZghAsGF2J+ah1M5q/inmGIDMYJ4HpgQgTmA0A8YDoJJlK4lPgOVp7fcMKSxUpI3T5VKTG3MK2Fr1ByA/+MYxBUSML5cAV0QAAowiDAxULA0+u42hB0wJA1kzM0rxUBXZh+nt526TDm88+7zsYDQ/Bw4msEOJDnDHKO4Y6nBCCAAAkST/+MYxAcOwK6gUZNgABwEslUl47xKAnwDjpZkkn4EljSHYQdExZfj+Hgjn5YM9+XBMHAuc/lxIFwTFm/9YqLC7BZMQU1FMy4x/+MYxAcAAANIAcAAADAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV",
+      "mimeType": "audio/mpeg",
+      "durationSeconds": 0.504,
+      "sourcePath": "local://attached-audio-5aeef0b4e078ce97.mp3"
+     }
+    ],
+    "details": {
+     "resolvedPath": "/work/note.mp3",
+     "contentType": "audio/mpeg",
+     "fileSize": 765,
+     "meta": {
+      "source": {
+       "type": "path",
+       "value": "/work/note.mp3"
+      }
+     },
+     "readTarget": {
+      "path": "/work/note.mp3"
+     },
+     "mediaPath": "/work/note.mp3"
+    },
+    "isError": false,
+    "timestamp": 1798486825106
+   },
+   "messageId": "msg-5"
+  }
+ ]
+}

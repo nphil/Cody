@@ -277,3 +277,15 @@ test("a failed edit names why it was refused next to the error chip", () => {
   const plain = renderToStaticMarkup(React.createElement(MessageView, { activityDisplayMode: "compact", message, toolResults: new Map([["edit-1", failed()]]) }));
   assert.doesNotMatch(plain, /error · /);
 });
+
+test("a restart the chat comes back from by itself is a quiet line; one that needs the person stays an alert", async () => {
+  const { engineCrashRow } = await jiti.import("../lib/engine-crash.ts");
+  const role = (notice) => {
+    const message = engineCrashRow({ detail: null, disk: null, quota: false, code: null, signal: null, at: Date.UTC(2026, 11, 28, 19, 28), ...notice });
+    return /data-testid="engine-crash-row" role="(\w+)"/.exec(renderToStaticMarkup(React.createElement(MessageView, { message })))?.[1];
+  };
+  assert.equal(role({ reason: "server_restarted", stop: "update", detail: "0.110.0", recovery: "automatic" }), "status");
+  assert.equal(role({ reason: "server_restarted", stop: "crash", recovery: "gave_up" }), "alert");
+  assert.equal(role({ reason: "server_restarted", stop: "machine", recovery: "manual" }), "alert");
+  assert.equal(role({ reason: "out_of_memory", recovery: "automatic" }), "alert");
+});

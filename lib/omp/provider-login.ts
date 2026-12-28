@@ -184,6 +184,7 @@ function buildProviderAccounts(
       state,
       planType: rank?.account.planType ?? null,
       resetsAt: state === "limited" ? (blockedUntil ?? rank?.binding?.resetsAt ?? null) : null,
+      loginEndsAt: row.loginEndsAt ?? null,
       canRemove: true,
     };
   });

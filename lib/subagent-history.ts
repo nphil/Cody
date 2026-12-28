@@ -9,7 +9,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "fs";
 import type { Dirent, Stats } from "fs";
 import { basename, dirname, join, sep } from "path";
-import { entryToUiMessage, isDeferrableToolResultImage } from "./session-reader";
+import { deferrableToolResultImages, entryToUiMessage } from "./session-reader";
 import { parseJsonlLenient, readBlobRefSync } from "./omp/session-files";
 import type { SubagentTranscriptPage } from "./subagent-types";
 import type { AgentMessage, SessionEntry } from "./types";
@@ -500,7 +500,7 @@ export interface SubagentTranscriptImage {
  * starts at byte `offset` — what the deferred url minted by
  * `readSubagentTranscriptPage({ imageUrl })` addresses. Reads ONLY that line
  * (a few KB when the image is a blob ref), never the file. `index` counts with
- * `isDeferrableToolResultImage`, the predicate the deferral used. Null when
+ * `deferrableToolResultImages`, as the deferral did. Null when
  * anything does not line up: offset not a line start or past the last complete
  * line, a different entry id, a line over the line cap, no such image, or a
  * blob that is gone. Never throws.
@@ -531,7 +531,7 @@ export function readSubagentTranscriptImage(
     if (!isRecord(entry) || entry.type !== "message" || entry.id !== entryId || !isRecord(entry.message)) return null;
     const content = entry.message.content;
     if (entry.message.role !== "toolResult" || !Array.isArray(content)) return null;
-    const block = content.filter(isDeferrableToolResultImage)[index] as
+    const block = deferrableToolResultImages(content)[index] as
       | { data?: unknown; mimeType?: unknown; source?: { data?: unknown; media_type?: unknown } }
       | undefined;
     const data = typeof block?.data === "string" ? block.data : block?.source?.data;

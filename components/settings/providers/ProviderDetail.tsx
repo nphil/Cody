@@ -100,6 +100,15 @@ function formatLocalTime(iso: string | null): string | null {
   return at.toLocaleString(undefined, { ...(today ? {} : { weekday: "short" }), hour: "numeric", minute: "2-digit" });
 }
 
+/** The date a working login ends, once that is less than a week away: `omp usage` starts to say so then too. */
+function loginEndsSoon(account: ProviderLoginAccount): string | null {
+  if (!account.loginEndsAt || account.state === "signed_out" || account.state === "disabled") return null;
+  const at = new Date(account.loginEndsAt);
+  const left = at.getTime() - Date.now();
+  if (!(left > 0 && left < 7 * 24 * 60 * 60 * 1000)) return null;
+  return at.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}
+
 function AccountStateChip({ state, resetsAt }: { state: ProviderLoginAccount["state"]; resetsAt: string | null }) {
   const { t } = useI18n();
   if (state === "in_use") return <span style={{ ...chipStyle, color: "var(--accent)" }}>In use</span>;
@@ -130,7 +139,7 @@ function AccountUsageBar({ account }: { account: UsageAccount }) {
 /** One account under a multi-account sign-in: identity, plan, the state omp
  * ranked it at, and — when it is not the credential's only remaining copy —
  * removal. Any account but the first can be made Primary. An account whose
- * login ended also offers signing in again, which starts the same flow the
+ * login ended or ends within a week also offers signing in again, which starts the same flow the
  * card's own sign-in button does. Layout: `.account-row` in globals.css. */
 function AccountRow({ account, canEdit, busy, onRemove, onMakePrimary, onSignInAgain, usageAccount }: {
   account: ProviderLoginAccount;
@@ -146,6 +155,7 @@ function AccountRow({ account, canEdit, busy, onRemove, onMakePrimary, onSignInA
   const { t } = useI18n();
   const title = account.position === 0 ? "Primary" : account.position === 1 ? "Secondary" : `Account ${account.position + 1}`;
   const signedOut = account.state === "signed_out";
+  const endsOn = loginEndsSoon(account);
   return (
     <div className="account-row">
       <span style={{ flex: "1 1 120px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
@@ -159,8 +169,9 @@ function AccountRow({ account, canEdit, busy, onRemove, onMakePrimary, onSignInA
           {account.planType && <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{account.planType}</span>}
           {usageAccount && <AccountUsageBar account={usageAccount} />}
           <AccountStateChip state={account.state} resetsAt={account.resetsAt} />
+          {endsOn && <span style={{ ...chipStyle, color: "var(--status-warning)" }}>{t("providerSignedOut.endsOn", { date: endsOn })}</span>}
         </span>
-        {signedOut && canEdit && (
+        {(signedOut || endsOn) && canEdit && (
           <button type="button" className="ui-focus-ring" data-testid="account-sign-in-again" onClick={onSignInAgain} style={buttonStyle}>
             <LogIn size={12} aria-hidden="true" />
             {t("providerSignedOut.button")}

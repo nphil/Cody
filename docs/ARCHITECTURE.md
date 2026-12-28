@@ -136,6 +136,7 @@ sequenceDiagram
   H->>H: reduce into transcript, settle outbox by id
 ```
 
+0. **A new chat** goes through `POST /api/agent/new` (`app/api/agent/new/route.ts`) instead of step 2: the same disk gate, then the project's folder is brought up to date when that is safe (`lib/fresh-checkout.ts`), then the snapshot, the engine and the first message.
 1. **Composer.** `components/ChatInput.tsx` collects text, images and attachments. `hooks/useAgentSession.ts` (very large: it owns the whole live chat state of the open session) puts the message in the client outbox (`lib/outbox.ts`, per-session `sessionStorage`) and clears the box at once. Each row moves `sending`, `queued`/`started`, `delivered` or `failed` (with Retry and Edit). Every send carries a `clientMessageId`.
 2. **Route.** `POST /api/agent/[id]` (`app/api/agent/[id]/route.ts`): parses the command (bounded body), answers `409 session_moved` when the id belongs to an earlier segment of a thread, handles `switchTo` (section 5), resolves the sender's time zone, applies the **disk gate** (`507 disk_full` for commands that start new work; stop and steer are never gated), takes a workspace checkpoint before a prompt, then either hands the command to the live session or starts one (`startRpcSession`). The route waits a bounded time for the engine's ack and otherwise answers `202 pending` while the command stays in flight (`sendWithAckBound`).
 3. **Session wrapper.** `AgentSessionWrapper` (omp/pi, `lib/rpc-manager.ts`) or `AcpEngineSession` (ACP) sends the command, keeps the **delivery ledger** (`clientMessageId` to status, settled rows age out after an hour; a row the engine has not finished with is never pruned, otherwise it would read `unknown` and be sent twice), and emits frames.
@@ -168,7 +169,9 @@ Frames, ledger and outbox rules are in `docs/agents/turn-flow.md`; event differe
 | `cody-handoffs/` | handoff transcripts | `lib/handoff/store.ts` | housekeeping, 14 days |
 | `cody-acp-trace/` | ACP frame-shape traces | `lib/harness/acp-trace.ts` | housekeeping, 3 days |
 | `cody-scheduled.json` | scheduled messages | `lib/scheduled/store.ts` | sent items removed |
-| `cody-run-journal.json` | runs to resume after a restart | `lib/run-recovery/journal.ts` | entries cleared |
+| `cody-run-journal.json` | runs in flight, and cut-off chats that still have to be told | `lib/run-recovery/journal.ts` | entries cleared; 1 day, 3 days |
+| `cody-server-life.json` | when the server was last alive and how it ended | `lib/run-recovery/server-life.ts` | one record |
+| `cody-waiting-messages/` | copies of messages a chat has not read yet | `lib/run-recovery/waiting-messages.ts` | removed when read; housekeeping, 3 days |
 | `cody-plan/` | plan-keeper ticks per chat | `lib/plan-keeper/config.ts`, `lib/rpc-manager.ts` | follows chats |
 | `cody-checkpoints/` | pre-prompt undo snapshots | `lib/checkpoints.ts` | janitor (`lib/disk/janitor.ts`) |
 | `cody-scratch.json`, `cody-scratch/`, `cody-data-scratch/` | per-chat scratch bookkeeping and folders | `lib/disk/scratch.ts` | janitor, chat delete |
@@ -217,7 +220,7 @@ All of these run inside the server, observe or deliver through the ordinary sess
 
 - **Scheduled messages** (`lib/scheduled/`, sender started by `bin/cody-server.js`): a due message is an ordinary user turn delivered through `lib/scheduled/delivery.ts` under a stable id; claimed before sending and removed only once the chat has started it; creating one never calls a model. Detail: `docs/agents/automation.md`.
 - **Chat-to-chat messages** (`lib/chat-messages/`, tool `send_to_chat`): one chat sends a message to another with a header naming the sender; held while the target is busy; the target's current thread segment is resolved at delivery.
-- **Run recovery** (`lib/run-recovery/supervisor.ts`, `journal.ts`): observes every run; restarts the engine and resumes after a stall, crash or server restart, at most 3 times per chat in 12 hours (`CODY_RUN_RECOVERY=0` disables). Shutdown marks runs so the next boot picks them up (`lib/run-recovery/shutdown.ts`).
+- **Run recovery** (`lib/run-recovery/supervisor.ts`, `journal.ts`): observes every run. A run cut off by a stall, a dead engine, an engine update or a server that went down puts its chat on a list on disk; one loop starts those chats again one after the other and tells each agent what happened and what it lost, and a chat leaves the list only when it was told. Idle chats are left alone. Capped per chat at 3 engine restarts in 12 hours and 3 server failures in 2 hours (`CODY_RUN_RECOVERY=0` disables). The server's own notes (`lib/run-recovery/server-life.ts`) say why it went down; messages that were waiting are kept on disk (`lib/run-recovery/waiting-messages.ts`).
 - **Burn guard** (`lib/run-recovery/burn-*.ts`): stops loops and cache storms by reading transcripts (omp main chats only); cancels a runaway helper or aborts the main run (`CODY_BURN_GUARD=0` disables).
 - **Memory guard** (`lib/machines/memory-watch.ts`, `lib/machines/memory-relief.ts`): warns the person and the working chats before Cody's memory limit, and ends the biggest command a chat runs on this server instead of letting every chat freeze (`CODY_MEMORY_GUARD=0` disables).
 - **Plan keeper** (`lib/plan-keeper/`): a small model proposes which to-do items the activity log proves finished; `evidence.ts` decides; ticks are written with `set_todos` and recorded in `cody-plan/`.

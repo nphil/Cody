@@ -13,7 +13,7 @@
   <WebUI>http://[IP]:[PORT:30177]/</WebUI>
   <TemplateURL/>
   <Icon>https://raw.githubusercontent.com/nphil/Cody/main/docker/icon.png</Icon>
-  <ExtraParams>--pids-limit 16384</ExtraParams>
+  <ExtraParams>--restart unless-stopped --pids-limit 16384</ExtraParams>
   <TailscaleParams>--timeout=120s</TailscaleParams>
   <PostArgs/>
   <DonateText/>

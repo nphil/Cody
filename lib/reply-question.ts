@@ -1,3 +1,5 @@
+import { narrationAsText } from "./normalize";
+
 /**
  * Does an assistant reply ask the USER something?
  *
@@ -151,7 +153,7 @@ export function assistantReplyText(frame: { type: string; [key: string]: unknown
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return null;
   const parts: string[] = [];
-  for (const block of content) {
+  for (const block of narrationAsText(content as unknown[])) {
     if (!block || typeof block !== "object" || !("type" in block) || block.type !== "text") continue;
     if ("text" in block && typeof block.text === "string") parts.push(block.text);
   }

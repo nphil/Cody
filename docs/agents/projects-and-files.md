@@ -4,6 +4,7 @@
 
 Sections in this file:
 - Worktrees and project grouping
+- A new chat starts in an up-to-date folder
 - Managed projects sidebar (`lib/project-registry.ts`, `/api/projects`)
 - File access allow-list
 
@@ -13,6 +14,22 @@ Sections in this file:
 - New worktrees are created under `<repoRoot>-worktrees/<sanitized-branch>`. Existing branches are reused; otherwise `git worktree add -b` creates the branch.
 - Removing a dirty worktree returns `409` with `{ dirty: true }` so the UI can ask before retrying with `force`.
 - Sessions whose cwd points at a removed worktree are inferred back into the main project instead of becoming a phantom project row.
+
+### A new chat starts in an up-to-date folder (`lib/fresh-checkout.ts`)
+Agents work in worktrees and push, so nobody pulls a project's main folder. A new chat reads that folder first: one
+followed rules that were a day old, and 17 of the owner's folders lagged behind (2026-12-28). `POST /api/agent/new`
+therefore calls `freshenCheckout(cwd)` before the undo snapshot and before the engine starts (it reads AGENTS.md then).
+- **Only a plain fast-forward, only where nothing can be lost:** the repository's main checkout (a chat below it counts,
+  a linked worktree does not), on a branch with an upstream, no changed or staged file, no commit of its own, no
+  submodules, no chat in the middle of a turn in it (`isRunning()` of the live sessions; a chat at rest is no reason).
+  Untracked files stay. A merge under way or an untracked file in the way makes git itself refuse, whole.
+- Everything else is left as it is without a word to the person; the server log says what was taken over or refused.
+- **It never fails or holds up the start:** no login prompt, 5 s per look, 8 s for the download. A slower download goes
+  on by itself (2 min at most) and serves the next chat; a remote that did not answer is left alone for 10 min. The
+  merge itself is never cut short: a killed one leaves half a folder.
+- The project's git hooks do not run: nobody asked for an install or a build.
+- omp's own Git Guard (`bash.gitGuard`) stops AGENTS from doing this in a shared folder; the server is not an agent.
+- `CODY_FRESH_CHECKOUT=0` turns it off. Tests: `lib/fresh-checkout.test.mjs` (real git, every case above).
 
 ### Managed projects sidebar (`lib/project-registry.ts`, `/api/projects`)
 - The sidebar lists **managed projects**: explicitly added directories (registered in

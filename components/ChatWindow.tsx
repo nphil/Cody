@@ -6,11 +6,10 @@ import { NoticeActions } from "@/components/NoticeActions";
 import { noticeCtaForDedupeKey } from "@/hooks/credential-notices";
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ShieldAlert, TriangleAlert, X } from "lucide-react";
-import type { ActivityDisplayMode, AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, ImageContent, SessionInfo, SessionTreeNode, TextContent, ToolCallContent, ToolResultMessage } from "@/lib/types";
+import type { ActivityDisplayMode, AgentMessage, AssistantMessage, BashExecutionMessage, ExtensionUiRequest, ImageContent, SessionInfo, SessionTreeNode, ToolCallContent, ToolResultMessage } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
-import { backgroundActivityKind, backgroundActivityNeedsReview, backgroundMessageIdentity, countToolCallBlocks, getDisplayableAssistantBlocks, isActionableCustomDetails, isHiddenFromTranscript, isVisibleTranscriptMessage, groupHasThinking, splitFinalAssistantBlocks } from "@/lib/message-display";
-import { isReminderCustomType } from "@/lib/system-reminder";
-import { estimateTurnHeight, type TurnContentSignal } from "@/lib/turn-height-estimate";
+import { backgroundActivityNeedsReview, backgroundMessageIdentity, getDisplayableAssistantBlocks, isVisibleTranscriptMessage, groupHasThinking } from "@/lib/message-display";
+import { buildTranscriptUnits, isGroupAnchor, messageHeight, type TranscriptStep, type TranscriptUnit } from "@/lib/transcript-units";
 import { imageSource, MessageView } from "./MessageView";
 import { ClickableImage } from "./ImageLightbox";
 import { BackgroundActivity } from "./BackgroundActivity";
@@ -165,25 +164,6 @@ const CHAT_INPUT_RIGHT_PADDING = CHAT_COLUMN_PADDING + CHAT_MINIMAP_WIDTH;// Tri
 // the banner and the load looked like a no-op.
 const LOAD_MORE_ROOT_MARGIN = "400px 0px 0px 0px";
 
-function hasFinalAssistantAnswer(message: AgentMessage): boolean {
-  if (message.role !== "assistant") return false;
-  return splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
-    block.type === "image"
-    || (block.type === "text" && block.text.trim().length > 0)
-    || (block.type === "thinking" && block.narration === true && block.thinking.trim().length > 0)
-  ));
-}
-
-function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
-  }
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
-  }
-  return -1;
-}
-
 function getUserInputText(message: AgentMessage): string | null {
   if (message.role !== "user") return null;
   if (typeof message.content === "string") {
@@ -198,109 +178,9 @@ function getUserInputText(message: AgentMessage): string | null {
   return text.length > 0 ? text : null;
 }
 
-function countToolCalls(messages: AgentMessage[], indices: number[]): number {
-  let count = 0;
-  for (const idx of indices) {
-    const msg = messages[idx];
-    if (msg?.role !== "assistant") continue;
-    count += countToolCallBlocks(getDisplayableAssistantBlocks(msg as AssistantMessage));
-  }
-  return count;
-}
-
-/** Every tool call of a folded turn: its process messages plus the blocks the
- *  final reply carries ahead of its answer. */
-function processToolCalls(messages: AgentMessage[], indices: number[], extraBlocks: AssistantContentBlock[]): ToolCallContent[] {
-  const calls: ToolCallContent[] = [];
-  for (const idx of indices) {
-    const msg = messages[idx];
-    if (msg?.role !== "assistant") continue;
-    for (const block of getDisplayableAssistantBlocks(msg as AssistantMessage)) {
-      if (block.type === "toolCall") calls.push(block);
-    }
-  }
-  for (const block of extraBlocks) {
-    if (block.type === "toolCall") calls.push(block);
-  }
-  return calls;
-}
-
-function hasDisplayableProcessMessage(message: AgentMessage): boolean {
-  if (message.role === "assistant") {
-    return getDisplayableAssistantBlocks(message as AssistantMessage).length > 0;
-  }
-  return message.role === "custom" && !isHiddenFromTranscript(message);
-}
-
-/** Concatenates a user/developer/custom/toolResult message's text blocks
- *  (its content shape: a plain string or a TextContent/ImageContent array)
- *  into one string, alongside its image count — the raw ingredients
- *  `estimateTurnHeight` turns into a placeholder height. */
-function collectMessageText(content: string | (TextContent | ImageContent)[]): { text: string; imageCount: number } {
-  if (typeof content === "string") return { text: content, imageCount: 0 };
-  let text = "";
-  let imageCount = 0;
-  for (const block of content) {
-    if (block.type === "text") text += `${block.text}\n`;
-    else if (block.type === "image") imageCount += 1;
-  }
-  return { text, imageCount };
-}
-
-/** Cheap per-message content signal for `estimateTurnHeight` — see that
- *  module for why this only has to be roughly right, not exact. */
-function turnContentSignal(message: AgentMessage): TurnContentSignal {
-  switch (message.role) {
-    case "custom":
-      // Reminder rows render as one collapsed line whatever their body holds.
-      if (isReminderCustomType(message.customType)) return {};
-      return collectMessageText(message.content);
-    case "user":
-    case "developer":
-    case "toolResult":
-      return collectMessageText(message.content);
-    case "assistant": {
-      const blocks = getDisplayableAssistantBlocks(message);
-      let text = "";
-      let imageCount = 0;
-      for (const block of blocks) {
-        if (block.type === "text") text += `${block.text}\n`;
-        else if (block.type === "image") imageCount += 1;
-      }
-      return { text, imageCount, toolCallCount: countToolCallBlocks(blocks) };
-    }
-    case "bashExecution":
-      return { text: `${message.command}\n${message.output}` };
-    case "pythonExecution":
-      return { text: `${message.code}\n${message.output}` };
-    case "fileMention":
-      return { text: message.files.map((file) => file.content ?? "").join("\n") };
-    default:
-      return {};
-  }
-}
-
-// A user message normally anchors a turn (user prompt → process → final
-// answer), and the process messages in between get folded into a collapsed
-// ProcessDetailsGroup. When compaction fires mid-turn, pi drops the original
-// user prompt and inserts a compaction summary (role "custom", customType
-// "compaction") in its place; the agent then keeps producing tool calls and a
-// final answer with no user message left to anchor them. Treat a compaction
-// summary as an anchor too, otherwise every post-compaction message renders
-// standalone and never collapses.
-function isGroupAnchor(message: AgentMessage): boolean {
-  if (message.role === "user") return true;
-  return message.role === "custom" && (message as CustomMessage).customType === "compaction";
-}
-
-function withAssistantBlocks(
-  message: AssistantMessage,
-  content: AssistantContentBlock[],
-  options: { omitUsage?: boolean } = {},
-): AssistantMessage {
-  const next = { ...message, content };
-  if (options.omitUsage) next.usage = undefined;
-  return next;
+/** Every tool call inside a folded group. */
+function stepToolCalls(steps: TranscriptStep[]): ToolCallContent[] {
+  return steps.flatMap(({ message }) => (message.role === "assistant" ? getDisplayableAssistantBlocks(message).filter((block) => block.type === "toolCall") : []));
 }
 
 /** The empty-chat screen's "which agent am I talking to" line.
@@ -333,30 +213,13 @@ function EngineRuntimeVersion({ engine }: { engine: ActiveEngineInfo | null }) {
 /** Tool-result images produced inside a collapsed process group. A screenshot
  * the agent took of its work (preview_screenshot) is the point of the turn,
  * so it must not disappear with the collapse. */
-function collectGroupResultImages(
-  messages: AgentMessage[],
-  indices: number[],
-  toolResultsMap: Map<string, ToolResultMessage>,
-  extraBlocks: AssistantContentBlock[],
-): ImageContent[] {
+function collectGroupResultImages(steps: TranscriptStep[], toolResultsMap: Map<string, ToolResultMessage>): ImageContent[] {
   const images: ImageContent[] = [];
-  const fromResult = (toolCallId: string) => {
-    const result = toolResultsMap.get(toolCallId);
-    if (!result || !Array.isArray(result.content)) return;
-    for (const block of result.content) {
-      if (block.type === "image") images.push(block);
-    }
-  };
-  const fromMessageBlocks = (content: AssistantContentBlock[]) => {
-    for (const block of content) {
-      if (block.type === "toolCall") fromResult((block as ToolCallContent).toolCallId);
-    }
-  };
-  for (const idx of indices) {
-    const message = messages[idx];
-    if (message.role === "assistant" && Array.isArray(message.content)) fromMessageBlocks(message.content);
+  for (const { toolCallId } of stepToolCalls(steps)) {
+    const content = toolResultsMap.get(toolCallId)?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) if (block.type === "image") images.push(block);
   }
-  fromMessageBlocks(extraBlocks);
   return images.slice(0, 6);
 }
 
@@ -470,128 +333,10 @@ interface CommittedTranscriptProps {
   handleLoadEarlierClick: () => void;
 }
 
-/** One slot in the transcript's render window: either a single message, the
- *  final answer split off its assistant message, or the collapsed process
- *  group folded out of a turn. Planning the slots is cheap; building their
- *  React elements is not, so only the windowed slots get built.
- *
- *  `estimatedHeight` (lib/turn-height-estimate.ts) becomes the turn wrapper's
- *  inline `contain-intrinsic-size`, computed here alongside everything else
- *  this function already has in hand so it rides the same memoization
- *  (`buildTranscriptUnits` is only re-run when `messages` actually changes)
- *  instead of recomputing per render during streaming. */
-type TranscriptUnit =
-  | { kind: "message"; idx: number; estimatedHeight: number }
-  | { kind: "answer"; idx: number; message: AssistantMessage; estimatedHeight: number }
-  | { kind: "background"; indices: number[]; estimatedHeight: number }
-  | {
-      kind: "process";
-      userIdx: number;
-      finalAssistantIdx: number;
-      processIndices: number[];
-      finalProcessMessage: AssistantMessage | null;
-      hasAnswer: boolean;
-      estimatedHeight: number;
-    };
-
 /** Turns at the end of the transcript that opt out of CSS containment: the
  *  follow-scroll measures the end sentinel, and a skipped subtree would report
  *  its `contain-intrinsic-size` placeholder instead of its real height. */
 const LIVE_TAIL_UNITS = 6;
-
-/**
- * Group the transcript into render units without building any elements. Same
- * grouping the renderer used to do inline, but separated so the window can be
- * computed first: the elements before `startIndex` were previously built and
- * then thrown away by `slice`, which cost O(total history) on every committed
- * message change.
- */
-function buildTranscriptUnits(messages: AgentMessage[], lastAnchorIdx: number, tailIsLive: boolean): TranscriptUnit[] {
-  const units: TranscriptUnit[] = [];
-  const heightForMessage = (idx: number) => estimateTurnHeight(turnContentSignal(messages[idx]));
-  // A hidden engine message gets no unit at all: an empty turn wrapper would
-  // still leave a gap between its neighbours.
-  const pushMessageUnit = (idx: number) => {
-    if (!backgroundActivityKind(messages[idx]) && !isHiddenFromTranscript(messages[idx])) units.push({ kind: "message", idx, estimatedHeight: heightForMessage(idx) });
-  };
-  // Process groups render collapsed by default (ProcessDetailsGroup) — the
-  // toggle button is the only thing that actually paints until expanded, so
-  // its placeholder stays near the floor regardless of how much (or little)
-  // text/tool-calls are folded underneath. Scaling it with the hidden
-  // content would recreate the same placeholder-vs-real mismatch this
-  // estimate exists to fix, just in the opposite (over-reserving) direction.
-  const collapsedProcessHeight = estimateTurnHeight({});
-
-  for (let idx = 0; idx < messages.length;) {
-    const msg = messages[idx];
-    if (!isGroupAnchor(msg)) {
-      let endIdx = idx;
-      while (endIdx < messages.length && !isGroupAnchor(messages[endIdx])) endIdx++;
-      const indices: number[] = [];
-      for (let i = idx; i < endIdx; i++) if (backgroundActivityKind(messages[i])) indices.push(i);
-      for (let i = idx; i < endIdx; i++) {
-        if (i === indices[0]) units.push({ kind: "background", indices, estimatedHeight: collapsedProcessHeight });
-        pushMessageUnit(i);
-      }
-      idx = endIdx;
-      continue;
-    }
-
-    const userIdx = idx;
-    let endIdx = userIdx + 1;
-    while (endIdx < messages.length && !isGroupAnchor(messages[endIdx])) endIdx += 1;
-    const backgroundIndices: number[] = [];
-    for (let i = userIdx + 1; i < endIdx; i++) if (backgroundActivityKind(messages[i])) backgroundIndices.push(i);
-    const pushBackground = () => {
-      if (backgroundIndices.length) units.push({ kind: "background", indices: backgroundIndices, estimatedHeight: collapsedProcessHeight });
-    };
-
-    const finalAssistantIdx = findFinalAssistantIndex(messages, userIdx, endIdx);
-    const isLiveTail = tailIsLive && endIdx === messages.length && userIdx === lastAnchorIdx;
-
-    if (finalAssistantIdx === -1 || isLiveTail) {
-      for (let renderIdx = userIdx; renderIdx < endIdx; renderIdx++) {
-        if (renderIdx === backgroundIndices[0]) pushBackground();
-        pushMessageUnit(renderIdx);
-      }
-      idx = endIdx;
-      continue;
-    }
-
-    pushMessageUnit(userIdx);
-
-    const processIndices: number[] = [];
-    for (let processIdx = userIdx + 1; processIdx < finalAssistantIdx; processIdx++) {
-      const processMessage = messages[processIdx];
-      if (processMessage.role === "custom" && (processMessage.attribution === "user" || isActionableCustomDetails(processMessage.details))) {
-        pushMessageUnit(processIdx);
-      } else if (!backgroundActivityKind(processMessage) && hasDisplayableProcessMessage(processMessage)) {
-        processIndices.push(processIdx);
-      }
-    }
-    const finalAssistant = messages[finalAssistantIdx] as AssistantMessage;
-    const finalSplit = splitFinalAssistantBlocks(finalAssistant);
-    const finalProcessMessage = finalSplit.processBlocks.length > 0
-      ? withAssistantBlocks(finalAssistant, finalSplit.processBlocks, { omitUsage: true })
-      : null;
-    const hasAnswer = finalSplit.answerBlocks.length > 0;
-
-    if (backgroundIndices.length && backgroundIndices[0] < finalAssistantIdx) pushBackground();
-    if (processIndices.length + (finalProcessMessage ? 1 : 0) > 0) {
-      units.push({ kind: "process", userIdx, finalAssistantIdx, processIndices, finalProcessMessage, hasAnswer, estimatedHeight: collapsedProcessHeight });
-    }
-    if (hasAnswer) {
-      const answerMessage = withAssistantBlocks(finalAssistant, finalSplit.answerBlocks);
-      units.push({ kind: "answer", idx: finalAssistantIdx, message: answerMessage, estimatedHeight: estimateTurnHeight(turnContentSignal(answerMessage)) });
-    }
-    for (let renderIdx = finalAssistantIdx + 1; renderIdx < endIdx; renderIdx++) {
-      if (renderIdx === backgroundIndices[0]) pushBackground();
-      pushMessageUnit(renderIdx);
-    }
-    idx = endIdx;
-  }
-  return units;
-}
 
 function turnClassName(live: boolean, compact: boolean): string {
   if (live) return "chat-turn chat-turn--live";
@@ -687,7 +432,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
 
   const renderUnit = (unit: TranscriptUnit, live: boolean): ReactNode => {
     // Per-turn estimate (lib/turn-height-estimate.ts), computed once in
-    // buildTranscriptUnits and carried on the unit — overrides the
+    // lib/transcript-units.ts and carried on the unit — overrides the
     // stylesheet's flat contain-intrinsic-size (app/globals.css `.chat-turn`)
     // so an unpainted turn's placeholder is close to its real height. The
     // CSS rule stays in place as the fallback for the instant before this
@@ -703,11 +448,12 @@ const CommittedTranscript = memo(function CommittedTranscript({
       );
     }
     if (unit.kind === "process") {
-      const processBlocks = unit.finalProcessMessage?.content ?? [];
-      const processRefIdx = unit.processIndices
-        .map((processIdx) => visibleRefIndexByMessage.get(processIdx))
-        .find((value): value is number => typeof value === "number")
-        ?? (unit.hasAnswer ? undefined : visibleRefIndexByMessage.get(unit.finalAssistantIdx));
+      const { steps } = unit;
+      const toolCalls = stepToolCalls(steps);
+      // A message whose text stands outside is found there, not here.
+      const processRefIdx = steps
+        .map((step) => (step.partial ? undefined : visibleRefIndexByMessage.get(step.idx)))
+        .find((value) => value !== undefined);
       return (
         <div
           key={`process-${turnKeyOf(unit.userIdx)}-${turnKeyOf(unit.finalAssistantIdx)}`}
@@ -719,25 +465,20 @@ const CommittedTranscript = memo(function CommittedTranscript({
           ref={processRefIdx === undefined ? undefined : messageRefCallback(processRefIdx)}
         >
           <ProcessDetailsGroup
-            messageCount={unit.processIndices.length + (unit.finalProcessMessage ? 1 : 0)}
-            toolCallCount={countToolCalls(messages, unit.processIndices) + countToolCallBlocks(processBlocks)}
-            resultImages={activityDisplayMode === "full" ? collectGroupResultImages(messages, unit.processIndices, toolResultsMap, processBlocks) : undefined}
+            messageCount={steps.length}
+            toolCallCount={toolCalls.length}
+            resultImages={activityDisplayMode === "full" ? collectGroupResultImages(steps, toolResultsMap) : undefined}
             key={activityDisplayMode}
-            waitingUntil={latestWaitingDeadline(processToolCalls(messages, unit.processIndices, processBlocks), toolResultsMap, approvalIndex)}
-            defaultExpanded={activityDisplayMode === "full" || (thinkingDefaultExpanded && groupHasThinking(messages, unit.processIndices, processBlocks))}
+            waitingUntil={latestWaitingDeadline(toolCalls, toolResultsMap, approvalIndex)}
+            defaultExpanded={activityDisplayMode === "full" || (thinkingDefaultExpanded && groupHasThinking(steps.map((step) => step.message)))}
           >
             {/* Every row inside the group carries its own identity too, so a
                 reader inside an expanded group anchors on the row, not the group. */}
-            {unit.processIndices.map((processIdx) => (
-              <div key={`process-row-${turnKeyOf(processIdx)}`} data-turn-index={processIdx}>
-                {renderMessage(processIdx, { keyPrefix: "process" })}
+            {steps.map((step) => (
+              <div key={`process-row-${turnKeyOf(step.idx)}`} data-turn-index={step.idx} data-turn-part={step.partial ? "process" : undefined}>
+                {renderMessage(step.idx, step.partial ? { keyPrefix: "process", messageOverride: step.message, showTimestamp: false } : { keyPrefix: "process" })}
               </div>
             ))}
-            {unit.finalProcessMessage && (
-              <div data-turn-index={unit.finalAssistantIdx} data-turn-part="process">
-                {renderMessage(unit.finalAssistantIdx, { keyPrefix: "process-final", messageOverride: unit.finalProcessMessage, showTimestamp: false })}
-              </div>
-            )}
           </ProcessDetailsGroup>
         </div>
       );
@@ -766,7 +507,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
       // it under them would collapse the very content they are reading into
       // a group (see useAgentSession's readerHoldsTail). It folds the moment
       // they return to the bottom.
-      const planned = buildTranscriptUnits(messages, lastAnchorIdx, sessionBusy || isStreaming || holdLiveTail);
+      const planned = buildTranscriptUnits(messages, lastAnchorIdx, sessionBusy || isStreaming || holdLiveTail, activityDisplayMode === "compact");
       if (activityDisplayMode !== "hidden") return planned;
       const visible: TranscriptUnit[] = [];
       for (const unit of planned) {
@@ -775,13 +516,10 @@ const CommittedTranscript = memo(function CommittedTranscript({
           continue;
         }
         if (unit.kind === "process") {
-          for (const idx of unit.processIndices) {
-            if (isVisibleTranscriptMessage(messages[idx], activityDisplayMode, toolResultsMap)) {
-              visible.push({ kind: "message", idx, estimatedHeight: estimateTurnHeight(turnContentSignal(messages[idx])) });
-            }
-          }
-          if (unit.finalProcessMessage && isVisibleTranscriptMessage(unit.finalProcessMessage, activityDisplayMode, toolResultsMap)) {
-            visible.push({ kind: "answer", idx: unit.finalAssistantIdx, message: unit.finalProcessMessage, estimatedHeight: estimateTurnHeight(turnContentSignal(unit.finalProcessMessage)) });
+          for (const { idx, message, partial } of unit.steps) {
+            if (!isVisibleTranscriptMessage(message, activityDisplayMode, toolResultsMap)) continue;
+            const estimatedHeight = messageHeight(message);
+            visible.push(partial ? { kind: "answer", idx, message: message as AssistantMessage, estimatedHeight } : { kind: "message", idx, estimatedHeight });
           }
         } else if (isVisibleTranscriptMessage(unit.kind === "answer" ? unit.message : messages[unit.idx], activityDisplayMode, toolResultsMap)) {
           visible.push(unit);

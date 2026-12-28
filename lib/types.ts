@@ -78,12 +78,6 @@ export interface ThinkingContent {
   /** Oversized thinking: `thinking` is empty and this many UTF-16 units load on demand from `lazyEntry`. */
   lazyChars?: number;
   lazyEntry?: string;
-  /**
-   * omp 18.12+ (Anthropic/Bedrock): the model's prose to the user between tool
-   * calls, which the provider returned as thinking. It is answer text: shown
-   * as such, never inside the collapsed thinking box.
-   */
-  narration?: boolean;
 }
 
 export interface ToolCallContent {

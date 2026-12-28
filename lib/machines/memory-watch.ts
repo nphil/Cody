@@ -19,8 +19,8 @@ import { parseMeminfo } from "./proc";
  *
  * - From {@link HIGH_FRACTION} of the limit: one line in the recent memory
  *   events, a `memoryHigh` notification naming the biggest processes, and a
- *   word to each working chat with a big command here. Once until it is back
- *   under {@link CLEAR_FRACTION}.
+ *   word to each working chat whose commands hold {@link TELL_BYTES} or more
+ *   here together. Once until it is back under {@link CLEAR_FRACTION}.
  * - From {@link STOP_FRACTION}: the biggest command a chat runs here is ended
  *   (memory-relief.ts), one at a time, until there is room again.
  *   `CODY_MEMORY_GUARD=0` turns this part off.
@@ -37,6 +37,8 @@ export const CLEAR_FRACTION = 0.7;
 export const STOP_FRACTION = 0.92;
 /** ... or at once from here. */
 export const STOP_NOW_FRACTION = 0.96;
+/** A chat hears about its commands here from this much memory, all of them together. */
+const TELL_BYTES = 512 * 1024 * 1024;
 /** An ended command gets this long to give its memory back before the next one is considered. */
 const SETTLE_MS = 5_000;
 const POLL_MS = 5_000;
@@ -149,8 +151,10 @@ export interface MemoryWatchActions {
   /** The commands chats run here, biggest first. */
   commands: () => HeavyCommand[];
   end: (command: HeavyCommand) => void;
-  /** Tell the chat of a command that memory is short, or that the command was ended. */
-  tell: (command: HeavyCommand, what: "warn" | "stopped", memory: LocalMemory, now: number) => Promise<void>;
+  /** Tell a chat that memory is short and what it holds, biggest first. */
+  warn: (commands: HeavyCommand[], memory: LocalMemory, now: number) => Promise<void>;
+  /** Tell the chat of a command that the command was ended. */
+  stopped: (command: HeavyCommand, memory: LocalMemory, now: number) => Promise<void>;
 }
 
 /** Work nobody waits for: a failure is a line in the log. */
@@ -176,7 +180,7 @@ function relieve(state: WatchState, memory: LocalMemory, share: number, now: num
   const text = `Cody ended ${command.label} (${gb(command.bytes)} GB): ${gb(memory.usedBytes)} of ${gb(memory.limitBytes)} GB of memory were in use, and a full server freezes every chat.`;
   console.warn(`[memory] ${text}`);
   act.event({ at: now, machine: "local", kind: "high", text, detail: { what: "stopped", command: command.label, bytes: command.bytes, usedBytes: memory.usedBytes, limitBytes: memory.limitBytes } });
-  later("telling the chat", act.tell(command, "stopped", memory, now));
+  later("telling the chat", act.stopped(command, memory, now));
   later("the notification", act.notify("Cody ended a program to stay alive", `${text} The chat that ran it has been told.`));
   return true;
 }
@@ -207,12 +211,14 @@ export function checkLocalMemory(state: WatchState, memory: LocalMemory | null, 
   const text = `Cody's server is using ${gb(memory.usedBytes)} of its ${gb(memory.limitBytes)} GB of memory (${Math.round(share * 100)}%).${biggest.length > 0 ? ` Biggest: ${biggest.join(", ")}.` : ""}`;
   act.event({ at: now, machine: "local", kind: "high", text, detail: { what: "high", usedBytes: memory.usedBytes, limitBytes: memory.limitBytes, biggest } });
   later("the notification", act.notify("Cody is low on memory", `${text} New jobs go to workers while it lasts.`));
-  const told = new Set<string>();
+  const byChat = new Map<string, HeavyCommand[]>();
   for (const command of act.commands()) {
-    if (command.bytes < MIN_COMMAND_BYTES) break;
-    if (told.has(command.scratch)) continue;
-    told.add(command.scratch);
-    later("telling a chat", act.tell(command, "warn", memory, now));
+    const own = byChat.get(command.scratch);
+    if (own) own.push(command);
+    else byChat.set(command.scratch, [command]);
+  }
+  for (const commands of byChat.values()) {
+    if (commands.reduce((sum, command) => sum + command.bytes, 0) >= TELL_BYTES) later("telling a chat", act.warn(commands, memory, now));
   }
 }
 
@@ -222,7 +228,8 @@ const ACTIONS: MemoryWatchActions = {
   biggest: () => biggestProcesses(),
   commands: () => (readEnv("MEMORY_GUARD")?.trim() === "0" ? [] : findCommands()),
   end: (command) => endCommand(command),
-  tell: (command, what, memory, now) => tellChat(command.scratch, (what === "warn" ? warnNote : stoppedNote)(command, memory.usedBytes, memory.limitBytes), now),
+  warn: (commands, memory, now) => tellChat(commands[0].scratch, warnNote(commands, memory.usedBytes, memory.limitBytes), now),
+  stopped: (command, memory, now) => tellChat(command.scratch, stoppedNote(command, memory.usedBytes, memory.limitBytes), now),
 };
 
 function check(): void {

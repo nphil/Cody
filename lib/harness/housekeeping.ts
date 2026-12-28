@@ -14,6 +14,7 @@ import { pruneAcpTraces } from "./acp-trace";
 import { pruneEngineTranscripts } from "./engine-transcript-cache";
 import { checkEngineDbIfDue, watchEngineCrashesForDbCheck } from "../omp/engine-db";
 import { sweepOmpTempFiles } from "../omp/temp-files";
+import { pruneWaitingMessages } from "../run-recovery/waiting-messages";
 import { pruneQuotaHistory } from "../usage/quota-history";
 import { pruneAuditLog } from "../guard/audit";
 import { pruneTrash } from "../guard/trash";
@@ -65,6 +66,7 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   janitor: (trigger) => {
     pruneUsageCache();
     pruneQuotaHistory();
+    pruneWaitingMessages();
     return runDiskJanitor({ trigger });
   },
   ompTemp: () => sweepOmpTempFiles(),

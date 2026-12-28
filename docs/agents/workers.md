@@ -100,12 +100,18 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   the alarm stood at 90% of `memory.max` (21.6 of 24 GB) behind a brake at 21 GB and could never sound: twenty
   emulators of one test froze Cody for three minutes (2026-12-27). It looks every 5 s, every second from 70%.
   From 80% (once until back under 70%): a line in the memory events, the `memoryHigh` push, and a steer to each WORKING
-  chat with a command of 512 MB or more here. From 92% on two looks in a row, or 96% at once: the biggest command is
-  ended (SIGTERM, 3 s later SIGKILL), one per 5 s, and its chat and the person are told. `CODY_MEMORY_GUARD=0` turns off
+  chat whose commands hold 512 MB or more here together, naming the biggest four. From 92% on two looks in a row, or 96%
+  at once: the biggest command of 256 MB or more is ended (SIGTERM, 3 s later SIGKILL), one per 5 s, and its chat and the
+  person are told. `CODY_MEMORY_GUARD=0` turns off
   the chat notes and the ending. A command = the first process below an engine that carries the chat's `CODY_SCRATCH`
   and is no engine itself (Cody's tools folder, or an engine's name), with all it started; also what such a command left
   behind under init, and a job `run_on_worker` runs here (`CODY_LOCAL_JOB`). The server's direct children, engines,
   their workers, browsers and a person's terminals are never candidates; MCP and language servers an engine started are.
+  Two things omp starts carry no `CODY_SCRATCH`, only `TMPDIR`, which is the same folder: eval's Python kernel (a command
+  by itself, so what a cell started ends without the chat's variables) and an open analysis database (eval's `dsm`:
+  Ghidra, IDA), which hangs under omp's shared daemon and holds 1 to 2 GB, 785 MB for a 35 KB program, until every handle
+  to it is closed. Four forgotten ones took 6 GB and froze Cody (2026-12-28), and no guard could see them. Ending one is
+  safe: omp saves ten seconds after an edit, and the chat reads "closed, reopen it" at the next use (tried on the real one).
   Nothing on this path may load a module late: loading the session manager while memory was gone added 20 s of silence
   in the proof. Measured with a real `memory.high` of 3 GB on the Proxmox worker (12 programs filling it): 97 to 114 s
   without an answer before, 0.2 s after; up to 14 s when they take 3 GB within 2 s.
@@ -123,6 +129,9 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   job runs at a time until it eases. Why it waits is added to the job's progress text. A queue-full local job is refused while held.
 - **This server's own extra tools.** A tool off PATH is named in `CODY_TOOLS_EXTRA` (`name=/absolute/path` pairs, the server's twin of a worker's
   `CODY_WORKER_TOOLS_EXTRA`); `localFits` counts it while the file exists, so a job that asks for it by name can fall back to here.
+  A command that runs such a file counts as a whole build (`wholeKind` in `commands.ts`), like cargo or `swift build`: on a
+  loaded server it is sent to a worker that has the tool. 695 iPhone builds ran here in a few days, 98 on workers, up to
+  4 GB each, because Cody did not know them (2026-12-28).
 - **Copy in** (`files.ts`, `tarball.ts`, `transfer.ts`). The project is the git repository around `cwd` (the whole
   repository, so `../shared` and the top lockfile are there), else `cwd`. Default file list is
   `git ls-files -co --exclude-standard` (submodules up to 3 deep): `node_modules` and ignored files are NOT copied, so the
@@ -153,7 +162,9 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   directory>`; when it ends, `reap` (`REAP_FUNCTION` in `remote.ts`) ends every process that still carries it, and the
   minute check (`facts.ts`) ends processes whose job directory is gone (what a lost connection left). A mapped job's `/tmp` is
   its chat's scratch on the work disk, so what it writes there is cleared with the scratch and never fills the system disk.
-- **`TMPDIR` is the job's own** (`<job>-ext/.tmp`) and goes with the job. Tests rarely delete what they make there (1,900 folders
+- **`TMPDIR` is the job's own** (`<job>-ext/.t`) and goes with the job. Its path stays short on purpose: Chromium puts a
+  socket two folders below it, a socket's path ends at 107 characters, and five too many kept every nested browser test from
+  starting (0.109.1). Tests rarely delete what they make there (1,900 folders
   of one chat in a day). `/tmp/<name>` and `CODY_SCRATCH` stay for the chat, because agents keep warm build folders under
   names of their own there. `TMPDIR` is the real path, not `/tmp`: docker resolves mounted paths outside the namespace.
 - **Clearing a worker by hand** (`disks.ts`, `GET`/`POST /api/machines/storage`, Settings › Storage › Machines). The same
@@ -222,7 +233,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Which workers exist.** `run_on_worker` with NO `command` answers a short table instead of refusing (`lib/workers/list.ts`, called first thing in `runOnWorker`): label (and the worker's own name), cores + arch, memory, state (online / `busy n/slots` / offline with the reason / not checked yet) and its `tools` from `/etc/cody-worker.json`. It reads only what Cody holds (facts of the last good check, newest check, running-job count): no ssh per call. `command` is therefore not `required` in the definition (nor in the bridge copy); a blank `command: ""` is still refused. No worker switched on answers `NO_WORKERS_TEXT`.
 - **The gate** (`commands.ts` `wholeJob`, `cody-run-on-worker.ts`; omp only). The nudge below arrives after the command ran
   and was ignored. So once a turn starts on a struggling server (same test as the nudge) a lazy `tool_call` handler refuses a
-  `bash` call that starts a whole build or suite (cargo build/test/check/clippy/nextest, gradle build/compile/test/lint
+  `bash` call that starts a whole build or suite (cargo build/test/check/clippy/nextest, swift build/test, a named tool, gradle build/compile/test/lint
   tasks but not `install*`/`connected*`, `next build`, `npm|pnpm|yarn|bun test|build` and pytest/vitest/jest without a
   file or filter) while a worker is on, and hands back the exact `run_on_worker {command, cwd}` (with `npm ci` first for
   node). Only programs in command position count (not words in quotes, heredocs or `ssh host "…"`). `CODY_RUN_HERE=1`

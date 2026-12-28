@@ -39,6 +39,7 @@ export function jobWhat(command: string, intent?: string): string {
       case "next": return "Web build";
       case "gradle": return "Gradle build";
       case "cargo": return /\s(?:test|t|nextest)\b/.test(heavy) ? "Rust tests" : "Rust build";
+      case "swift": return /\stest\b/.test(heavy) ? "Swift tests" : "Swift build";
       case "package": return /\sbuild\b/.test(heavy) ? "Web build" : "All tests";
       case "js-tests": return "All tests";
     }

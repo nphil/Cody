@@ -17,7 +17,7 @@ const SAFE_DIRECTORY = /^\/[A-Za-z0-9_./-]*[A-Za-z0-9_]$/;
 const TOKEN = /^[0-9a-f]{8,32}$/;
 
 export function newJobId(now: number = Date.now()): string {
-  return `j-${now.toString(36)}-${randomBytes(4).toString("hex")}`;
+  return `j-${now.toString(36)}-${randomBytes(2).toString("hex")}`;
 }
 
 /** A word printed around the job's end so nothing the job prints can pass for it. */
@@ -103,7 +103,9 @@ export interface ExecMap {
  * why, so the agent knows its absolute paths do not resolve. Then: the chat's
  * persistent scratch (`CODY_SCRATCH`, and `/tmp` in a namespace), a `TMPDIR` of
  * the job's own that goes with it (what tests leave there was never cleared by
- * them: 1,900 folders of one chat in a day), the worker's own `env.sh` (when it
+ * them: 1,900 folders of one chat in a day; its path is kept short, because a
+ * browser two folders below it puts a socket there and a socket's path ends at
+ * 107 characters), the worker's own `env.sh` (when it
  * has no syntax error), and the command. The job is the first thing the kernel stops when the
  * worker runs out of memory (`oom_score_adj` 1000).
  */
@@ -153,7 +155,7 @@ const JOB_WRAPPER = [
   '  echo "[cody] $NOTE"',
   "fi",
   'if [ -n "$K" ]; then',
-  '  Z=$W/scratch/$K I=$D-ext/.tmp',
+  '  Z=$W/scratch/$K I=$D-ext/.t',
   '  if mkdir -p "$Z/tmp" "$Z/data" "$I" 2>/dev/null; then',
   '    touch "$Z" 2>/dev/null; chmod 1777 "$I" 2>/dev/null',
   // A real path, not /tmp: docker resolves the paths a job mounts outside the job's namespace.

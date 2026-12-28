@@ -16,6 +16,13 @@ import * as path from "node:path";
  * process that a chat's engine started and that carries that chat's
  * `CODY_SCRATCH`. That process and all it started are one command. What a
  * command left behind when it ended (its parent is then init) counts too.
+ *
+ * Two things the engine runs for a chat come without `CODY_SCRATCH`, because
+ * omp hands them a short list of variables only; `TMPDIR` is on it and is the
+ * same folder. Eval's Python kernel is a command by itself, apart from what
+ * its cells start. An open analysis database (eval's `dsm`: Ghidra, IDA) hangs
+ * under omp's shared daemon and holds 1 to 2 GB until the chat closes it: four
+ * forgotten ones filled the server on 2026-12-28.
  */
 
 /** The folder name of a chat's scratch (lib/disk/scratch.ts). */
@@ -23,9 +30,13 @@ const SCRATCH_NAME = /^[0-9a-f]{12}$/;
 /** Set on a job `run_on_worker` runs on this server: the server starts it itself, so nothing else tells it from an engine. */
 export const LOCAL_JOB_ENV = "CODY_LOCAL_JOB";
 /** A smaller command is never worth ending: it would not help. */
-export const MIN_COMMAND_BYTES = 512 * 1024 * 1024;
+export const MIN_COMMAND_BYTES = 256 * 1024 * 1024;
 /** Engines by the name of their program, for one that is not installed in Cody's tools folder. */
 const ENGINE_NAMES = new Set(["omp", "pi", "claude", "codex", "agy"]);
+/** The scripts omp runs eval's Python kernel and its analysis databases with, by the folder it puts them in. */
+const KERNEL_SCRIPT = /\/omp-python-runner(-|\/)/;
+const DATABASE_SCRIPT = /\/omp-(ghidra|ida|binja)-worker(-|\/)/;
+const DATABASE_NAMES: Record<string, string> = { ghidra: "Ghidra", ida: "IDA", binja: "Binary Ninja" };
 /** How long an ended command gets to stop by itself. */
 const KILL_GRACE_MS = 3_000;
 
@@ -45,8 +56,10 @@ export interface HeavyCommand {
   /** The command and everything it started, the command first. */
   processes: ProcessInfo[];
   bytes: number;
-  /** The command line, shortened, for people and agents. */
+  /** The command line, shortened, or what it is: for people and agents. */
   label: string;
+  /** A command line, eval's Python kernel, or an open analysis database. */
+  kind: "command" | "kernel" | "database";
 }
 
 function readText(file: string): string | null {
@@ -99,6 +112,24 @@ function labelOf(argv: readonly string[]): string {
   return words.length > 100 ? `${words.slice(0, 99)}…` : words;
 }
 
+/** What this process is to the chat that owns it. A database is named after its folder: `<agent dir>/ghidra-projects/<16 hex>-<program>`. */
+function describe(entry: ProcessInfo, procRoot: string): Pick<HeavyCommand, "kind" | "label"> {
+  for (const word of entry.argv.slice(1, 4)) {
+    if (KERNEL_SCRIPT.test(word)) return { kind: "kernel", label: "the Python kernel of eval" };
+    const backend = DATABASE_SCRIPT.exec(word)?.[1];
+    if (backend) return { kind: "database", label: `${DATABASE_NAMES[backend]} database ${folderOf(procRoot, entry.pid) ?? ""}`.trim() };
+  }
+  return { kind: "command", label: labelOf(entry.argv) };
+}
+
+function folderOf(procRoot: string, pid: number): string | null {
+  try {
+    return path.basename(fs.readlinkSync(`${procRoot}/${pid}/cwd`)).replace(/^[0-9a-f]{16}-/, "");
+  } catch {
+    return null;
+  }
+}
+
 export interface CommandSearch {
   procRoot?: string;
   /** Cody's server. */
@@ -125,7 +156,7 @@ export function findCommands(search: CommandSearch = {}): HeavyCommand[] {
   const chatOf = (entry: ProcessInfo, localJobOnly: boolean): string | null => {
     const environment = environmentOf(procRoot, entry.pid);
     if (localJobOnly && !environment.has(LOCAL_JOB_ENV)) return null;
-    const scratch = path.basename(environment.get("CODY_SCRATCH") ?? "");
+    const scratch = path.basename(environment.get("CODY_SCRATCH") ?? environment.get("TMPDIR") ?? "");
     return SCRATCH_NAME.test(scratch) && scratch !== ownScratch ? scratch : null;
   };
   const treeOf = (root: ProcessInfo): ProcessInfo[] => {
@@ -151,7 +182,11 @@ export function findCommands(search: CommandSearch = {}): HeavyCommand[] {
         visit(entry.pid, false);
         continue;
       }
-      commands.push({ scratch, processes: tree, bytes: tree.reduce((sum, member) => sum + member.bytes, 0), label: labelOf(entry.argv) });
+      const what = describe(entry, procRoot);
+      const processes = what.kind === "kernel" ? [entry] : tree;
+      commands.push({ scratch, processes, bytes: processes.reduce((sum, member) => sum + member.bytes, 0), ...what });
+      // What a cell started ends by itself; the kernel with the chat's variables stays.
+      if (what.kind === "kernel") visit(entry.pid, false);
     }
   };
   const known = new Set(processes.map((entry) => entry.pid));

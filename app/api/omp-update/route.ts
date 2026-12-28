@@ -48,7 +48,7 @@ export async function POST(request: Request) {
         );
       }
       invalidateOmpCliCache();
-      const sessionsRestarted = await restartAllRpcSessions().catch(() => 0);
+      const sessionsRestarted = await restartAllRpcSessions("updated").catch(() => 0);
       // A version probe can succeed while RPC-mode boot is broken, so health
       // is a real throwaway RPC round-trip. On failure, name the escape
       // hatch: the recorded previous version in the engine card.
@@ -70,7 +70,7 @@ export async function POST(request: Request) {
       }, healthy ? undefined : { status: 502 });
     }
     if (body.action === "restart") {
-      const sessionsRestarted = await restartAllRpcSessions();
+      const sessionsRestarted = await restartAllRpcSessions("restarted");
       return NextResponse.json({ success: true, sessionsRestarted });
     }
     return NextResponse.json({ error: "action must be check, update or restart", code: "invalid_action" }, { status: 400 });

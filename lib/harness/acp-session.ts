@@ -17,6 +17,8 @@ import { replayApprovals } from "../approvals/broker";
 import { engineChildEnv } from "./provider-keys";
 import { BrowserHostCalls, type BrowserToolResult } from "../browser-host-calls";
 import { recordEngineChatUsage } from "../statistics/engine-usage";
+import type { CgroupCounters } from "../engine-crash";
+import { readCgroupCounters } from "../engine-crash-host";
 import { retainFinishedTurns } from "../memory/retention";
 import { statisticsProviderFor } from "../usage/provider-map";
 import { normalizeTimeZone } from "../time-zone";
@@ -466,6 +468,8 @@ export function readThoughtSurface(raw: unknown): AcpModelSurface | null {
 
 /** Grace period between SIGTERM and SIGKILL when tearing a session down. */
 const KILL_GRACE_MS = 3_000;
+/** An agent whose output has ended is on its way out: how long its exit gets to be reported. */
+const EXIT_REPORT_MS = 2_000;
 /** After `session/load` answers, a replay that was still arriving is waited for until it has been quiet this long, and never longer than the cap. */
 const REPLAY_QUIET_MS = 100;
 const REPLAY_QUIET_CAP_MS = 2_000;
@@ -1061,14 +1065,9 @@ export class AcpEngineSession implements EngineSession {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;
+    const atStart = readCgroupCounters();
     this.childExit = new Promise<void>((resolve) => {
-      child.once("exit", () => {
-        if (this.killTimer) clearTimeout(this.killTimer);
-        this.killTimer = null;
-        this._alive = false;
-        this.notifyClosed();
-        resolve();
-      });
+      child.once("exit", (code, signal) => { void this.handleExit({ code, signal }, atStart).then(resolve); });
     });
     // stderr is the agent's diagnostics channel, and agents are CHATTY on it:
     // An engine can log dozens of INFO lines per start. Surfacing each as a
@@ -2002,7 +2001,7 @@ export class AcpEngineSession implements EngineSession {
       const message = auth ?? `${this.spec.name}: ${String(error)}`;
       // An explicit refusal: the message never ran, so the client may retry it.
       delivery.reject(message);
-      this.emit({ type: "notice", level: "error", message });
+      if (!(await this.agentDied())) this.emit({ type: "notice", level: "error", message });
       if (!last) {
         // Only the last outstanding request releases the turn.
         await this.turnSettled?.promise;
@@ -2013,6 +2012,38 @@ export class AcpEngineSession implements EngineSession {
       this.emit({ type: "agent_end", stopReason: "error" });
       this.turnSettled?.resolve();
     }
+  }
+
+  /** The agent's process is gone. In the middle of a turn that is an engine that died: said before the close, while run recovery still listens and can start the chat again. One that leaves between turns is no trouble, the next message starts it. */
+  private async handleExit(exit: { code: number | null; signal: string | null }, atStart: CgroupCounters): Promise<void> {
+    if (this.killTimer) clearTimeout(this.killTimer);
+    this.killTimer = null;
+    const inTurn = this.isRunning();
+    this._alive = false;
+    if (inTurn) {
+      try {
+        // Loaded here because run recovery reaches back to the engines.
+        const { reportEngineExit } = await import("../engine-exit");
+        this.emit({ ...reportEngineExit(this, { ...exit, stderrTail: this.stderrTail }, { atStart, title: getEngineSession(this._sessionId)?.title || null }) });
+      } catch (error) {
+        console.warn(`[engine] could not report why the ${this.spec.name} process of chat ${this._sessionId} ended: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    this.notifyClosed();
+  }
+
+  /**
+   * Did this turn fail because the agent's process died? Its pipes close a
+   * moment before the exit arrives, so an ended output waits for it, and for
+   * the report, which has told everybody by the time this answers.
+   */
+  private async agentDied(): Promise<boolean> {
+    const { child } = this;
+    if (!child || this.destroyPromise) return false;
+    const gone = () => child.exitCode !== null || child.signalCode !== null;
+    if (!gone() && !child.stdout?.readableEnded && !child.stdout?.destroyed) return false;
+    await Promise.race([this.childExit, new Promise((resolve) => { setTimeout(resolve, EXIT_REPORT_MS).unref(); })]);
+    return gone();
   }
 
   /** Close the open assistant message and bank it for get_messages. Any

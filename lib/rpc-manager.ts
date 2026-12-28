@@ -33,11 +33,12 @@ import { autoApprovalReply } from "./notifications/compose";
 import { observeSessionForNotifications } from "./notifications/observer";
 import { watchForTokenBurn } from "./run-recovery/burn-guard";
 import { markServerShuttingDown } from "./run-recovery/shutdown";
-import { crashRecoveryOutlook, superviseRun } from "./run-recovery/supervisor";
-import { cgroupDeltas, classifyEngineExit, engineCrashSentence, type CgroupCounters, type EngineCrashNotice } from "./engine-crash";
-import { publishEngineCrash } from "./engine-crash-events";
-import { copyEngineCrashes, recordEngineCrash } from "./engine-crash-log";
-import { readCgroupCounters, readEngineCrashDisks } from "./engine-crash-host";
+import { restartEngines, superviseRun } from "./run-recovery/supervisor";
+import { dropWaitingMessage, keepWaitingMessage } from "./run-recovery/waiting-messages";
+import type { CgroupCounters } from "./engine-crash";
+import { copyEngineCrashes } from "./engine-crash-log";
+import { readCgroupCounters } from "./engine-crash-host";
+import { reportEngineExit, type EngineExit } from "./engine-exit";
 import { readPlanOverlay, writePlanOverlay } from "./plan-keeper/overlay";
 import { applyPlanOverlay } from "./plan-keeper/fold";
 import { materializeLocalModelProfile, resolveLocalModelPromptProfile, type LocalModelProfileLaunch, type ModelProfileTarget, type ResolvedLocalModelProfile } from "./local-model-profile-runtime";
@@ -2018,29 +2019,16 @@ export class AgentSessionWrapper {
    * words. A restart disposes the old child on purpose, and a destroyed
    * wrapper (Stop, close, idle, shutdown) never gets here.
    */
-  handleProcessExit(exit: { code: number | null; signal: string | null; stderrTail: string }): void {
+  handleProcessExit(exit: EngineExit): void {
     if (!this._alive || this.restarting) return;
-    const verdict = classifyEngineExit({
-      ...exit,
-      cgroup: cgroupDeltas(this.cgroupAtSpawn, readCgroupCounters()),
-      diskAreas: readEngineCrashDisks(),
-    });
-    const notice: EngineCrashNotice = { ...verdict, recovery: crashRecoveryOutlook(this), at: Date.now() };
-    const message = engineCrashSentence(notice);
-    const sessionId = this._sessionId;
-    if (this.streaming || this.promptRunning) {
-      console.warn(`[rpc-manager] the engine of running chat ${sessionId || "(new)"} exited unexpectedly (${notice.reason}${exit.signal ? `, ${exit.signal}` : ""}${exit.code !== null ? `, code ${exit.code}` : ""}): ${message}`);
-    }
-    // A sidebar chat is not in the session list: it gets the shelf notice below and nothing more.
-    const announce = this.engine.kind !== "sidebar" && sessionId !== "";
-    // Filed before the notice goes out, so a page that reloads on it finds the line.
-    if (announce) recordEngineCrash(sessionId, notice);
-    this.emit({ type: "notice", level: "error", reason: "engine_exit", message, crash: notice });
-    if (announce) publishEngineCrash({ sessionId, title: displaySessionTitle(this._sessionName) ?? null, notice });
+    // A sidebar chat is not in the session list: it gets the shelf notice and nothing more.
+    const notice = reportEngineExit(this, exit, { atStart: this.cgroupAtSpawn, title: displaySessionTitle(this._sessionName) ?? null, running: this.isRunning(), listed: this.engine.kind !== "sidebar" });
+    this.emit({ ...notice });
     // Terminal agent_end so a client mid-stream stops spinning immediately
     // instead of waiting for the reconcile poll.
     if (this.streaming || this.promptRunning) this.emit({ type: "agent_end", isTerminal: true, messages: [] });
-    this.settleDeliveriesOnEngineLoss("The engine stopped before it read this message.");
+    // When Cody starts the chat again it hands over what was still waiting, so nothing is reported lost.
+    this.settleDeliveriesOnEngineLoss(notice.crash.recovery === "automatic" ? null : "The engine stopped before it read this message.");
     this.destroy("the engine exited");
   }
 
@@ -3576,8 +3564,17 @@ export class AgentSessionWrapper {
     // A remembered outcome must outlive the ledger row it answers for.
     const outcome = this.clientMessageOutcomes.get(clientMessageId);
     if (outcome) outcome.expiresAt = now + CLIENT_MESSAGE_ID_TTL_MS;
+    this.fileWaitingMessage(updated);
     this.emitDelivery(updated);
     this.pruneDeliveryLedger();
+  }
+
+  /** A message that is queued exists only in memory, here or in the engine: a copy stays on disk until it is read, so a crash cannot take it (lib/run-recovery/waiting-messages.ts). */
+  private fileWaitingMessage({ status, clientMessageId, submitted, behavior, acceptedAt }: ServerDeliveryLedgerEntry): void {
+    if (status !== "queued") dropWaitingMessage(clientMessageId);
+    else if (submitted && this._sessionId && this.engine.kind !== "sidebar") {
+      keepWaitingMessage({ ...submitted, clientMessageId, sessionId: this._sessionId, behavior: behavior === "steer" ? "steer" : "followUp", acceptedAt });
+    }
   }
 
   /** Hold a follow-up sent while a run is live (see heldQueue). */
@@ -3876,14 +3873,15 @@ export class AgentSessionWrapper {
   /** The engine is gone (crash) or was replaced (restart): whatever it had
    *  queued died with it. A `started` message began a run, so the engine
    *  already recorded it in the transcript; a `queued` one was never read and
-   *  is reported failed so the user sees it and can Retry or Edit. Unacked
-   *  sends are left alone — their own command rejects and the client's retry
-   *  reaches the next engine. */
-  private settleDeliveriesOnEngineLoss(reason: string): void {
+   *  is reported failed so the user sees it and can Retry or Edit. With no
+   *  `reason` it is left as it is, because run recovery sends it again from its
+   *  copy. Unacked sends are left alone — their own command rejects and the
+   *  client's retry reaches the next engine. */
+  private settleDeliveriesOnEngineLoss(reason: string | null): void {
     this.heldQueue = [];
     for (const entry of [...this.deliveryLedger.values()]) {
       if (entry.status === "started") this.transitionDelivery(entry.clientMessageId, "delivered");
-      else if (entry.status === "queued") this.transitionDelivery(entry.clientMessageId, "failed", reason);
+      else if (entry.status === "queued" && reason !== null) this.transitionDelivery(entry.clientMessageId, "failed", reason);
     }
   }
 
@@ -4796,9 +4794,12 @@ export function getRunningRpcSessionIds(): string[] {
   return [...ids];
 }
 
-/** Stop all live omp children after an explicit runtime update. The browser will
- * reconnect sessions on demand and start them with the updated executable. */
-export async function restartAllRpcSessions(): Promise<number> {
+/** Stop all live engine children after somebody updated, restarted or switched
+ * the engine. The browser reconnects sessions on demand and starts them with
+ * the new executable. After an update or a restart of the same engine the chats
+ * that were working go on by themselves (lib/run-recovery); after a switch they
+ * cannot, because they belong to the engine that is gone. */
+export async function restartAllRpcSessions(why: "updated" | "restarted" | "switched"): Promise<number> {
   // A start registers its session only AFTER the child reports ready, so a
   // registry snapshot taken here misses one that is still booting. That child
   // was launched for the OUTGOING engine: it would finish a moment later, run
@@ -4812,7 +4813,8 @@ export async function restartAllRpcSessions(): Promise<number> {
   // teardown of every session that started fine.
   await Promise.allSettled([...getLocks().values()]);
   const sessions = [...new Set(getRegistry().values())];
-  await Promise.all(sessions.map((session) => session.destroyAndWait("the engine was switched, updated or reinstalled")));
+  if (why === "switched") await Promise.all(sessions.map((session) => session.destroyAndWait("the engine was switched")));
+  else await restartEngines(sessions, why === "updated");
   return sessions.length;
 }
 

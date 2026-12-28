@@ -322,7 +322,8 @@ lib/
   devices/wireless-origin.ts  verifies wireless browser ingress at the launcher's actual connection
   devices/hardware-protocols.ts, rockchip*.ts, transfer-throughput.ts  the one list of hardware protocols and download modes; the Rockchip RK3576 protocol (USB commands, loader file, MaskROM stages, session, backup sets); the transfer ladder MediaTek and Rockchip share
   session-acquire.ts  live engine session for unattended work; SessionUnavailableError
-  run-recovery/  unattended-run recovery: supervisor.ts journal.ts judge.ts limits.ts text.ts notify.ts shutdown.ts; token-burn guard: burn-detect.ts burn-trail.ts burn-guard.ts
+  engine-exit.ts  a chat's engine died on its own: classify, file, announce (omp and ACP)
+  run-recovery/  unattended-run recovery: supervisor.ts journal.ts server-life.ts cut-off.ts waiting-messages.ts judge.ts limits.ts text.ts notify.ts shutdown.ts; token-burn guard: burn-detect.ts burn-trail.ts burn-guard.ts
   scheduled/  scheduled send; browser-safe: types.ts client.ts ui.ts sync.ts; server: store.ts service.ts scheduler.ts delivery.ts quota.ts tools.ts notify.ts access.ts
   chat-messages/  chat-to-chat messaging: types.ts registry.ts header.ts delivery.ts tools.ts
   sidebar-context-tools.ts  sidebar workspace tools + session tools
@@ -344,11 +345,13 @@ lib/
   workspace-tasks.ts  .cody/tasks.json validation + grouping
   tool-presets.ts  PRESET_NONE/DEFAULT/FULL, getPresetFromTools()
   transcript-anchor.ts  reader-pin anchor by transcript identity
+  transcript-units.ts  which messages stand by themselves and which fold into "steps"
   transcript-scroll.ts  pin/unpin and row-anchor scroll rules
   subagent-transcript.ts  bounded page window of the subagent transcript
   types.ts  shared TypeScript types
-  normalize.ts  normalizeToolCalls() field-name fix
+  normalize.ts  normalizeToolCalls(): field names, narration as text, showable result blocks
   worktree.ts  project/worktree resolution, git worktree ops
+  fresh-checkout.ts  a new chat's project folder is brought up to date first, when that is safe
   statistics/  Statistics page server half; scan.ts, indexer.ts, joblog.ts, oneshot.ts, engine-usage.ts, query.ts, days.ts, sunburst.ts, workers.ts, test-helpers.mjs (plus access/billing/labels/paths/present/rates/request/service/store/types)
   usage/  quota readers; block-scope.ts (what one omp block refuses; the only scope reader), client-merge.ts (browser keeps last good), credential-health.ts (ended logins), last-good.ts (server keeps last good), quota-copy.ts (plain words), reading-age.ts (how old a reading is, when it is out of date)
   model-switch/  agent-requested model switch: resolve.ts (pure), switch.ts, tool.ts
@@ -356,7 +359,7 @@ lib/
   model-presets/roster-check.ts  exact-id check against omp's live roster
   plan-keeper/fold.ts  the plan as a person reads it (checked, summarised, current phase)
   scheduled/model-ui.ts  Send menu "Model" row logic, no React
-  notifications/signed-out.ts  notice for an ended provider login
+  notifications/signed-out.ts  notice for a provider login that ended, or ends within three days
   ask-result.ts  `ask` call/result normalised for the transcript card
   ask-form.ts  omp 19.1 `ask` form rules: defaults, per-field problems, the answer `data` omp accepts (port of omp's own HTML-form checks); ask-form-parse.ts / -dom.ts / -entities.ts are its parser; ask-form-view.ts the view's draft and answer helpers
   bash-output-meta.ts  omp's meta for cut-down shell output
@@ -627,7 +630,9 @@ Details: docs/agents/session-runtime.md
 - omp 19.4.5 (one patch), audited on the real 19.4.5 binary beside 19.4.4 (docs/agents/session-runtime.md "omp 19.4.5", settings.md "Settings in omp 19.4.5"; `verifiedVersion` is now 19.4.5): **no per-request token change** (main chat 44,284 bytes on both; a `task` helper 34,983 to 34,979 bytes). No RPC change (`modes/rpc` is byte-identical). Loader unchanged: +2 keys (`usage.refreshInterval`, `autolearn.maxTurns`) and `treeFilterMode` (already terminal-only) gained a `branches` choice and default. No Cody code change.
 - omp 19.4.9 (four patches, 19.4.6 to 19.4.9), audited on the real 19.4.9 binary beside 19.4.5 (docs/agents/session-runtime.md "omp 19.4.9", settings.md "Settings in omp 19.4.9"; `verifiedVersion` is now 19.4.9): per-request cost **main chat +130 bytes (about +33 tokens), `task` helper +270 bytes (about +68 tokens)**, all prompt wording. One Cody fix: omp now writes a taken-back queued prompt's own `prompt_result` (`aborted`) BEFORE it answers `remove_queued_message`, so `withdrawQueued` marks the row in `withdrawing` and the frame no longer fails it (the answer decides `withdrawn`). RPC otherwise additive: `get_state.continueShortcuts`, `prompt_result` for drops/queued edits, `session_settled` holds, JSON-line escaping of U+2028/2029. Settings +5 (`input.continueShortcuts` terminal-only, `relocateForeignReasoning`, `task.pendingJobs`, `task.agentMcp`, `exa.searchMode`), -1 (`encourageEdits`, now always on). New `custom` session entry `job_result` (not a message, nothing to hide).
 - Every omp update goes through the skill `cody-omp-update` (audit command: `scripts/omp-audit.mjs`).
-- omp 19.8.14 (from 19.8.12), audited on the real binary (docs/agents/session-runtime.md "omp 19.8.14", settings.md "Settings in omp 19.8.14"; `verifiedVersion` is now 19.8.14): about -381 tokens per main-chat request (helper -173), RPC identical. Automatic compaction now tries `handoff` before `snapcompact`, so the default order depends on the engine: `defaultCompactionMethodOrder(version)` in `lib/omp/compaction-methods.ts`, never a constant.
+- omp 19.8.15 (from 19.8.14), audited on the real binary (docs/agents/session-runtime.md "omp 19.8.15", settings.md "Settings in omp 19.8.15"; `verifiedVersion` is now 19.8.15): about +9 tokens per request. A `read` of a video or sound file returns `video` / `audio` blocks: `showableResultBlocks` (`lib/normalize.ts`) turns a video into its preview picture, and whoever numbers a result's pictures uses `deferrableToolResultImages`. Claude logins have an end date (`loginEndsAt`).
+- `thinkingTitles` and `omitThinking` may never reach a chat: the provider then withholds what the agent writes to the person between two steps (a headline or nothing instead of the text). The layer `cody-launch-defaults-whole-answers.yml` applies whatever config.yml says.
+- omp 19.8.14 (from 19.8.12), audited on the real binary (docs/agents/session-runtime.md "omp 19.8.14", settings.md "Settings in omp 19.8.14"): about -381 tokens per main-chat request (helper -173), RPC identical. Automatic compaction now tries `handoff` before `snapcompact`, so the default order depends on the engine: `defaultCompactionMethodOrder(version)` in `lib/omp/compaction-methods.ts`, never a constant.
 - omp 19.8.12 (from 19.8.10), audited on the real binary (docs/agents/session-runtime.md "omp 19.8.12", settings.md "Settings in omp 19.8.12"): about +12 tokens per request. Tool calls a model writes as plain text no longer run; omp asks once ("Dangerously enable …", saved for good), and such a lasting grant never gets a notification button or a token answer (`isLastingGrantSelect`, notifications.md). The new defaults `steeringTarget: aside` and `btw.inject: true` do not reach Cody.
 - omp 19.8.10, audited on the real binary (docs/agents/session-runtime.md "omp 19.8.10"): 0 extra bytes per request, RPC and settings identical; `omp usage reset` now names the exact saved reset, read from the engine's help text (`usageHelpResetSupport`), never from its version.
 - omp 19.8.9 (from 19.8.2), audited on the real binary (docs/agents/session-runtime.md "omp 19.8.9", settings.md "Settings in omp 19.8.9"): about +30 tokens per request (main and `task` helper). Host tool names must not start `mcp__`; omp 19.8.5+ caps a helper's thinking at the chat's level unless `task.capEffortAtParent: false`.
@@ -723,7 +728,7 @@ Details: docs/agents/usage-monitoring.md
 - A machine on call is woken when the job ends a minute sooner there, or nothing else has room; a short job only when no always-on worker could ever take it (`needsOnCall`); the server's own off-PATH tools are named in `CODY_TOOLS_EXTRA`, packages that must survive an update in `CODY_PACKAGES` (`docker/entrypoint.sh`, background, never blocks boot). That script runs in dash: no `[[`, no `=~`, and check it with `/bin/dash`, because `sh` in an omp shell is not dash.
 - A job goes where it should END first (`expectedMs`): how long its kind of work ran before (`jobKind`, ledger `kinds`), the machine's measured speed, free cores, whether the project was built there; memory is PROMISED per running job (`spareMemoryMB`), so a job that fits nowhere for now waits. Change the rules only against a simulation of old vs new with the real sizes (docs/agents/workers.md).
 - One queue per server (`globalThis.__codyWorkerScheduler`), chats take turns; busy + `fallbackLocal` (default true) runs here and says so, but waits up to 5 min for a worker while this server's machine is at 50% CPU. Local runs are budgeted: at most 2 at once (`LOCAL_JOBS_MAX`), and under pressure (`psi.ts`) a job waits up to 5 min for a worker or calm, then runs here ONE at a time. No `@/` under `lib/workers/`.
-- Memory guard: `memory.high` freezes the SERVER too, so it is the limit everything here counts from; from 80% chats with big commands are told, from 92% the biggest COMMAND is ended, never an engine (`CODY_MEMORY_GUARD=0`). A new way to start an engine or a job must keep `findCommands` right (memory-relief.ts).
+- Memory guard: `memory.high` freezes the SERVER too, so it is the limit everything here counts from; from 80% chats with big commands are told, from 92% the biggest COMMAND is ended, never an engine (`CODY_MEMORY_GUARD=0`). A new way to start an engine or a job must keep `findCommands` right (memory-relief.ts): what omp starts without `CODY_SCRATCH` (eval's Python kernel, Ghidra/IDA databases under its shared daemon) is found by `TMPDIR`.
 - Memory never refuses a job, it reorders and delays: need = biggest of the last 3 runs × 1.2 (fewer runs: the most its kind took in the project); of two jobs choking a worker the newer stops itself and reruns elsewhere; a worker that ran out of memory goes last for 5 min; a job killed for memory reruns only on a machine with MORE memory. A worker on Cody's own machine (`sameHost`, same boot id) ranks 2 cores lower. While that machine is at 50% CPU or more it is the last choice, after a machine on call too (which is woken for that). A worker with under 3 GB free disk (plus the copy), or under 1 GB on a system disk of its own (2 GB for `docker` jobs: Docker 29 keeps images there), takes no job.
 - A job's `TMPDIR` is its own and goes with it; `/tmp/<name>` and `CODY_SCRATCH` stay for the chat (warm builds). `tidy.ts` keeps worker disks from filling (a chat's scratch entry by entry, also while it works: only what a running job has open, names or may have changed stays; `CACHEDIR.TAG` folders one by one; job-made `~/.cache` folders, warm targets, downloads, docker data). It deletes on other machines: change a rule only with its test in `tidy.test.mjs`. Tools stay because `<work root>/.mirrored` names them (written from `CACHES` in `scripts/sync-worker-mirror.sh`).
 - A change to the machine list names the machine it changes (`add` / `change {id}` / `remove`): never send or apply a whole list (a stale page deleted a worker that way).
@@ -743,9 +748,10 @@ Details: docs/agents/usage-monitoring.md
 
 ### Overnight runs: stalls, crashes and restarts carry on (`lib/run-recovery/`)
 - `superviseRun` observes only (`observeEvents`/`onClose`) — `onDestroy`/`onIdentityChange` are the registry's; state on `globalThis.__codyRunRecovery`.
-- Journal entry kept on close only for server shutdown, engine crash or supervisor recycle; max 3 recoveries per chat in 12 h.
+- Journal entry kept on close only for server shutdown, engine crash or supervisor recycle. Caps per chat: 3 restarts of its own engine in 12 h, 3 failures of the server under it in 2 h; updates, restarts by hand and a machine that went down never count.
 - Verdicts: overdue tool (omp only), no frame 10 min + `get_state` unanswered 10 more, no progress 60 min (6 h while paused on background work: `awaitingWorkMs`); `tool_execution_update` must never create a tracker entry.
-- Boot resume is gentle: 60 s after start, chats go ONE at a time; each waits until the previous one is no longer working (max 10 min) and until `psi.ts` pressure and the disk gate are calm (shared 60 min budget, then it goes anyway). The resume prompt tells the agent to re-check env vars and real state first, and never repeat a destructive command from before the restart.
+- Every cut-off chat (stall, dead engine, engine update, server gone) goes on ONE list in the journal (`interrupted`) and leaves it only when its agent has the message (`tellInterrupted`); never start an idle chat, never drop one silently. Rounds start 15 s after boot: chats one after the other, 10 s apart, while `psi.ts` and the disk are calm; none waits for another to finish. A chat already in use is told in the middle of its turn.
+- `server-life.ts` says why the server went down (update, restart, memory, frozen, machine, crash); `cut-off.ts` names the lost helpers and jobs from omp's own transcript lines (`real-omp.test.mjs` proves it on the installed omp); queued messages have copies in `cody-waiting-messages/` and are handed over under their own ids.
 - `CODY_RUN_RECOVERY=0` disables; wedged tools: Docker pids limit — check `/sys/fs/cgroup/pids.events` first.
 Details: docs/agents/automation.md
 
@@ -837,6 +843,7 @@ Details: docs/agents/session-runtime.md
 ### ToolCall field normalization
 - Stored `{type:"toolCall", id, name, arguments}` differs from `ToolCallContent` `{toolCallId, toolName, input}`.
 - `normalizeToolCalls()` in `lib/normalize.ts` converts — call it in `session-reader.ts` (file load) and streaming handling.
+- It also turns a thinking block marked `narration` (text to the person that the provider returned as thinking) into a `text` block, so no reader has a case for it. Code that reads RAW engine frames or session lines goes through `narrationAsText` itself, or it misses about one answer in five.
 Details: docs/agents/session-runtime.md
 
 ### Event protocol differences vs pi
@@ -970,6 +977,7 @@ Details: docs/agents/subagents.md
 ### Worktrees and project grouping
 - `lib/worktree.ts` maps linked worktrees to the main repo `projectRoot`; sessions in removed worktrees map back, not to a phantom row.
 - `/api/worktrees` uses `/api/files` root rules; removing a dirty worktree returns `409` `{ dirty: true }` so the UI asks before `force`.
+- A new chat first fast-forwards its project's main folder (`lib/fresh-checkout.ts`), only when it is clean, has no commits of its own and no chat works in it; it never fails the start and waits 8 s at most (`CODY_FRESH_CHECKOUT=0`).
 Details: docs/agents/projects-and-files.md
 
 ### Managed projects sidebar (`lib/project-registry.ts`, `/api/projects`)
@@ -995,6 +1003,7 @@ Details: docs/agents/chat-ui.md
 Details: docs/agents/chat-ui.md
 
 ### Chat scroll: a follower is pinned to the tail, a reader is pinned to their content
+- What folds is planned in `lib/transcript-units.ts`. Text the agent wrote stays outside the "steps" fold when it answers a message sent mid-run, and where a run goes on into the next message its last text stays too; only steps fold.
 - Following re-pins the bottom; reading runs NO programmatic scroll — reader pin (`lib/transcript-anchor.ts`) restores by `data-turn-index`/`data-block-index` identity, not DOM node.
 - Nothing a reader looks at folds: `readerHoldsTail` keeps the last turn unfolded until the bottom is reached.
 - Scroll events never unpin a FOLLOWER (a late clamp stranded one 180px up); smooth scroll honors `prefers-reduced-motion`.

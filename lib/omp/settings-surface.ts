@@ -40,6 +40,12 @@ const TERMINAL_ONLY_KEYS = new Set([
   // Behavior for the browser-side control.
   "hideThinkingBlock",
   "proseOnlyThinking",
+  // Both ask the provider for less than the thinking text, and lose what the
+  // agent writes to the person between two steps with it. Every Cody chat
+  // starts with them off (cody-launch-defaults-whole-answers.yml), so here they
+  // would be switches that do nothing.
+  "thinkingTitles",
+  "omitThinking",
   "power.sleepPrevention",
   // Input handling belongs to the TUI's own composer; Cody has its own.
   // `steeringMode`, `followUpMode` and `interruptMode` are deliberately NOT
@@ -95,10 +101,13 @@ const TERMINAL_ONLY_KEYS = new Set([
   "composer.bar",
   "composer.predictionTimeoutMs",
   // omp 19.8.0: whether a message typed while the agent works steers it (`steer`) or goes to the /btw aside topic
-  // (`aside`, the default in 19.8.12 only; `steer` again from 19.8.13). Read only by the TUI (input-controller.ts, btw-controller.ts, ui/shell/dock.ts); session/btw-turn.ts
+  // (`aside`, the default in 19.8.12 only; `steer` again from 19.8.13, whatever the 19.8.15 changelog says). Read only by the TUI (input-controller.ts, btw-controller.ts, ui/shell/dock.ts); session/btw-turn.ts
   // mentions it in a comment, and nothing under modes/rpc does. Cody's own /btw sends `btw` over RPC and its composer
   // steers through its own queue, so the setting reaches nothing here.
   "steeringTarget",
+  // omp 19.8.15: lets `/btw` answers open blocks and tabs in Tern. rpc-btw.ts asks for a Tern executable first
+  // (tools/side-tern.ts), and Cody's rpc-ui child never runs in a Tern pane.
+  "btw.ternActions",
   // omp 18.4.4: inside a Tern terminal pane (TERM_PROGRAM=tern) the browser
   // tool opens tabs as picture-in-pictures over omp's pane. Cody's rpc-ui child
   // never runs in one, so it only matters to a CLI started in a Tern terminal.

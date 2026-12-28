@@ -1,6 +1,5 @@
 import { recordEngineCrash } from "../engine-crash-log";
-import { publishEngineCrash } from "../engine-crash-events";
-import type { EngineCrashNotice, EngineCrashRecovery } from "../engine-crash";
+import { readEngineCrashNotice, sanitizeCrashLine, type EngineCrashReason, type EngineCrashRecovery } from "../engine-crash";
 import { readEnv } from "../env";
 import { checkDiskForNewTurn, type DiskGateRefusal } from "../disk/gate";
 import { currentPressureReason } from "../machines/psi";
@@ -8,13 +7,17 @@ import type { EngineEvent, EngineSession } from "../harness/types";
 import { interactiveOnlyRefusal } from "../interactive-only";
 import { sendNotification, type NotificationDraft } from "../notifications/dispatch";
 import { ownerTimeZone } from "../time-zone-prefs";
-import { asString } from "../type-guards";
+import { asString, isRecord } from "../type-guards";
+import { readCutOffWork, type CutOffWork } from "./cut-off";
 import * as journal from "./journal";
+import type { Interruption } from "./journal";
 import { findOverdueTool, insideOwnDeadline, type ToolFlight } from "./judge";
 import { RUN_RECOVERY_LIMITS, type RunRecoveryLimits } from "./limits";
-import { describeChat, notifyRecovery, type ChatDescription, type ChatHint } from "./notify";
+import { describeChat, notifyRecovery, notifyServerBack, type ChatDescription, type ChatHint } from "./notify";
+import { beginServerLife, isServerFailure, noteServerAlive, type ServerStop } from "./server-life";
 import { isServerShuttingDown } from "./shutdown";
-import { describeCause, recoveryPrompt, type RunCause } from "./text";
+import { describeCause, describeStop, recoveryPrompt, type RecoveryOutcome, type RunCause } from "./text";
+import { dropWaitingMessage, moveWaitingMessages, waitingMessages } from "./waiting-messages";
 
 /**
  * Keeps an unattended run alive: notices a chat's engine has stopped making
@@ -41,20 +44,27 @@ import { describeCause, recoveryPrompt, type RunCause } from "./text";
  *  2. the engine has said nothing for ten minutes and then did not answer a
  *     `get_state` for another ten; or
  *  3. nothing at all happened for an hour, and no tool is allowed to be quiet.
- * A stalled chat's engine is closed, the chat is started again from its own
- * session, and the agent is sent one user turn explaining what happened. The
- * run that turn starts is watched from the moment it is sent, so an engine that
- * wedges before it says the run began is caught the second time too. That is at
- * most three times per chat in twelve hours; then Cody tells the owner it gave
- * up. The same action runs when an engine dies on its own (after 30 seconds)
- * and, once, for every run the journal still holds when the server starts
- * (bin/cody-server.js).
+ * A run is cut off in four ways: it stalled (its engine is closed), its engine
+ * died (30 seconds later), somebody updated or restarted the engine all chats
+ * run on (`restartEngines`), or Cody's server went down (every run the journal
+ * still holds when the next one starts). Each puts the chat on one list in the
+ * journal, and one loop (`tellInterrupted`) works that list off:
+ * it starts the chat from its own session and sends the agent one user turn
+ * that says what happened and what was lost. A chat somebody set working in
+ * the meantime gets the same message in the middle of its turn. It leaves the
+ * list when the agent has the message; a try that fails is made again, later
+ * each time. The run the message starts is watched from the moment it is sent,
+ * so an engine that wedges before it says the run began is caught too.
  *
- * While a disk is almost full a recovery waits (lib/disk/gate.ts): it would
- * start an engine and a turn into the disk the run most likely died of, and
- * fail the same way. Nothing is closed, started or counted as an attempt, the
- * chat is looked at again on the next tick, and the log says so once per chat
- * per wait.
+ * Chats are taken one after the other with a short pause, and not while the
+ * server is struggling for memory or its disk (lib/machines/psi.ts). While a
+ * disk is almost full they wait (lib/disk/gate.ts): an engine and a turn would
+ * go into the disk the run most likely died of, and fail the same way.
+ *
+ * What a chat brings on itself is capped, so nothing goes round in circles:
+ * its engine is restarted three times in twelve hours, and it is started again
+ * after three failures of the server in two hours. A server or an engine that
+ * somebody restarted or updated, and a machine that went down, do not count.
  *
  * `CODY_RUN_RECOVERY=0` turns the watchdog, crash recovery and boot resume off;
  * the journal is still written.
@@ -83,13 +93,17 @@ export interface RunRecoveryDeps {
   send: (draft: NotificationDraft) => unknown;
   describeChat: (sessionId: string, hint?: ChatHint) => Promise<ChatDescription>;
   isShuttingDown: () => boolean;
+  /** What took the last server down, asked once when this one starts; null when it left no notes. */
+  serverStop: () => ServerStop | null;
+  /** Why starting this chat can never work (its model is gone), in plain words, or null when another try may. */
+  hopeless: (error: unknown) => Promise<string | null>;
   enabled: () => boolean;
   /** Run `run` once after `delayMs` without keeping the process alive. Returns how to cancel it. */
   schedule: (run: () => void, delayMs: number) => () => void;
   sleep: (ms: number) => Promise<void>;
   /** Why a new turn may not start right now (a disk is almost full), or null. */
   diskRefusal: () => DiskGateRefusal | null;
-  /** Why the server is struggling right now (memory, disk waits), or null. The boot resume waits for null before each chat. */
+  /** Why the server is struggling right now (memory, disk waits), or null. A chat is started again only while it is null, for as long as that wait is worth it. */
   pressureReason: () => string | null;
   limits: RunRecoveryLimits;
 }
@@ -103,37 +117,24 @@ export interface SuperviseOptions {
   judgesTools?: boolean;
 }
 
-interface PendingRecovery {
-  sessionId: string;
-  cause: RunCause;
-  hint?: ChatHint;
-  /** Not before this instant: an engine that just died gets a moment (the page reconnects on its own), a failed attempt waits for the next look. */
-  notBefore: number;
-}
-
-interface RecoveryRequest {
-  sessionId: string;
-  cause: RunCause;
-  hint?: ChatHint;
-  /** The stalled session to close first. Absent when its engine is already gone (a crash, a restart). */
-  recycle?: RunTracker;
-}
-
-type RecoveryResult = "recovered" | "gave_up" | "skipped" | "failed";
-
 export interface RunRecoveryState {
   deps: RunRecoveryDeps;
   bootAt: number;
   started: boolean;
-  /** Moves when the supervisor is stopped, so a boot resume in progress stops with it. */
+  /** Moves when the supervisor is stopped, so a round in progress stops with it. */
   generation: number;
   interval: NodeJS.Timeout | undefined;
   cancels: Set<() => void>;
   trackers: Set<RunTracker>;
   supervised: WeakSet<object>;
-  pending: Map<string, PendingRecovery>;
-  /** Chats a recovery is under way for: one at a time each. */
-  recovering: Set<string>;
+  /** The last server's runs still have to be put on the list: a disk with no room left for it is asked again every minute. */
+  takeOverPending: boolean;
+  /** Chats whose stalled engine is still closing: on the list already, but not to be started yet. */
+  closing: Set<string>;
+  /** The work on the list, while there is some. Resolves with how many chats were told. */
+  round: Promise<number> | null;
+  /** Something may have come onto the list since the work last looked. */
+  lookAgain: boolean;
   /** Chats whose recovery is waiting for room on the disk: one log line each, when the wait begins. */
   postponed: Set<string>;
   warnedAt: Map<string, number>;
@@ -173,6 +174,12 @@ function liveDeps(): RunRecoveryDeps {
     send: (draft) => sendNotification(draft),
     describeChat,
     isShuttingDown: isServerShuttingDown,
+    serverStop: () => beginServerLife(Date.now()),
+    hopeless: async (error) => {
+      const { unrestorableModelOf } = await import("../rpc-manager");
+      const model = unrestorableModelOf(error);
+      return model ? `its model ${model.provider}/${model.modelId} is no longer available, so pick another one there` : null;
+    },
     enabled: () => readEnv("RUN_RECOVERY")?.trim() !== "0",
     schedule: liveSchedule,
     diskRefusal: checkDiskForNewTurn,
@@ -196,8 +203,10 @@ function newState(deps: RunRecoveryDeps): RunRecoveryState {
     cancels: new Set(),
     trackers: new Set(),
     supervised: new WeakSet(),
-    pending: new Map(),
-    recovering: new Set(),
+    takeOverPending: true,
+    closing: new Set(),
+    round: null,
+    lookAgain: false,
     postponed: new Set(),
     warnedAt: new Map(),
   };
@@ -264,7 +273,7 @@ class RunTracker {
   gaveUp = false;
   unobserve: () => void;
   private stopped = false;
-  private crashedAt: number | null = null;
+  private crash: { exitedAt: number; reason?: EngineCrashReason } | null = null;
   /** The id the journal entry is filed under; moves with the session's own id. */
   private journaledAs: string | null = null;
   private lastHeartbeatAt = 0;
@@ -327,7 +336,7 @@ class RunTracker {
           break;
         case "notice":
           // The wrapper's own report that the child died. Its terminal agent_end follows, and must not read as the run finishing.
-          if (event.reason === "engine_exit" && this.runActive) this.crashedAt = now;
+          if (event.reason === "engine_exit" && this.runActive) this.crash = { exitedAt: now, reason: readEngineCrashNotice(event.crash)?.reason };
           break;
         case "tool_execution_start":
           this.toolStarted(event, now);
@@ -352,7 +361,10 @@ class RunTracker {
     if (!this.journaledAs || !id || id === this.journaledAs) return;
     const from = this.journaledAs;
     this.journaledAs = id;
-    safely(this.state, "journal", () => journal.rekeyRun(from, id, now));
+    safely(this.state, "journal", () => {
+      journal.rekeyRun(from, id, now);
+      moveWaitingMessages(from, id);
+    });
   }
 
   private startRun(now: number): void {
@@ -360,7 +372,7 @@ class RunTracker {
     this.awaitingWork = false;
     this.stopped = false;
     this.gaveUp = false;
-    this.crashedAt = null;
+    this.crash = null;
     this.tools.clear();
     this.probeStartedAt = null;
     this.idleLooks = 0;
@@ -387,13 +399,14 @@ class RunTracker {
     this.awaitingWork = false;
     this.probeStartedAt = null;
     // The engine died, not the run: the entry stays for the recovery that follows the close.
-    if (this.crashedAt !== null) return;
+    if (this.crash) return;
     this.runActive = false;
     this.forgetEntry();
   }
 
-  /** The person pressed Stop: whatever the engine does while it winds down, this run is theirs to restart. */
+  /** The person pressed Stop: whatever the engine does while it winds down, this run is theirs to restart, and so is what was cut off before it. */
   private stopRun(): void {
+    safely(this.state, "journal", () => journal.settleInterruption(this.currentId(), this.state.deps.now()));
     if (!this.runActive) return;
     this.stopped = true;
     this.runActive = false;
@@ -461,17 +474,11 @@ class RunTracker {
     if (!inFlight) return;
     const { deps } = this.state;
     this.followIdentity(deps.now());
-    const shuttingDown = deps.isShuttingDown();
-    const crashedAt = this.crashedAt;
-    // Cut off, not abandoned: the server is stopping, the engine died, or Cody is restarting it.
+    // Cut off, not abandoned: the server is stopping, Cody is restarting the engine, or it died.
     // Any other close (the chat deleted or archived, the engine switched or updated, an idle child) was somebody's decision.
-    if (shuttingDown || crashedAt !== null || this.recycling) {
-      if (crashedAt !== null && !shuttingDown && !this.recycling) {
-        scheduleCrashRecovery(this.state, this.currentId(), crashedAt, { sessionFile: this.session.sessionFile, cwd: this.session.cwd });
-      }
-      return;
-    }
-    this.forgetEntry();
+    if (deps.isShuttingDown() || this.recycling) return;
+    if (this.crash) recoverFromCrash(this.state, this.currentId(), this.crash);
+    else this.forgetEntry();
   }
 
   // -------------------------------------------------------------------------
@@ -505,16 +512,10 @@ class RunTracker {
     const cause = this.evaluate(now);
     if (!cause) return undefined;
     this.actedOn = true;
-    const request: RecoveryRequest = {
-      sessionId: this.currentId(),
-      cause,
-      hint: { sessionFile: session.sessionFile, cwd: session.cwd },
-      recycle: this,
-    };
-    return recoverRun(this.state, request).then(
-      (result) => {
-        // Not acted on after all (the chat moved on, another recovery had it, or a disk is too full to start one): look again next time.
-        if (result === "skipped") this.actedOn = false;
+    return restartStalled(this.state, this, cause).then(
+      (acted) => {
+        // Not acted on after all (the chat moved on, or a disk is too full to start it again): look again next time.
+        if (!acted) this.actedOn = false;
       },
       (error: unknown) => {
         this.actedOn = false;
@@ -584,160 +585,280 @@ class RunTracker {
 // Recovery
 // ---------------------------------------------------------------------------
 
-function scheduleCrashRecovery(state: RunRecoveryState, sessionId: string, exitedAt: number, hint: ChatHint): void {
+/** An engine died in the middle of a run: the page gets a moment to reconnect on its own, then the chat is started again. */
+function recoverFromCrash(state: RunRecoveryState, sessionId: string, crash: { exitedAt: number; reason?: EngineCrashReason }): void {
   const { deps } = state;
   if (!sessionId || !deps.enabled()) return;
-  state.pending.set(sessionId, { sessionId, cause: { kind: "crash", exitedAt }, hint, notBefore: deps.now() + deps.limits.crashDelayMs });
-  // The watchdog's own look would find it too, a minute late at worst; this makes it 30 seconds.
+  const now = deps.now();
+  safely(state, "journal", () => journal.interrupt({ sessionId, cause: { kind: "crash", ...crash }, at: crash.exitedAt, since: now, notBefore: now + deps.limits.crashDelayMs, failures: 0 }, now));
+  // The watchdog's own look would come to it too, a minute late at worst; this makes it 30 seconds.
   const scheduled: { cancel?: () => void } = {};
   scheduled.cancel = deps.schedule(() => {
     if (scheduled.cancel) state.cancels.delete(scheduled.cancel);
-    sweepPending(state).catch((error: unknown) => warnThrottled(state, "recovering a chat", error));
+    tellInterrupted(state).catch((error: unknown) => warnThrottled(state, "recovering a chat", error));
   }, deps.limits.crashDelayMs);
   state.cancels.add(scheduled.cancel);
 }
 
-/** The cap was reached: tell the owner once, and stop. */
-async function giveUp(state: RunRecoveryState, sessionId: string, count: number, hint: ChatHint | undefined): Promise<void> {
-  console.warn(`[run-recovery] giving up on chat ${sessionId}: its engine was restarted ${count} times in the last ${state.deps.limits.recoveryWindowMs / 3_600_000} hours`);
-  safely(state, "journal", () => journal.endRun(sessionId, state.deps.now()));
-  state.pending.delete(sessionId);
-  await notifyRecovery(sessionId, { kind: "gave_up", count }, hint, state.deps);
+/** The chat is over for Cody: forget its run and what it still had to be told. */
+function forgetChat(state: RunRecoveryState, sessionId: string): void {
+  safely(state, "journal", () => {
+    const now = state.deps.now();
+    journal.endRun(sessionId, now);
+    journal.settleInterruption(sessionId, now);
+  });
 }
 
-/**
- * Put a recovery off until there is room. A stalled engine's tracker looks at
- * the chat again on its own (`skipped` frees it for the next tick); a recovery
- * with no tracker behind it (a crash, a boot resume, an earlier failed
- * attempt) is queued for the next tick instead, because nothing else would
- * bring it back. The log gets one line when a chat's wait begins, not one per
- * look.
- */
-function postponeForDisk(state: RunRecoveryState, request: RecoveryRequest, refusal: DiskGateRefusal): void {
-  const { deps } = state;
-  const { sessionId, cause, hint, recycle } = request;
+/** Stop trying, and tell the owner once. */
+async function giveUp(state: RunRecoveryState, sessionId: string, outcome: Extract<RecoveryOutcome, { kind: "gave_up" | "could_not_start" }>, hint?: ChatHint): Promise<void> {
+  console.warn(`[run-recovery] giving up on chat ${sessionId}: ${outcome.kind === "gave_up" ? `${outcome.of} failed ${outcome.count} times` : outcome.error}`);
+  forgetChat(state, sessionId);
+  await notifyRecovery(sessionId, outcome, hint, state.deps);
+}
+
+/** The disk is too full to start this chat. The log gets one line when its wait begins, not one per look. */
+function waitsForDisk(state: RunRecoveryState, sessionId: string): boolean {
+  const refusal = state.deps.diskRefusal();
+  if (!refusal) {
+    state.postponed.delete(sessionId);
+    return false;
+  }
   if (!state.postponed.has(sessionId)) {
     state.postponed.add(sessionId);
     console.warn(`[run-recovery] postponing the restart of chat ${sessionId} until there is room on the disk: ${refusal.message}`);
   }
-  if (!recycle) state.pending.set(sessionId, { sessionId, cause, hint, notBefore: deps.now() + deps.limits.tickMs });
+  return true;
+}
+
+/** The cap this cause counts toward, or null when the chat has nothing to do with it. */
+function capOf(cause: RunCause, limits: RunRecoveryLimits): { of: "engine" | "server"; max: number; windowMs: number } | null {
+  if (cause.kind === "engine_restart") return null;
+  if (cause.kind !== "restart") return { of: "engine", max: limits.maxRecoveries, windowMs: limits.recoveryWindowMs };
+  return isServerFailure(cause.stop) ? { of: "server", max: limits.maxServerFailures, windowMs: limits.serverFailureWindowMs } : null;
+}
+
+/** How often this chat was started again for the same kind of failure, when that is as often as Cody does it. */
+function spentCap(state: RunRecoveryState, sessionId: string, cause: RunCause): Extract<RecoveryOutcome, { kind: "gave_up" }> | null {
+  const { deps } = state;
+  const cap = capOf(cause, deps.limits);
+  if (!cap) return null;
+  const count = safely(state, "journal", () => journal.countRecoveries(sessionId, cap.of, deps.now() - cap.windowMs)) ?? 0;
+  return count >= cap.max ? { kind: "gave_up", of: cap.of, count, windowMs: cap.windowMs } : null;
 }
 
 /**
- * Carry a chat's run on: close the stalled engine (when there still is one),
- * start the chat again from its own session and send the agent one user turn
- * saying what happened. One recovery per chat at a time, and never more than
- * the cap allows. A failure to restart or to send counts as an attempt and is
- * tried again at the next look, until the cap says stop.
+ * The watchdog's verdict on a live session: close its engine and start the
+ * chat again. False when it was not acted on: the chat moved on, the server is
+ * going down, or a disk is too full, and then the engine is left as it is.
  */
-async function recoverRun(state: RunRecoveryState, request: RecoveryRequest): Promise<RecoveryResult> {
+async function restartStalled(state: RunRecoveryState, tracker: RunTracker, cause: RunCause): Promise<boolean> {
   const { deps } = state;
-  const { sessionId, cause, recycle, hint } = request;
-  if (!sessionId || state.recovering.has(sessionId)) return "skipped";
-  // A recovery sends a prompt nobody typed: never into a chat that takes only typed messages.
+  const { session } = tracker;
+  const sessionId = tracker.currentId();
+  if (!sessionId || deps.isShuttingDown() || tracker.closed || !session.isAlive() || !session.isRunning()) return false;
   if (interactiveOnlyRefusal(sessionId)) {
-    safely(state, "journal", () => journal.endRun(sessionId, deps.now()));
-    return "skipped";
+    forgetChat(state, sessionId);
+    return false;
   }
-  // The server is going down: an engine started now would only be killed with it. The entry stays for the next boot.
-  if (deps.isShuttingDown()) return "skipped";
-  // Still the session Cody was looking at, and still running: anything else means the chat moved on while this waited.
-  if (recycle && (recycle.closed || !recycle.session.isAlive() || !recycle.session.isRunning())) return "skipped";
-  // A recovery starts an engine and a turn, and a disk that is almost full is
-  // what an unattended run is most likely to have died of: starting more work
-  // into it only fails the same way. Wait, without closing the stalled engine
-  // and without counting an attempt (the cap is for engines that fail, not for
-  // a full disk).
-  const refusal = deps.diskRefusal();
-  if (refusal) {
-    postponeForDisk(state, request, refusal);
-    return "skipped";
-  }
-  state.postponed.delete(sessionId);
-  state.recovering.add(sessionId);
-  try {
-    const now = deps.now();
-    const history = journal.recentRecoveries(safely(state, "journal", () => journal.findRun(sessionId)) ?? null, now, deps.limits.recoveryWindowMs);
-    if (history.length >= deps.limits.maxRecoveries) {
-      if (recycle) recycle.gaveUp = true;
-      await giveUp(state, sessionId, history.length, hint);
-      return "gave_up";
-    }
-    const attempt = history.length + 1;
-    const zone = deps.zoneFor(sessionId);
-    const reason = describeCause(cause, zone);
-    console.warn(`[run-recovery] restarting chat ${sessionId} (attempt ${attempt} of ${deps.limits.maxRecoveries}): ${reason}`);
-    // Counted once, before the send: a recovered run that finishes in a blink would otherwise end its entry first and have this write one back.
-    let counted = false;
-    const countAttempt = () => {
-      if (counted) return;
-      counted = true;
-      safely(state, "journal", () => journal.addRecovery(sessionId, { at: now, reason }, now));
-    };
-    try {
-      if (recycle) {
-        recycle.recycling = true;
-        await recycle.session.destroyAndWait(`stalled: ${reason}`);
-      }
-      // The same, when the shutdown began while the stalled engine was closing.
-      if (deps.isShuttingDown()) return "skipped";
-      const session = await bounded(deps.acquire(sessionId, zone), deps.limits.acquireBoundMs, "starting the chat's engine");
-      if (!session) {
-        console.warn(`[run-recovery] chat ${sessionId} no longer exists, so its run was not picked up`);
-        safely(state, "journal", () => journal.endRun(sessionId, deps.now()));
-        return "skipped";
-      }
-      if (session.isRunning()) {
-        console.warn(`[run-recovery] chat ${sessionId} is already working again, so it was left alone`);
-        return "skipped";
-      }
-      if (session.sessionId && session.sessionId !== sessionId) safely(state, "journal", () => journal.rekeyRun(sessionId, session.sessionId, deps.now()));
-      countAttempt();
-      const restartedAt = deps.now();
-      // The prompt starts a run, and the engine's own agent_start may be slow or never come: the watchdog counts from now.
-      for (const tracker of state.trackers) if (tracker.session === session) tracker.expectRun();
-      await bounded(
-        session.send({
-          type: "prompt",
-          message: recoveryPrompt(cause, zone, restartedAt),
-          streamingBehavior: "steer",
-          clientMessageId: `recover-${sessionId}-${attempt}`,
-          timeZone: zone,
-        }),
-        deps.limits.sendBoundMs,
-        "handing the agent the recovery message",
-      );
-      await notifyRecovery(sessionId, { kind: "recovered", cause, at: restartedAt }, hint, deps);
-      return "recovered";
-    } catch (error) {
-      countAttempt();
-      console.warn(`[run-recovery] could not restart chat ${sessionId}:`, error instanceof Error ? error.message : error);
-      state.pending.set(sessionId, { sessionId, cause, hint, notBefore: deps.now() + deps.limits.tickMs });
-      return "failed";
-    }
-  } finally {
-    state.recovering.delete(sessionId);
-  }
-}
-
-/** Start every recovery that is due: an engine that died a little while ago, an attempt that failed. */
-async function sweepPending(state: RunRecoveryState): Promise<void> {
-  const { deps } = state;
-  if (!deps.enabled()) {
-    state.pending.clear();
-    return;
+  if (waitsForDisk(state, sessionId)) return false;
+  const spent = spentCap(state, sessionId, cause);
+  if (spent) {
+    tracker.gaveUp = true;
+    await giveUp(state, sessionId, spent, { sessionFile: session.sessionFile, cwd: session.cwd });
+    return true;
   }
   const now = deps.now();
-  const work: Promise<unknown>[] = [];
-  for (const [sessionId, item] of [...state.pending]) {
-    if (item.notBefore > now) continue;
-    state.pending.delete(sessionId);
-    work.push(recoverRun(state, { sessionId, cause: item.cause, hint: item.hint }).catch((error: unknown) => warnThrottled(state, "recovering a chat", error)));
+  // On the list before the engine is closed, so a server that goes down in between still knows.
+  safely(state, "journal", () => journal.interrupt({ sessionId, cause, at: now, since: now, notBefore: now, failures: 0 }, now));
+  state.closing.add(sessionId);
+  tracker.recycling = true;
+  try {
+    await session.destroyAndWait(`stalled: ${describeCause(cause, deps.zoneFor(sessionId))}`);
+  } finally {
+    state.closing.delete(sessionId);
   }
-  await Promise.all(work);
+  await tellInterrupted(state);
+  return true;
 }
 
-/** One look at every chat, then whatever recoveries have come due. */
+/** The engine stamps a message a moment after, or before, Cody accepted it. */
+const CLOCK_SLACK_MS = 5_000;
+
+/** Hand the chat what it had accepted and never read, under the ids it was sent with, so a page that sends one again sends no second copy. */
+async function handWaitingMessages(state: RunRecoveryState, sessionId: string, session: EngineSession, lost: CutOffWork, timeZone: string): Promise<void> {
+  for (const waiting of waitingMessages(sessionId)) {
+    // An older "go" is not this one.
+    if ((lost.read.get(waiting.message.trim()) ?? 0) < waiting.acceptedAt - CLOCK_SLACK_MS) {
+      const ack = await bounded(
+        session.send({
+          type: "prompt",
+          message: waiting.message,
+          ...(waiting.images.length > 0 ? { images: waiting.images } : {}),
+          streamingBehavior: waiting.behavior,
+          clientMessageId: waiting.clientMessageId,
+          timeZone,
+        }),
+        state.deps.limits.sendBoundMs,
+        "handing the chat a message that was waiting",
+      );
+      // Waiting again: the session manager keeps the copy up to date from here on.
+      if (isRecord(ack) && ack.delivery === "queued") continue;
+    }
+    dropWaitingMessage(waiting.clientMessageId);
+  }
+}
+
+/** Start one chat again and tell its agent what happened. True when the agent has the message. */
+async function tellChat(state: RunRecoveryState, item: Interruption): Promise<boolean> {
+  const { deps } = state;
+  const { sessionId, cause } = item;
+  // This sends a prompt nobody typed: never into a chat that takes only typed messages.
+  if (interactiveOnlyRefusal(sessionId)) {
+    forgetChat(state, sessionId);
+    return false;
+  }
+  if (waitsForDisk(state, sessionId)) {
+    safely(state, "journal", () => journal.postponeInterruption(sessionId, deps.now() + deps.limits.tickMs, false, deps.now()));
+    return false;
+  }
+  const zone = deps.zoneFor(sessionId);
+  const reason = describeCause(cause, zone);
+  if (item.failures === 0) {
+    const spent = spentCap(state, sessionId, cause);
+    if (spent) {
+      await giveUp(state, sessionId, spent);
+      return false;
+    }
+    const cap = capOf(cause, deps.limits);
+    if (cap) safely(state, "journal", () => journal.addRecovery(sessionId, { at: deps.now(), reason, kind: cap.of }, deps.now()));
+  }
+  console.warn(`[run-recovery] starting chat ${sessionId} again${item.failures > 0 ? ` (try ${item.failures + 1})` : ""}: ${reason}`);
+  try {
+    const session = await bounded(deps.acquire(sessionId, zone), deps.limits.acquireBoundMs, "starting the chat's engine");
+    if (!session) {
+      console.warn(`[run-recovery] chat ${sessionId} no longer exists, so its run was not picked up`);
+      forgetChat(state, sessionId);
+      return false;
+    }
+    const lost = await readCutOffWork(session.sessionFile, item.since);
+    // The server is going down: the chat stays on the list for the next one.
+    if (deps.isShuttingDown()) return false;
+    const busy = session.isRunning();
+    const at = deps.now();
+    // The message starts a run, and the engine's own agent_start may be slow or never come: the watchdog counts from now.
+    if (!busy) for (const tracker of state.trackers) if (tracker.session === session) tracker.expectRun();
+    await bounded(
+      session.send({
+        type: "prompt",
+        message: recoveryPrompt({ cause, zone, at, lost, busy }),
+        streamingBehavior: "steer",
+        // The same for every try, so one the engine took too slowly is joined, not repeated.
+        clientMessageId: `recover-${sessionId}-${item.at}`,
+        timeZone: zone,
+      }),
+      deps.limits.sendBoundMs,
+      "handing the agent the recovery message",
+    );
+    safely(state, "journal", () => journal.settleInterruption(sessionId, deps.now()));
+    await handWaitingMessages(state, sessionId, session, lost, zone).catch((error: unknown) => warnThrottled(state, "handing over a waiting message", error));
+    // Whoever restarted something knows; after a server restart the owner was told once, for all chats together.
+    if (cause.kind !== "restart" && cause.kind !== "engine_restart") await notifyRecovery(sessionId, { kind: "recovered", cause, at }, { sessionFile: session.sessionFile, cwd: session.cwd }, deps);
+    return true;
+  } catch (error) {
+    await tryAgainLater(state, item, error);
+    return false;
+  }
+}
+
+/** A chat that would not start, or would not take the message: again later, later each time, until it is hopeless. */
+async function tryAgainLater(state: RunRecoveryState, item: Interruption, error: unknown): Promise<void> {
+  const { deps } = state;
+  const { limits } = deps;
+  const { sessionId, failures, since } = item;
+  const now = deps.now();
+  const text = sanitizeCrashLine(error instanceof Error ? error.message : String(error));
+  const hopeless = await deps.hopeless(error).catch(() => null);
+  if (hopeless !== null || now - since >= limits.retryGiveUpMs) {
+    await giveUp(state, sessionId, { kind: "could_not_start", error: hopeless ?? text });
+    return;
+  }
+  const waitMs = Math.min(limits.retryMs * 2 ** failures, limits.retryMaxMs);
+  console.warn(`[run-recovery] could not start chat ${sessionId} again, next try in ${Math.round(waitMs / 60_000)} min: ${text}`);
+  safely(state, "journal", () => journal.postponeInterruption(sessionId, now + waitMs, true, now));
+}
+
+/**
+ * Before a chat is started: wait until the server is not struggling for memory
+ * or its disk. The chats of one round wait at most `calmMaxWaitMs` for that
+ * together: a server that stays loaded is the new normal, and a cut-off run
+ * must not wait for ever. Waits are counted in sleeps, not clock reads, so a
+ * fake clock cannot hang it.
+ */
+async function waitUntilCalm(state: RunRecoveryState, waited: { ms: number }, stopped: () => boolean): Promise<void> {
+  const { deps } = state;
+  const { calmPollMs, calmMaxWaitMs } = deps.limits;
+  let said = false;
+  for (let reason = deps.pressureReason(); reason && waited.ms < calmMaxWaitMs && !stopped(); reason = deps.pressureReason()) {
+    if (!said) {
+      said = true;
+      console.warn(`[run-recovery] holding back the next chat until the server is calm: ${reason}`);
+    }
+    await deps.sleep(calmPollMs);
+    waited.ms += calmPollMs;
+    if (waited.ms >= calmMaxWaitMs) console.warn(`[run-recovery] the server is still struggling (${reason}) after ${Math.round(waited.ms / 60_000)} minutes, so the chats go on`);
+  }
+}
+
+/**
+ * Work off the list of chats that were cut off. Only one such work goes on at
+ * a time: a call that finds it going has it look once more before it ends.
+ * Resolves with how many agents were told.
+ */
+function tellInterrupted(state: RunRecoveryState): Promise<number> {
+  state.lookAgain = true;
+  state.round ??= tellRounds(state);
+  return state.round;
+}
+
+async function tellRounds(state: RunRecoveryState): Promise<number> {
+  let told = 0;
+  try {
+    while (state.lookAgain) {
+      state.lookAgain = false;
+      told += await tellRound(state);
+    }
+    return told;
+  } finally {
+    // In the same step as the last look, so nobody joins work that has ended.
+    state.round = null;
+  }
+}
+
+/** Every chat that is due, once, most recently alive first, one after the other. */
+async function tellRound(state: RunRecoveryState): Promise<number> {
+  const { deps } = state;
+  const { generation } = state;
+  const stopped = () => state.generation !== generation || deps.isShuttingDown();
+  const seen = new Set<string>();
+  const waited = { ms: 0 };
+  const next = () => (safely(state, "journal", () => journal.listInterruptions()) ?? []).find((item) => item.notBefore <= deps.now() && !seen.has(item.sessionId) && !state.closing.has(item.sessionId));
+  let told = 0;
+  while (deps.enabled() && !stopped()) {
+    if (!next()) break;
+    await waitUntilCalm(state, waited, stopped);
+    if (stopped()) break;
+    // Asked again: the wait can be long, and the person may have stopped the chat meanwhile.
+    const item = next();
+    if (!item) break;
+    seen.add(item.sessionId);
+    if (!(await tellChat(state, item))) continue;
+    told += 1;
+    if (next()) await deps.sleep(item.cause.kind === "restart" && item.cause.stop.why === "memory" ? deps.limits.gapAfterMemoryMs : deps.limits.gapMs);
+  }
+  return told;
+}
+
+/** One look at every chat, then whatever chats are due to be told. */
 async function tick(state: RunRecoveryState): Promise<void> {
   if (!state.deps.enabled()) return;
   const now = state.deps.now();
@@ -746,15 +867,8 @@ async function tick(state: RunRecoveryState): Promise<void> {
     const started = safely(state, "watching a chat", () => tracker.judge(now));
     if (started) work.push(started);
   }
-  work.push(sweepPending(state));
+  work.push(tellInterrupted(state));
   await Promise.allSettled(work);
-}
-
-function isWorkingNow(state: RunRecoveryState, sessionId: string): boolean {
-  for (const tracker of state.trackers) {
-    if (tracker.currentId() === sessionId && tracker.session.isAlive() && tracker.session.isRunning()) return true;
-  }
-  return false;
 }
 
 /**
@@ -770,121 +884,54 @@ export function crashRecoveryOutlook(session: EngineSession): EngineCrashRecover
   for (const tracker of state.trackers) {
     if (tracker.session !== session) continue;
     if (!tracker.runActive || tracker.recycling) return "manual";
-    const { deps } = state;
-    const history = journal.recentRecoveries(safely(state, "journal", () => journal.findRun(tracker.currentId())) ?? null, deps.now(), deps.limits.recoveryWindowMs);
-    return history.length >= deps.limits.maxRecoveries ? "gave_up" : "automatic";
+    return spentCap(state, tracker.currentId(), { kind: "crash", exitedAt: state.deps.now() }) ? "gave_up" : "automatic";
   }
   return "manual";
 }
 
-/** A chat that was running when the server went down: its line in the chat, and the pop-up for any page already open. The push is the recovery's own. */
-function announceServerRestart(sessionId: string, recovery: EngineCrashRecovery, now: number): void {
-  const notice: EngineCrashNotice = { reason: "server_restarted", recovery, at: now, detail: null, disk: null, quota: false, code: null, signal: null };
-  try {
-    recordEngineCrash(sessionId, notice, now);
-    publishEngineCrash({ sessionId, title: null, notice });
-  } catch {
-    // The announcement is a courtesy; the resume must go on.
-  }
+/** The line in the chat that says what happened to it. */
+function recordRestart(state: RunRecoveryState, sessionId: string, stop: ServerStop, recovery: EngineCrashRecovery): void {
+  const at = state.deps.now();
+  safely(state, "noting the restart in a chat", () => recordEngineCrash(sessionId, { reason: "server_restarted", stop: stop.why, recovery, at, detail: stop.to ?? null, disk: null, quota: false, code: null, signal: null }, at));
 }
 
 /**
- * The gentle part of the boot resume: before a chat's engine is started, wait
- * until (a) the chat resumed just before has finished its run, or
- * `resumeSettleMs` passed, and (b) the server is not struggling: no memory or
- * disk-wait pressure (lib/machines/psi.ts) and no full disk. The look repeats
- * every `resumePollMs`. All the chats together wait at most
- * `resumeHealthMaxWaitMs` for (b): a server that stays loaded for an hour is
- * the new normal, and a cut-off run must not wait for ever, so after that only
- * (a) holds a chat back. A full disk is not waited out here: the recovery
- * itself postpones to the watchdog. Waits are counted in sleeps, not clock
- * reads, so a fake clock cannot hang it. Returns false when the supervisor was
- * stopped or the server is shutting down.
+ * This server begins. Every run the journal still holds went down with the one
+ * before it, and so did every chat that one had not told yet: write down in
+ * each what happened, put them on the list, and tell their owner once. Called
+ * before any chat can start; asked again later, it leaves the runs that have
+ * been going since alone. Resolves when the owner has been told.
  */
-async function waitForRoomToResume(state: RunRecoveryState, generation: number, previousId: string | null, budget: { healthWaitedMs: number }): Promise<boolean> {
+function takeOver(state: RunRecoveryState, found: ServerStop | null): Promise<void> {
   const { deps } = state;
-  const { resumeSettleMs, resumePollMs, resumeHealthMaxWaitMs } = deps.limits;
-  const stopped = () => state.generation !== generation || deps.isShuttingDown();
-  let settledMs = 0;
-  if (previousId && isWorkingNow(state, previousId)) {
-    console.warn(`[run-recovery] waiting for chat ${previousId} to finish its resumed run before starting the next chat`);
-    while (isWorkingNow(state, previousId) && settledMs < resumeSettleMs) {
-      await deps.sleep(resumePollMs);
-      settledMs += resumePollMs;
-      if (stopped()) return false;
+  if (!deps.enabled()) return Promise.resolve();
+  const now = deps.now();
+  const left = safely(state, "journal", () => journal.listRuns().find((run) => run.updatedAt <= state.bootAt));
+  const stop: ServerStop = found ?? { why: "restart", at: left?.updatedAt ?? now };
+  const interrupted = safely(state, "taking over the last server's chats", () => journal.interruptAll((run) => (
+    run.updatedAt <= state.bootAt ? { kind: "restart", stop, restartedAt: state.bootAt, lastActivityAt: run.updatedAt } : null
+  ), now));
+  if (!interrupted) return Promise.resolve();
+  state.takeOverPending = false;
+  const goingOn: string[] = [];
+  const work: Promise<void>[] = [];
+  for (const item of interrupted) {
+    const { sessionId, cause } = item;
+    if (cause.kind !== "restart" || cause.restartedAt !== state.bootAt) continue; // Told by its own words, whenever it is its turn.
+    if (stop.at - item.at > deps.limits.silentBeforeStopMs || now - stop.at > deps.limits.maxOutageMs) {
+      recordRestart(state, sessionId, stop, "manual");
+      forgetChat(state, sessionId);
+      work.push(notifyRecovery(sessionId, { kind: "not_resumed", lastActivityAt: item.at, at: now }, undefined, deps));
+      continue;
     }
+    const spent = spentCap(state, sessionId, cause);
+    recordRestart(state, sessionId, stop, spent ? "gave_up" : "automatic");
+    if (spent) work.push(giveUp(state, sessionId, spent));
+    else goingOn.push(sessionId);
   }
-  let warned = false;
-  for (;;) {
-    const reason = deps.pressureReason() ?? deps.diskRefusal()?.message ?? null;
-    if (!reason || budget.healthWaitedMs >= resumeHealthMaxWaitMs) {
-      if (reason) console.warn(`[run-recovery] the server is still struggling (${reason}) after waiting ${Math.round(budget.healthWaitedMs / 60_000)} minutes, so the resume goes on`);
-      return !stopped();
-    }
-    if (!warned) {
-      warned = true;
-      console.warn(`[run-recovery] holding back the resume of the next chat until the server is calm: ${reason}`);
-    }
-    await deps.sleep(resumePollMs);
-    budget.healthWaitedMs += resumePollMs;
-    if (stopped()) return false;
-  }
-}
-
-/**
- * At boot: every run the journal still holds was cut off by the restart.
- * Resume the recent ones, ONE chat at a time and only when the server has room
- * (`waitForRoomToResume`), and say so about the rest. A chat that is already
- * working again (somebody opened it in the first seconds) is left alone.
- * Returns how many were resumed.
- */
-async function resumeInterrupted(state: RunRecoveryState): Promise<number> {
-  const { deps } = state;
-  if (!deps.enabled()) return 0;
-  const generation = state.generation;
-  const runs = safely(state, "journal", () => journal.listRuns()) ?? [];
-  const toResume: string[] = [];
-  const causes = new Map<string, RunCause>();
-  // Every chat's own record of why its engine is gone is written now, so none of them sits silent through the waits. Nothing is started here.
-  for (const entry of runs) {
-    if (state.generation !== generation) return 0;
-    if (isWorkingNow(state, entry.sessionId)) continue;
-    try {
-      const now = deps.now();
-      const history = journal.recentRecoveries(entry, now, deps.limits.recoveryWindowMs);
-      const tooOld = now - entry.updatedAt > deps.limits.bootMaxAgeMs;
-      const capped = history.length >= deps.limits.maxRecoveries;
-      announceServerRestart(entry.sessionId, tooOld ? "manual" : capped ? "gave_up" : "automatic", now);
-      if (tooOld) {
-        safely(state, "journal", () => journal.endRun(entry.sessionId, now));
-        await notifyRecovery(entry.sessionId, { kind: "not_resumed", lastActivityAt: entry.updatedAt, at: now }, undefined, deps);
-      } else if (capped) {
-        await giveUp(state, entry.sessionId, history.length, undefined);
-      } else {
-        toResume.push(entry.sessionId);
-        causes.set(entry.sessionId, { kind: "restart", restartedAt: state.bootAt, lastActivityAt: entry.updatedAt });
-      }
-    } catch (error) {
-      warnThrottled(state, "resuming a chat", error);
-    }
-  }
-  let resumed = 0;
-  let previousId: string | null = null;
-  const budget = { healthWaitedMs: 0 };
-  for (const sessionId of toResume) {
-    if (state.generation !== generation) break;
-    try {
-      if (!(await waitForRoomToResume(state, generation, previousId, budget))) break;
-      // Somebody may have opened it while this waited.
-      if (isWorkingNow(state, sessionId)) continue;
-      previousId = sessionId;
-      const result = await recoverRun(state, { sessionId, cause: causes.get(sessionId) as RunCause });
-      if (result === "recovered") resumed += 1;
-    } catch (error) {
-      warnThrottled(state, "resuming a chat", error);
-    }
-  }
-  return resumed;
+  if (interrupted.length > 0) console.warn(`[run-recovery] ${describeStop(stop, state.bootAt, deps.zoneFor(interrupted[0].sessionId))}: chats to tell: ${interrupted.length}`);
+  if (goingOn.length > 0) work.push(notifyServerBack(goingOn, stop, state.bootAt, deps));
+  return Promise.all(work).then(() => undefined);
 }
 
 function superviseIn(state: RunRecoveryState, session: EngineSession, options: SuperviseOptions): void {
@@ -911,9 +958,34 @@ export function superviseRun(session: EngineSession, options: SuperviseOptions =
 }
 
 /**
- * Begin the watchdog and, a couple of seconds from now, resume the runs the
- * last shutdown cut off. Idempotent. `overrides` replaces the collaborators
- * (a test seam). Called from bin/cody-server.js beside the scheduled sender.
+ * Close the engines of these chats because the engine itself was updated or
+ * restarted: whoever was working goes on with the new one, and is told.
+ */
+export async function restartEngines(sessions: EngineSession[], updated: boolean): Promise<void> {
+  const state = globalState();
+  const { deps } = state;
+  const now = deps.now();
+  const working = deps.enabled() ? [...state.trackers].filter((tracker) => tracker.runActive && sessions.includes(tracker.session) && tracker.session.isRunning()) : [];
+  const ids = working.map((tracker) => tracker.currentId());
+  for (const [index, tracker] of working.entries()) {
+    const sessionId = ids[index];
+    safely(state, "journal", () => journal.interrupt({ sessionId, cause: { kind: "engine_restart", restartedAt: now, updated }, at: now, since: now, notBefore: now, failures: 0 }, now));
+    state.closing.add(sessionId);
+    tracker.recycling = true;
+  }
+  try {
+    await Promise.all(sessions.map((session) => session.destroyAndWait(updated ? "the engine was updated" : "the engine was restarted")));
+  } finally {
+    for (const id of ids) state.closing.delete(id);
+  }
+  if (ids.length > 0) tellInterrupted(state).catch((error: unknown) => warnThrottled(state, "telling the interrupted chats", error));
+}
+
+/**
+ * Begin the watchdog, take over what the last server left behind and, a few
+ * seconds from now, start telling the chats that were cut off. Idempotent.
+ * `overrides` replaces the collaborators (a test seam). Called from
+ * bin/cody-server.js beside the scheduled sender.
  */
 export function startRunRecovery(overrides: RunRecoveryOverrides = {}): void {
   const state = globalState();
@@ -922,13 +994,19 @@ export function startRunRecovery(overrides: RunRecoveryOverrides = {}): void {
   state.generation += 1;
   state.deps = resolveDeps(overrides);
   state.bootAt = state.deps.bootAt ?? state.deps.now();
+  const stop = safely(state, "reading why the server went down", state.deps.serverStop) ?? null;
+  const begin = () => takeOver(state, stop).catch((error: unknown) => warnThrottled(state, "taking over", error));
+  state.takeOverPending = true;
+  void begin();
   const interval = setInterval(() => {
+    noteServerAlive(state.deps.now());
+    if (state.takeOverPending) void begin();
     tick(state).catch((error: unknown) => warnThrottled(state, "the watchdog", error));
   }, state.deps.limits.tickMs);
   interval.unref?.();
   state.interval = interval;
   state.cancels.add(state.deps.schedule(() => {
-    resumeInterrupted(state).catch((error: unknown) => warnThrottled(state, "resuming interrupted runs", error));
+    tellInterrupted(state).catch((error: unknown) => warnThrottled(state, "telling the interrupted chats", error));
   }, state.deps.limits.bootDelayMs));
 }
 
@@ -942,7 +1020,6 @@ export function stopRunRecovery(): void {
   state.interval = undefined;
   for (const cancel of state.cancels) cancel();
   state.cancels.clear();
-  state.pending.clear();
   state.postponed.clear();
 }
 
@@ -950,9 +1027,9 @@ export function stopRunRecovery(): void {
 export interface RunRecovery {
   readonly state: RunRecoveryState;
   supervise(session: EngineSession, options?: SuperviseOptions): void;
-  /** One watchdog look at every chat, and the recoveries that are due. Resolves when they are done. */
+  /** One watchdog look at every chat, and the chats that are due to be told. Resolves when they are done. */
   tick(): Promise<void>;
-  /** The boot resume. Resolves with how many runs were picked up. */
+  /** What a new server does first: take over, and tell the chats that were cut off. Resolves with how many were told. */
   resume(): Promise<number>;
 }
 
@@ -962,6 +1039,9 @@ export function createRunRecovery(overrides: RunRecoveryOverrides = {}): RunReco
     state,
     supervise: (session, options = {}) => superviseIn(state, session, options),
     tick: () => tick(state),
-    resume: () => resumeInterrupted(state),
+    resume: async () => {
+      await takeOver(state, state.deps.serverStop());
+      return tellInterrupted(state);
+    },
   };
 }

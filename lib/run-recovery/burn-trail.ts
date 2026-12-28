@@ -91,8 +91,12 @@ export function parseTrailLine(line: string): BurnEvent | null {
 
 /** Every request and compaction in a piece of transcript, in file order. */
 export function parseTrail(text: string): BurnEvent[] {
+  return parseLines(text.split("\n"));
+}
+
+function parseLines(lines: string[]): BurnEvent[] {
   const events: BurnEvent[] = [];
-  for (const line of text.split("\n")) {
+  for (const line of lines) {
     if (line === "") continue;
     const event = parseTrailLine(line);
     if (event) events.push(event);
@@ -109,8 +113,8 @@ export async function statTrail(file: string): Promise<TrailStamp | null> {
   }
 }
 
-/** The requests and compactions in the last `maxBytes` of a transcript. A file that is gone reads as empty. */
-export async function readTrail(file: string, maxBytes: number): Promise<BurnEvent[]> {
+/** The whole lines in the last `maxBytes` of a transcript. A file that is gone reads as empty. */
+export async function readTail(file: string, maxBytes: number): Promise<string[]> {
   let handle: fs.promises.FileHandle;
   try {
     handle = await fs.promises.open(file, "r");
@@ -127,14 +131,19 @@ export async function readTrail(file: string, maxBytes: number): Promise<BurnEve
       if (bytesRead === 0) break;
       filled += bytesRead;
     }
-    const text = buffer.toString("utf8", 0, filled);
+    const lines = buffer.toString("utf8", 0, filled).split("\n");
     // Started mid-file: the first line is a fragment.
-    return parseTrail(start > 0 ? text.slice(text.indexOf("\n") + 1) : text);
+    return start > 0 ? lines.slice(1) : lines;
   } catch {
     return [];
   } finally {
     await handle.close().catch(() => {});
   }
+}
+
+/** The requests and compactions in the last `maxBytes` of a transcript. */
+export async function readTrail(file: string, maxBytes: number): Promise<BurnEvent[]> {
+  return parseLines(await readTail(file, maxBytes));
 }
 
 /**

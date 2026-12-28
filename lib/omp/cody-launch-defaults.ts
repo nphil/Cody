@@ -18,6 +18,8 @@ import { readPersistedBoolean } from "./settings-values";
  * way from the layer (a layer that turns a feature off yields to an explicit On,
  * the intent-tracing layer that turns it on yields to an explicit Off) — someone
  * who made the choice themselves gets it, everyone else gets Cody's default.
+ * One layer yields to nobody: {@link WHOLE_ANSWERS_LAYER}, because the two
+ * settings in it make the provider withhold what the agent wrote to the person.
  *
  * Static on purpose: nothing is written at launch, and a missing file (a
  * stripped-down tree) just means the engine's own defaults apply.
@@ -33,16 +35,14 @@ export const CODY_LAUNCH_DEFAULTS_LAYERS: ReadonlyArray<{ file: string; key: str
   { file: "cody-launch-defaults-cross-instance.yml", key: "task.crossInstance", value: false },
 ];
 
+/** Always applied: `thinkingTitles` and `omitThinking` lose answers (the file says how). */
+const WHOLE_ANSWERS_LAYER = "cody-launch-defaults-whole-answers.yml";
+
 /** The layers' paths for a chat started from `packageRoot`: each file that exists
  *  and whose setting the user has not explicitly set the other way in config.yml. */
 export function codyLaunchDefaultsLayers(packageRoot: string): string[] {
-  const layers: string[] = [];
-  for (const { file, key, value } of CODY_LAUNCH_DEFAULTS_LAYERS) {
-    if (readPersistedBoolean(key) === !value) continue;
-    const full = path.join(packageRoot, "lib", "omp", file);
-    if (existsSync(full)) layers.push(full);
-  }
-  return layers;
+  const files = CODY_LAUNCH_DEFAULTS_LAYERS.filter(({ key, value }) => readPersistedBoolean(key) !== !value).map(({ file }) => file);
+  return [...files, WHOLE_ANSWERS_LAYER].map((file) => path.join(packageRoot, "lib", "omp", file)).filter((full) => existsSync(full));
 }
 
 /** The `PI_CONFIG_FILES` a chat launches with: the defaults layers FIRST, then

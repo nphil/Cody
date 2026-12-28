@@ -297,6 +297,8 @@ export interface ProviderLoginAccount {
   planType: string | null;
   /** When `state === "limited"`: the block or window reset time. */
   resetsAt: string | null;
+  /** ISO time from which this login stops working and has to be renewed by signing in again; absent when unknown or none. */
+  loginEndsAt?: string | null;
   canRemove: boolean;
 }
 

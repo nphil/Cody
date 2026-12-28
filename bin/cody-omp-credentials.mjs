@@ -119,6 +119,25 @@ function pinHashOf(hasher, provider, credential) {
   try { const hash = hasher(provider, identity); return typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash) ? hash : null; } catch { return null; }
 }
 
+/**
+ * How long a provider's sign-in lasts, from omp's own policy table (19.8.15+). An omp without it answers undefined for
+ * every provider. omp's whole rule lives in src/session/login-expiry.ts, but loading that costs over a second.
+ */
+async function loadGrantLifetime(packageRoot) {
+  try {
+    const { authPolicyFor } = await import(pathToFileURL(createRequire(join(packageRoot, "package.json")).resolve("@oh-my-pi/pi-catalog/compat/auth")).href);
+    return (provider) => authPolicyFor(provider)?.grantTtlMs;
+  } catch { return () => undefined; }
+}
+/** When the person has to sign in again (ISO), or null when this sign-in has no fixed end: omp's own rule. The last
+ * access token keeps working past the end of the sign-in, so whichever lasts longer counts. */
+function loginEndsAt(grantLifetime, provider, credential) {
+  const lifetime = credential.type === "oauth" ? grantLifetime(provider) : undefined;
+  if (typeof lifetime !== "number") return null;
+  const end = credential.refreshExpires ?? (credential.authorizedAt ? credential.authorizedAt + lifetime : undefined);
+  return end === undefined ? null : isoFromEpochMs(Math.max(end, credential.expires ?? 0));
+}
+
 /** email ?? orgName ?? accountId — the display identity for one credential.
  * NEVER reads token/refresh/key material; api_key credentials (no such
  * fields) always resolve to null here. */
@@ -164,7 +183,7 @@ function blockedUntilOf(scoped) {
  * account is what made Remove answer "no account matching that id". The
  * "deleted by user" ones still hold the old key or refresh token, so they are
  * purged here too (best effort; a locked store leaves them for the next read). */
-async function listCredentials(api, hasher, dbPath) {
+async function listCredentials(api, hasher, grantLifetime, dbPath) {
   const active = api.list();
   const allDisabled = await api.listDisabled();
   const causeOf = (row) => safeString(row.cause) ?? "disabled";
@@ -188,6 +207,7 @@ async function listCredentials(api, hasher, dbPath) {
       blockedUntil: blockedUntilOf(scoped),
       blocks: scoped,
       pinHash: pinHashOf(hasher, row.provider, row.credential),
+      loginEndsAt: loginEndsAt(grantLifetime, row.provider, row.credential),
     };
   });
   const disabledRows = disabled.map((row) => {
@@ -235,7 +255,7 @@ async function main() {
   const messageOf = (error) => error instanceof Error ? error.message : String(error);
   try {
     if (request.operation === "list") {
-      let credentials; try { credentials = await listCredentials(storage, await loadPinHasher(request.packageRoot), dbPath); } catch (error) { return fail("list", "credential_list_failed", messageOf(error)); }
+      let credentials; try { credentials = await listCredentials(storage, await loadPinHasher(request.packageRoot), await loadGrantLifetime(request.packageRoot), dbPath); } catch (error) { return fail("list", "credential_list_failed", messageOf(error)); }
       return emit({ type: "list", ok: true, credentials });
     }
     if (request.operation === "unblock") {

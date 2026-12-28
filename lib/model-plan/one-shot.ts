@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { isRecord } from "../type-guards";
+import { narrationAsText } from "../normalize";
 import { ARGV_IS_TEXT_ENV } from "../disk/mentions";
 import { engineChildEnv } from "../harness/provider-keys";
 import { recordOneShotUsage, type OneShotUsageTag } from "../statistics/oneshot";
@@ -95,7 +96,7 @@ function assistantText(frame: Record<string, unknown>): string | null {
   const content = message.content;
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return null;
-  const text = content
+  const text = narrationAsText(content)
     .flatMap((block) => (isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("");
   return text.trim() ? text : null;

@@ -32,6 +32,10 @@ export interface OmpCredentialRow {
    *  value a session file records for the account that served it; null for
    *  API keys, disabled rows, or an OMP build that cannot compute it. */
   pinHash: string | null;
+  /** ISO time from which this login stops working and the person must sign in
+   *  again (a Claude login lasts about 30 days). Absent or null when it has no
+   *  known end: other providers, API keys, disabled rows, omp before 19.8.15. */
+  loginEndsAt?: string | null;
 }
 /** `stale`: the rows are the last successful read, returned because the latest one failed (`reason` says why). */
 /** `credentials` come in the owner's order (lib/harness/account-order.ts): a provider's first row is its Primary account. */
@@ -131,6 +135,7 @@ function safeCredentialRow(value: unknown): OmpCredentialRow | null {
     blockedUntil,
     blocks: safeBlocks(raw, blockedUntil),
     pinHash: typeof raw.pinHash === "string" && /^[0-9a-f]{64}$/.test(raw.pinHash) ? raw.pinHash : null,
+    loginEndsAt: safeString(raw.loginEndsAt),
   };
 }
 function normalizeList(frame: Record<string, unknown> | null): OmpCredentialsSnapshot {

@@ -5,6 +5,7 @@
 Sections in this file:
 - Session list caching — new sessions must appear immediately
 - Session switching: paint from cache, never wait on the engine
+- What folds, and what stays in sight
 - Chat scroll: a follower is pinned to the tail, a reader is pinned to their content
 - Completion sound
 
@@ -120,6 +121,21 @@ session:
   server says running but has no fresh state, the SSE stream still connects,
   so live frames are not dropped. A failed reload keeps what is painted and
   posts a notice; a first load that fails shows Retry, never a blank pane.
+
+### What folds, and what stays in sight (`lib/transcript-units.ts`)
+A finished turn shows the message, one grey "steps" line and the answer. `buildTranscriptUnits` plans that; `ChatWindow`
+draws the plan. The turn that is running, or being read, stays unfolded.
+- **Text to the person is not a step.** Someone who writes in the middle of a run gets an answer in front of the next
+  tool call, and the run goes on. That turn has no final answer, so all of it folded the moment the next message came:
+  the owner asked "Can I put the tablet back down", got "Yes", and never saw it (2026-12-28). So in "compact" mode the first
+  text after a message sent mid-run stands right under it, also when the run ends in an answer later. Mid-run = the
+  agent's message before it stopped for a tool (`stopReason: "toolUse"`).
+- **A turn without a final answer** (the run went on, or was stopped) keeps its first and its last text: the last one is
+  what the person was looking at when they wrote.
+- A turn with a final answer that was not interrupted looks as before: its working lines are steps.
+- A message of which only the text stands outside is in the fold without it. Its blocks keep their numbers (an empty
+  thinking block holds the place): details on demand and the reader's anchor address a block by number.
+- "full" opens the groups and "hidden" takes them apart; both show those texts anyway, so nothing is taken out there.
 
 ### Chat scroll: a follower is pinned to the tail, a reader is pinned to their content
 - Two states, one flag (`completionScrollAllowedRef`, "following"). Following:

@@ -105,12 +105,14 @@ import {
   fallbackAttributionForRole,
   fallbackAttributionForSubagent,
   isFastModeUnavailableError,
+  modelAfterUsageRecovery,
   pendingModelSwitchApplied,
   queueModelSwitch,
   releaseModelSwitchAtBoundary,
   sameSessionControlScope,
   sessionControlScope,
   resolveThinkingSelector,
+  usagePreflightReason,
   type FallbackReasonKind,
   type ModelFallbackAttribution,
   type ModelFallbackJob,
@@ -3519,7 +3521,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     burst.timer = setTimeout(() => flushRoutingBurst(), ROUTING_BURST_MS);
   }, [flushRoutingBurst]);
 
-  const announceFallbackApplied = useCallback((attribution: ModelFallbackAttribution, from: string, to: string, signedOutProvider?: string | null) => {
+  const announceFallbackApplied = useCallback((attribution: ModelFallbackAttribution, from: string, to: string, signedOutProvider?: string | null, preflightReason?: string) => {
     if (signedOutProvider) {
       // omp 18.15+ hopped before the turn because this provider has no login.
       // Not a limit and not the credits overlay: say it is a sign-out, offer
@@ -3535,7 +3537,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       });
       return;
     }
-    const reason = retryErrorByJobRef.current.get(fallbackJobKey(attribution.job));
+    const reason = preflightReason ?? retryErrorByJobRef.current.get(fallbackJobKey(attribution.job));
     // Plan -> API credits is the one hand-off with its own plain sentence:
     // the provider's limit text would only repeat what the sentence says.
     const toCredits = creditsNoticeKind(from, to) === "switch";
@@ -4484,7 +4486,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // matter which engine said it.
           addEngineErrorNotice(message, engineNameRef.current);
         } else {
-          addNotice({ type: "info", message });
+          const recovered = modelAfterUsageRecovery(message);
+          if (recovered) announceFallbackSucceeded(fallbackAttributionForRole("default", subagentsRef.current), recovered);
+          else addNotice({ type: "info", message });
         }
         break;
       }
@@ -4592,11 +4596,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
                 // while: not a downgrade to explain, the good news instead.
                 announceClaudeCreditsReturn(sid);
               } else {
-                setAutoModelSwitch((current) => (
-                  current && current.forSession === sid && current.to.endsWith(next.modelId)
-                    ? current
-                    : { from, to, job: fallbackAttributionForRole("default", subagentsRef.current).job, forSession: sid }
-                ));
+                setAutoModelSwitch((current) => {
+                  if (current && current.forSession === sid) {
+                    if (current.to.endsWith(next.modelId)) return current;
+                    // Back on the model it had left (its limit reset, its usage recovered): nothing is left to mark.
+                    if (current.from === to || current.from.startsWith(`${to}:`)) return null;
+                  }
+                  return { from, to, job: fallbackAttributionForRole("default", subagentsRef.current).job, forSession: sid };
+                });
               }
               setSmartPinnedModel((current) => (
                 current && current.provider === next.provider && current.modelId === next.modelId ? current : null
@@ -4867,7 +4874,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const from = typeof event.from === "string" ? event.from : "?";
         const to = typeof event.to === "string" ? event.to : "?";
         const signedOutProvider = missingCredentialProvider(event.reason);
-        announceFallbackApplied(attribution, from, to, signedOutProvider);
+        announceFallbackApplied(attribution, from, to, signedOutProvider, usagePreflightReason(event.reason));
         // The credits took over: the held retry banner is never shown.
         if (attribution.job.kind === "main" && creditsNoticeKind(from, to, event.reason) === "switch") dropRetryBanner(sessionIdRef.current);
         break;

@@ -11,7 +11,23 @@ import { createJiti } from "jiti";
  * classifier exists to end.
  */
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const { classifyFallbackReason } = await jiti.import("./session-control-scope.ts");
+const { classifyFallbackReason, modelAfterUsageRecovery, usagePreflightReason } = await jiti.import("./session-control-scope.ts");
+
+test("a model left before its limit is a usage limit only when omp says the chat goes back by itself (19.8.15)", () => {
+  const stays = "Usage preflight: available quota is at or below the 5% reserve. Earliest reported reset in 2h 10m. No request was sent to the source model for this attempt.";
+  const returns = `${stays} The session returns to it once its usage recovers.`;
+  assert.equal(classifyFallbackReason(returns), "usage");
+  assert.equal(classifyFallbackReason(stays), null, "an older omp keeps the fallback, so 'until it resets' would be wrong");
+  assert.equal(usagePreflightReason(returns), returns);
+  assert.equal(usagePreflightReason("no credential for anthropic"), undefined, "every other reason keeps its own path");
+  assert.equal(usagePreflightReason(undefined), undefined);
+});
+
+test("omp's notice about the return names the model it is back on", () => {
+  assert.equal(modelAfterUsageRecovery("Back on anthropic/claude-opus-5-6: its usage recovered."), "anthropic/claude-opus-5-6");
+  assert.equal(modelAfterUsageRecovery("Back on track: its usage recovered, more or less."), null);
+  assert.equal(modelAfterUsageRecovery(undefined), null);
+});
 
 test("a provider classifier refusal is read as a refusal", () => {
   // Shaped like the real thing — the prefix and the `reasoning_extraction`

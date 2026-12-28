@@ -344,33 +344,80 @@ is the part of Cody that notices both.
   60-minute silence verdict. The `cache_warming_*` frames gained fields
   (`phase`, `method`, `outcome`, `usage`, ...) and stay "not activity" in both the
   supervisor and the burn guard.
-- **Recovery** (`recoverRun`): `destroyAndWait("stalled: …")`, then
-  `acquireSession` (the retiring-child guard keeps the old and new engines
-  from overlapping), then ONE user turn, `streamingBehavior: "steer"`,
-  `clientMessageId: recover-<id>-<n>`, that says Cody wrote it, names what
-  went wrong and when, says in-flight tool results are unknown and subagents
-  and background jobs were stopped, and asks the agent to check what finished
-  before it carries on (`text.ts`). The run it starts is watched from the
-  send (`expectRun`), so an engine that wedges before its `agent_start` is
-  still caught. An engine that died on its own is recovered after 30 s. At
-  boot (60 s after start, `bootDelayMs`), every journal entry younger than
-  6 h is resumed with "Cody's server restarted at …", GENTLY: all entries are
-  announced and classified first (too old or over the cap are dropped at
-  once, with a "Not resumed" push), then the rest go strictly one at a time.
-  Each waits until the previous resumed chat is no longer working (at most
-  `resumeSettleMs` = 10 min, polled every `resumePollMs` = 15 s) and until
-  `lib/machines/psi.ts` pressure and the disk gate are calm. The calm wait
-  shares ONE budget of `resumeHealthMaxWaitMs` = 60 min across the whole boot
-  resume; once spent, chats go without it (the settle wait stays). A full disk
-  that stays full postpones the chat to the watchdog (`state.pending`), no
-  attempt spent. Waits are counted in sleeps, not clock reads.
-  The resume prompt (`recoveryPrompt`, `text.ts`) ends by asking the agent to
-  re-check its environment variables (`echo "${CODY_SCRATCH:?}"`) and the real
-  state of its work first, and never to repeat a destructive command from
-  before the restart without checking what its paths and variables resolve to now. At most 3 recoveries per chat in 12 h
-  (counted across its runs), then one "stopped trying" push and the entry
-  goes. Pushes use the `error` kind (`notify.ts`, same pattern as
-  `lib/scheduled/notify.ts`).
+- **One list of chats that still have to be told** (`interrupted` in the
+  journal file; `Interruption`). A run is cut off when it stalls
+  (`restartStalled` closes its engine), when its engine dies
+  (`recoverFromCrash`, due after 30 s), when somebody updates or restarts the
+  engine under all chats (`restartEngines`, called by `restartAllRpcSessions`;
+  a SWITCH to another engine carries nothing on) and when Cody's server goes
+  down (`takeOver` turns every entry in `runs` into an interruption, before any
+  chat can start). The chat leaves the list when its agent HAS the message and
+  not before, so a start that fails, a full disk, or another crash in the
+  middle of it loses nobody. A disk too full to write the list is asked again
+  every minute. The person's Stop, a chat that is gone, a chat
+  that takes only typed messages, and giving up take it off too. Idle chats are
+  never on it and are never started.
+- **Working it off** (`tellInterrupted` → `tellRound` → `tellChat`): one work at
+  a time, chats one after the other, most recently alive first, from 15 s
+  after boot (`bootDelayMs`) with 10 s between two (`gapMs`; 45 s after the
+  server ran out of memory). It does NOT wait for a chat to finish: until
+  0.109 it did, up to 10 min each, and the eighth chat of the 2026-12-28 stop
+  would have waited over an hour. Before each start it waits while
+  `lib/machines/psi.ts` reports pressure, at most 15 min per round
+  (`calmMaxWaitMs`, counted in sleeps). A full disk puts the chat off to the
+  next minute, uncounted. The watchdog's minute starts another round, so
+  anything that went wrong is looked at again.
+- **What the agent gets**: ONE user turn, `streamingBehavior: "steer"`,
+  `clientMessageId: recover-<id>-<when it was cut off>` (the same for every
+  try, so one the engine took too slowly is joined, not repeated). A chat
+  somebody already wrote to gets it in the middle of that turn, worded for it
+  (`busy`). `recoveryPrompt` (`text.ts`) says Cody wrote it, what happened and
+  when, how long the server was away, and names what was lost: `cut-off.ts`
+  reads the end of the omp transcript for helpers, background jobs, services
+  and tool calls with a beginning and no end, and says how to wake a helper
+  (`agent://<name>`). Those lines are omp's own and no protocol promises them:
+  `real-omp.test.mjs` kills a server under a real omp chat and must pass on every
+  omp update. It ends with: check the environment variables and the real
+  state first, never repeat a destructive command unchecked, and, when memory
+  ran out, to use workers. The run it starts is watched from the send
+  (`expectRun`), so an engine that wedges before its `agent_start` is caught.
+- **Why the server went down** (`server-life.ts`, `cody-server-life.json`): a
+  server that is gone cannot say, so it leaves notes: alive once a minute with
+  its memory use, version and the machine's boot id, plus the moment it was
+  told to stop. The next one reads `update` (another version), `machine`
+  (another boot id), `restart` (told to stop), `memory` / `frozen` (told to stop
+  after 3 min without a note, or never told, with or without its memory full)
+  or `crash`. The same reason is in the chat's line, the agent's message, the
+  log and the push. The line is a calm one while Cody goes on by itself, and a
+  red alert only when the person has to do something (`EngineCrashRow` in
+  `components/MessageView.tsx`).
+- **Messages that were waiting** (`waiting-messages.ts`,
+  `cody-waiting-messages/`, one 0600 file each): a follow-up held by Cody and a
+  steer in the engine's queue live in memory only. The session manager files a
+  copy while a message is `queued` (`fileWaitingMessage`) and removes it when it
+  is read, taken back or refused. After the recovery message the chat gets what
+  is left, in order, under the original ids, so a page that sends one again
+  sends no second copy; one the transcript shows as read is skipped. When an
+  engine dies and Cody will start the chat again, the messages are no longer
+  reported failed. Scheduled messages have their own store and are not kept
+  here. Housekeeping drops copies after 3 days.
+- **A start that fails** is tried again after 1, 2, 4 … min, at least every 30
+  min, for 12 h (`retryMs`, `retryMaxMs`, `retryGiveUpMs`); it is one restart
+  for the cap however many tries it takes. A chat whose model is gone is
+  hopeless at once (`hopeless`).
+- **Two caps**, both per chat and counted across its runs: 3 restarts of its own
+  engine in 12 h (stall, engine death), and 3 failures of the SERVER under it
+  in 2 h (`crash`, `memory`, `frozen`: the chat may be what brings the server
+  down, and a loop would keep Cody unusable). Updates, restarts by hand and a
+  machine that went down never count. Then one "stopped trying" push, and the
+  chat's line says to send a message.
+- **Not picked up**: a run that had been silent for 6 h before the server went
+  down (`silentBeforeStopMs`), or a server that was away for 3 days
+  (`maxOutageMs`). How long the server was away does not matter otherwise: a
+  power cut overnight resumes in the morning.
+- **Pushes** use the `error` kind (`notify.ts`): one per person after a server
+  restart, naming every chat that goes on (`notifyServerBack`); one per chat
+  for a stall, a dead engine and giving up; none after an engine update.
 - **Every stop leaves a reason in the log.** `destroy(reason)` /
   `destroyAndWait(reason)` log `[rpc-manager] stopping the engine of running
   chat <id>: <reason>` when the stop cuts a run short, and an engine that
@@ -378,11 +425,14 @@ is the part of Cody that notices both.
   chat lost its engine: the 07:07 stop on 2026-10-09 could not be explained
   afterwards. Each recovery and give-up also writes one `[run-recovery]` line.
 - **Engine exits nobody asked for are also named to the user** (`lib/engine-crash.ts`: out of memory, disk full, too many processes, crashed, or restarted; see "Push notifications", Engine crash alerts).
-- `CODY_RUN_RECOVERY=0` turns off the watchdog, crash recovery and boot
-  resume (the journal is still written).
-- **Known gaps.** An ACP agent that exits on its own emits no `engine_exit`
-  notice, so it is not crash-recovered (its close drops the entry). Tool
-  deadlines are judged for omp only; other engines get verdicts 2 and 3.
+- `CODY_RUN_RECOVERY=0` turns off the watchdog and every restart above (the
+  journal and the server's notes are still written).
+- **Other engines.** An ACP agent (Claude Code, Codex) that dies in the middle
+  of a turn reports `engine_exit` like omp (`reportEngineExit`,
+  `lib/engine-exit.ts`) and is started again; one that leaves between turns is
+  no trouble and says nothing. Tool deadlines are judged for omp only; other
+  engines get verdicts 2 and 3. An interactive-only chat (Antigravity) is never
+  sent anything.
 - **Host limits matter as much as Cody.** The 2026-10-09 wedge was Docker's
   default pids limit (2048, threads included) refusing forks: omp's native
   thread pool failed to start (`ThreadPoolBuildError … WouldBlock` in

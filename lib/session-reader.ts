@@ -28,7 +28,7 @@ import type {
   SessionMessageEntry,
   SessionInfo,
 } from "./types";
-import { normalizeToolCalls } from "./normalize";
+import { normalizeToolCalls, showableResultBlocks } from "./normalize";
 import { isRecord } from "./type-guards";
 import { WeightedLru } from "./session-parse-cache";
 import { goalFromPersistedMode } from "./goal-state";
@@ -1121,10 +1121,16 @@ const HISTORY_PAGE_LOAD: LoadSessionOptions = { resolveBlobs: true, skipToolResu
 
 /** The blocks the deferral machinery counts as tool-result images: image
  * blocks carrying data (inline base64, or a blob ref when resolution was
- * skipped). The media route MUST enumerate with the same predicate so its
- * `index` addresses the same block the deferred URL was minted for. */
+ * skipped). */
 export function isDeferrableToolResultImage(block: unknown): boolean {
   return base64ImageInfo(block) !== null;
+}
+
+/** The pictures of a stored tool result, numbered the way their deferred urls
+ * are: a media route MUST look its `index` up in this list, or it serves a
+ * different block than the url was minted for. */
+export function deferrableToolResultImages(content: unknown[]): unknown[] {
+  return showableResultBlocks(content).filter(isDeferrableToolResultImage);
 }
 
 /** A toolResult message with its base64 images deferred behind `imageUrl` (or omitted without one). Shared with the turn-based engines' transcripts (lib/engine-transcript.ts). */
@@ -1280,7 +1286,7 @@ export function entryToUiMessage(
       return {
         ...message,
         content: message.content.map((block) => (
-          block.type === "thinking" && !block.narration && !block.deferred && typeof block.thinking === "string" && block.thinking.trim() !== ""
+          block.type === "thinking" && !block.deferred && typeof block.thinking === "string" && block.thinking.trim() !== ""
             ? { ...block, thinking: "", deferred: true }
             : block
         )),

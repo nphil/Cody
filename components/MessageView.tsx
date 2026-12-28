@@ -610,7 +610,7 @@ function AssistantMessageView({
   // The --live bar is an unboxed-text affordance: boxed blocks (tool calls,
   // thinking) carry their own borders, and the full-height accent bar would
   // paint over their left edge while a tool is running.
-  const isLiveText = isStreaming && !blocks.some((b) => b.type === "toolCall" || (b.type === "thinking" && !b.narration));
+  const isLiveText = isStreaming && !blocks.some((b) => b.type === "toolCall" || b.type === "thinking");
 
   // Where the distilled body renders: in place of the FIRST text block, so
   // it keeps the reply's position among the thinking and tool blocks.
@@ -798,20 +798,9 @@ function AssistantMessageView({
   );
 }
 
-// Narration (omp 18.12+): prose the model wrote to the user between tool calls
-// that the provider returned as thinking. It reads as the answer it is. The text
-// block is rebuilt only when the text changes, so TextBlock's memo still holds.
-const NarrationBlock = memo(function NarrationBlock({ block, isStreaming, isActiveStreamBlock, cwd, onOpenFile }: { block: ThinkingContent; isStreaming?: boolean; isActiveStreamBlock?: boolean; cwd?: string; onOpenFile?: (filePath: string) => void }) {
-  const text = useMemo<TextContent>(() => ({ type: "text", text: block.thinking }), [block.thinking]);
-  return <TextBlock block={text} isStreaming={isStreaming} isActiveStreamBlock={isActiveStreamBlock} cwd={cwd} onOpenFile={onOpenFile} />;
-});
-
 function BlockView({ block, toolResults, isStreaming, isActiveStreamBlock, streamingDuration, toolCallDurations, cwd, onOpenFile, sessionId, entryId, blockIndex, thinkingDefaultExpanded, activityDisplayMode, distillThinking, distillPlainLanguage }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; isActiveStreamBlock?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string; blockIndex: number; thinkingDefaultExpanded: boolean; activityDisplayMode: ActivityDisplayMode; distillThinking: boolean; distillPlainLanguage: boolean }) {
   if (block.type === "text") {
     return <TextBlock block={block as TextContent} isStreaming={isStreaming} isActiveStreamBlock={isActiveStreamBlock} cwd={cwd} onOpenFile={onOpenFile} />;
-  }
-  if (block.type === "thinking" && block.narration === true && !block.deferred) {
-    return <NarrationBlock block={block} isStreaming={isStreaming} isActiveStreamBlock={isActiveStreamBlock} cwd={cwd} onOpenFile={onOpenFile} />;
   }
   if (block.type === "thinking") {
     return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} defaultExpanded={thinkingDefaultExpanded} isStreaming={isStreaming} isActiveStreamBlock={isActiveStreamBlock} distillThinking={distillThinking} distillPlainLanguage={distillPlainLanguage} />;
@@ -1945,8 +1934,8 @@ function EngineCrashRow({ message }: { message: CustomMessage }) {
   const notice = readEngineCrashNotice(message.details);
   if (!notice) return <EngineReminderRow message={message} />;
   const words = describeEngineCrash(notice, (key, params) => t(key, params));
-  // Moving a helper is the person's own choice, not a failure: a quiet line, not the red alert.
-  const calm = notice.reason === "helper_switched";
+  // Moving a helper is the person's own choice, and a restart the chat comes back from by itself asks nothing of them: a quiet line, not the red alert.
+  const calm = notice.reason === "helper_switched" || (notice.reason === "server_restarted" && notice.recovery === "automatic");
   const time = formatTime(message.timestamp, locale);
   return (
     <div className="chat-message" style={{ marginBottom: 14 }} data-testid="engine-crash-row" role={calm ? "status" : "alert"}>

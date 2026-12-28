@@ -1,13 +1,15 @@
+import { getSessionOwner } from "../auth/session-owners";
 import { getEngineSession } from "../harness/engine-sessions";
 import { buildBody, buildTitle, projectTag } from "../notifications/compose";
 import type { NotificationDraft } from "../notifications/dispatch";
 import { readSessionHeader, resolveSessionPath } from "../session-reader";
 import { displaySessionTitle } from "../session-title";
-import { noticeBody, type RecoveryOutcome } from "./text";
+import type { ServerStop } from "./server-life";
+import { noticeBody, serverBackBody, type RecoveryOutcome } from "./text";
 
 /**
  * Telling the owner Cody picked a chat's run up again, gave up on it, or
- * could not.
+ * could not; and, after a restart, once that it is back and which chats go on.
  *
  * It rides the `error` kind (Problems group, whose description already says
  * "the engine stopped unexpectedly"), so the owner's own switches and the
@@ -79,5 +81,22 @@ export async function notifyRecovery(
     deps.send(composeRecoveryNotification(sessionId, outcome, chat, deps.zoneFor(sessionId)));
   } catch (error) {
     console.warn("[run-recovery] could not send a notification:", error instanceof Error ? error.message : error);
+  }
+}
+
+/** After a restart: one push per person for all their chats that were cut off, not one per chat. */
+export async function notifyServerBack(sessionIds: string[], stop: ServerStop, restartedAt: number, deps: RecoveryNotifyDeps): Promise<void> {
+  const byOwner = new Map<string, string[]>();
+  for (const id of sessionIds) {
+    const owner = getSessionOwner(id) ?? "";
+    byOwner.set(owner, [...(byOwner.get(owner) ?? []), id]);
+  }
+  for (const ids of byOwner.values()) {
+    try {
+      const titles = (await Promise.all(ids.map((id) => deps.describeChat(id)))).map((chat) => chat.title);
+      deps.send({ event: "error", sessionId: ids[0], title: "Cody restarted", body: buildBody(serverBackBody(stop, restartedAt, titles, deps.zoneFor(ids[0]))), tags: [] });
+    } catch (error) {
+      console.warn("[run-recovery] could not send a notification:", error instanceof Error ? error.message : error);
+    }
   }
 }

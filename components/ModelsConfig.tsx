@@ -885,7 +885,11 @@ export function ModelEntryEditor({
           <FormCheck
             label={t("modelsConfig.imageInput")}
             checked={model.input?.includes("image") ?? false}
-            onChange={(v) => set("input", v ? ["text", "image"] : undefined)}
+            onChange={(v) => {
+              // omp 19.8.15 takes this list over its catalog, so audio and video the owner listed must stay in it.
+              const others = (model.input ?? []).filter((kind) => kind !== "text" && kind !== "image");
+              set("input", v || others.length > 0 ? ["text", ...(v ? ["image"] : []), ...others] : undefined);
+            }}
           />
         </div>
       </FieldGroup>

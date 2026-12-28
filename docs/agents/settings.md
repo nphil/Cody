@@ -461,6 +461,10 @@ setting added upstream appears without a Cody change.
 ### Settings in omp 19.7.1 (708 definitions by Cody's loader; 19.7.0 had 707)
 - Audited with `loadOmpRegistrySettings` on both real packages: one added, none removed. **Added:** `providers.antigravity-cli.conversationSweep` (boolean, default true; config-file only, no `ui` block, so Cody's page does not show it). **Text only:** `speech.cloud` now names `xiaomi-tts`; `context.applyToolChangesImmediately` says `/reload` where it said `/refresh`. No type or default changed.
 
+### Settings in omp 19.8.15
+- **Added:** `btw.ternActions` (terminal-only here: `/btw` answers may open blocks in the Tern terminal, and Cody's engine never runs in one).
+- **No longer offered (any version): `thinkingTitles` and `omitThinking`.** Cody starts every chat with both off, because they make the provider withhold what the agent writes to the person (session-runtime.md "Whole answers"); they are in `TERMINAL_ONLY_KEYS`, and a value in config.yml only reaches omp's own terminal.
+
 ### Settings in omp 19.8.14 (727 definitions by the audit's loader; 19.8.12 had 725)
 - **Added:** `spotlight.experiment.find` (boolean, default true) and `task.agentSpotlightOverrides` (config-only record, agent name to on/off). **Changed defaults:** `steeringTarget` back to `steer` (terminal-only here) and `compaction.methodOrder`, which now tries `handoff` before `snapcompact` (computed upstream, so the audit's settings diff does not list it; `lib/omp/compaction-methods.test.mjs` does).
 

@@ -192,6 +192,27 @@ export function fallbackAttributionForSubagent(
  */
 export type FallbackReasonKind = "refusal" | "usage";
 
+/**
+ * omp's usage-aware fallback (`retry.usageAwareFallback`, off by default) leaves a model BEFORE its limit is hit, so
+ * no provider error exists: the `reason` on `retry_fallback_applied` is the only word on it. From 19.8.15 the chat
+ * goes back by itself and the reason ends by saying so, which is what "usage" tells the person. Older engines stay on
+ * the fallback for the rest of the chat; their reason lacks that sentence and is shown as it is.
+ */
+const RETURNS_BY_ITSELF = /returns to it once its usage recovers/;
+
+/** The engine's own explanation of a switch no provider error preceded, else undefined. */
+export function usagePreflightReason(reason: unknown): string | undefined {
+  return typeof reason === "string" && reason.startsWith("Usage preflight:") ? reason : undefined;
+}
+
+// omp 19.8.15, src/session/turn-recovery.ts: an info notice without a source.
+const BACK_ON_MODEL = /^Back on (\S+): its usage recovered\.$/;
+
+/** The model omp's usage-aware fallback just returned to, when `message` is its notice about that. */
+export function modelAfterUsageRecovery(message: unknown): string | null {
+  return typeof message === "string" ? BACK_ON_MODEL.exec(message.trim())?.[1] ?? null : null;
+}
+
 // The refusal/usage split itself now lives in lib/error-text.ts, which also
 // tells apart auth/credits/overloaded/outdated/transport failures for the
 // notice UI — this function keeps its old two-value contract (every existing
@@ -199,6 +220,7 @@ export type FallbackReasonKind = "refusal" | "usage";
 // error-text's finer kinds down to it.
 export function classifyFallbackReason(reason: string | undefined): FallbackReasonKind | null {
   if (!reason) return null;
+  if (usagePreflightReason(reason)) return RETURNS_BY_ITSELF.test(reason) ? "usage" : null;
   const kind = describeEngineError(reason).kind;
   if (kind === "refusal") return "refusal";
   if (kind === "usage") return "usage";

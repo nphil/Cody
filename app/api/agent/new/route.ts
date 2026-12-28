@@ -6,6 +6,7 @@ import { allowFileRoot } from "@/lib/file-access";
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { WebRpcError, startRpcSession } from "@/lib/rpc-manager";
 import { createCheckpoint } from "@/lib/checkpoints";
+import { freshenCheckout } from "@/lib/fresh-checkout";
 import { RpcCommandError } from "@/lib/omp/rpc-process";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 
@@ -102,6 +103,9 @@ export async function POST(req: Request) {
     // that share a key onto one session. Date.now() (ms resolution) collides for
     // requests in the same millisecond, merging two new sessions into one.
     const tempKey = `__new__${randomUUID()}`;
+    // Before anything reads the folder: the engine loads its rules (AGENTS.md)
+    // as it starts. A sidebar chat works in a bare folder of its own.
+    if (kind !== "sidebar") await freshenCheckout(cwd);
     // Snapshot before the very first prompt of a new session, same as the
     // per-message hook: failures are silent and never block the send.
     if (typeof command.message === "string" || command.type === "prompt") {

@@ -180,9 +180,17 @@ function pytestArgs(program: string[]): string[] | null {
   return null;
 }
 
-export type JobKind = "gradle" | "cargo" | "next" | "package" | "pytest" | "js-tests";
+/** The `[tool, file]` pairs of `CODY_TOOLS_EXTRA` (`name=/absolute/path`, separated by spaces): tools the owner names for this server because they are not on PATH. */
+export function namedTools(pairs: string | undefined = process.env.CODY_TOOLS_EXTRA): Array<[tool: string, file: string]> {
+  return (pairs ?? "").split(/\s+/).flatMap((pair) => {
+    const [, tool, file] = /^([A-Za-z0-9._+-]+)=(\/\S+)$/.exec(pair) ?? [];
+    return tool ? [[tool, file] as [string, string]] : [];
+  });
+}
 
-/** The kind of whole build or test suite this simple command starts, or null. */
+export type JobKind = "gradle" | "cargo" | "swift" | "next" | "package" | "pytest" | "js-tests" | "named";
+
+/** The kind of whole build or test suite this simple command starts, or null. `named`: a program of {@link namedTools}. */
 function wholeKind(words: string[]): JobKind | null {
   const program = programOf(words);
   if (!program.length) return null;
@@ -208,6 +216,7 @@ function wholeKind(words: string[]): JobKind | null {
     const [first, second] = positionals(args.filter((arg) => !arg.startsWith("+")), CARGO_VALUED);
     return /^(?:build|b|test|t|check|c|clippy|bench|nextest|zigbuild)$/.test(first ?? "") || (first === "ndk" && args.includes("build") && second !== undefined) ? "cargo" : null;
   }
+  if (name === "swift") return /^(?:build|test)$/.test(args[0] ?? "") && !args.includes("--show-bin-path") ? "swift" : null;
   if (name === "next") return args[0] === "build" ? "next" : null;
   if (name === "vitest" || name === "jest") {
     return args.includes("-t") || positionals(args, /^(?:-c|--config|--reporter|--root|--environment|--project)$/).some((arg) => arg !== "run") ? null : "js-tests";
@@ -218,7 +227,7 @@ function wholeKind(words: string[]): JobKind | null {
     // A file or filter after it means a part of the suite, which is quick.
     return /^(?:test|t|build)$/.test(script ?? "") && rest.length === 0 ? "package" : null;
   }
-  return null;
+  return namedTools().some(([, file]) => baseName(file) === name) ? "named" : null;
 }
 
 export interface WholeJob {
@@ -229,6 +238,8 @@ export interface WholeJob {
   cwd: string | null;
   /** The command did other things too (edits, git…), which a refusal also stops. */
   others: boolean;
+  /** What to ask a worker for (run_on_worker's `tools`), where not every worker has it. */
+  tool?: string;
 }
 
 /** The first whole build or test suite `command` starts, or null. `RUN_HERE_MARK` anywhere in it means null. */
@@ -255,7 +266,9 @@ export function wholeJob(command: string): WholeJob | null {
   }
   if (!found) return null;
   const own = text.slice(found.segment.start, found.segment.end).trim();
-  return { kind: found.kind, command: [...setup, own].join("; "), cwd: found.cwd, others };
+  const program = baseName(programOf(found.segment.words)[0]);
+  const tool = found.kind === "swift" ? "swift" : found.kind === "named" ? namedTools().find(([, file]) => baseName(file) === program)?.[0] : undefined;
+  return { kind: found.kind, command: [...setup, own].join("; "), cwd: found.cwd, others, ...(tool ? { tool } : {}) };
 }
 
 /**

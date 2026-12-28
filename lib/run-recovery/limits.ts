@@ -29,23 +29,36 @@ export interface RunRecoveryLimits {
   heartbeatMs: number;
   /** After an engine crash: how long before Cody restarts it. */
   crashDelayMs: number;
+  /** A chat that could not be started or told is tried again after this long, then after twice as long each time, ... */
+  retryMs: number;
+  /** ... but never less often than this, ... */
+  retryMaxMs: number;
+  /** ... until this long after the first try. */
+  retryGiveUpMs: number;
   /** How long the recovery prompt may take to be accepted before the attempt counts as failed. */
   sendBoundMs: number;
   /** How long getting the chat a live session may take. */
   acquireBoundMs: number;
-  /** After boot: long enough for a rebooting host to settle before the first engine starts. */
+  /** After boot: long enough for open pages to come back before the first engine starts. */
   bootDelayMs: number;
-  /** Boot resume: how long to wait for the chat resumed before to finish its run (or settle), before the next one starts anyway. */
-  resumeSettleMs: number;
-  /** Boot resume: how often the wait for that run, and for a healthy server, looks again. */
-  resumePollMs: number;
-  /** Boot resume: the most time ALL chats together wait for the server to stop struggling (memory, disk waits, full disk); after that, pressure no longer holds a chat back. */
-  resumeHealthMaxWaitMs: number;
-  /** A run that was last alive longer ago than this is not resumed at boot. */
-  bootMaxAgeMs: number;
+  /** Between two chats started again: long enough for the first one's weight to show in the pressure readings. */
+  gapMs: number;
+  /** The same after the server ran out of memory: whatever filled it may be about to start again. */
+  gapAfterMemoryMs: number;
+  /** How often a wait for a server that is struggling (memory, disk waits) looks again. */
+  calmPollMs: number;
+  /** The most time the chats of one round wait for that together; after that, pressure no longer holds a chat back. */
+  calmMaxWaitMs: number;
+  /** A run that was last alive longer than this before the server went down was not going any more. */
+  silentBeforeStopMs: number;
+  /** After the server was away for longer than this, nothing is picked up by itself. */
+  maxOutageMs: number;
   /** Restarts of one chat's engine allowed inside `recoveryWindowMs` before Cody stops trying. */
   maxRecoveries: number;
   recoveryWindowMs: number;
+  /** Failures of the server under one working chat allowed inside `serverFailureWindowMs`: the chat may be what brings it down. */
+  maxServerFailures: number;
+  serverFailureWindowMs: number;
 }
 
 const MINUTE = 60_000;
@@ -61,13 +74,20 @@ export const RUN_RECOVERY_LIMITS: Readonly<RunRecoveryLimits> = {
   awaitingWorkMs: 6 * HOUR,
   heartbeatMs: MINUTE,
   crashDelayMs: 30_000,
+  retryMs: MINUTE,
+  retryMaxMs: 30 * MINUTE,
+  retryGiveUpMs: 12 * HOUR,
   sendBoundMs: 90_000,
   acquireBoundMs: 2 * MINUTE,
-  bootDelayMs: 60_000,
-  resumeSettleMs: 10 * MINUTE,
-  resumePollMs: 15_000,
-  resumeHealthMaxWaitMs: HOUR,
-  bootMaxAgeMs: 6 * HOUR,
+  bootDelayMs: 15_000,
+  gapMs: 10_000,
+  gapAfterMemoryMs: 45_000,
+  calmPollMs: 5_000,
+  calmMaxWaitMs: 15 * MINUTE,
+  silentBeforeStopMs: 6 * HOUR,
+  maxOutageMs: 3 * 24 * HOUR,
   maxRecoveries: 3,
   recoveryWindowMs: 12 * HOUR,
+  maxServerFailures: 3,
+  serverFailureWindowMs: 2 * HOUR,
 };

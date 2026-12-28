@@ -566,12 +566,18 @@ lib/
                        would; `SessionUnavailableError` (gone / sidebar)
   run-recovery/        keeps unattended runs going ("Overnight runs" below):
                        `supervisor.ts` (observer per main chat, the one-minute
-                       watchdog, recovery, crash and boot resume; state on
-                       globalThis), `journal.ts` (cody-run-journal.json: runs
-                       in flight), `judge.ts` (tool-overdue rules),
-                       `limits.ts` (every threshold), `text.ts` (the recovery
-                       turn and push wording), `notify.ts`, `shutdown.ts`
-                       (import-free "server is going down" flag)
+                       watchdog, and the one loop that starts cut-off chats
+                       again and tells them; state on globalThis), `journal.ts`
+                       (cody-run-journal.json: runs in flight, and chats that
+                       still have to be told), `server-life.ts`
+                       (cody-server-life.json: why the last server went down),
+                       `cut-off.ts` (what a chat had going, from its
+                       transcript), `waiting-messages.ts`
+                       (cody-waiting-messages/: copies of messages not read
+                       yet), `judge.ts` (tool-overdue rules), `limits.ts`
+                       (every threshold), `text.ts` (the recovery turn and push
+                       wording), `notify.ts`, `shutdown.ts` (import-free
+                       "server is going down" flag)
   scheduled/           scheduled send ("Scheduled messages" below). Browser-safe:
                        `types.ts` (item views, SCHEDULED_LIMITS, error codes),
                        `client.ts` (fetch helpers), `ui.ts` (every composer
@@ -639,6 +645,8 @@ lib/
                        looking at, by transcript identity (turn index / part /
                        block index + offset), captured on scroll and restored
                        after every commit — see "Chat scroll" below
+  transcript-units.ts  the plan of the open chat: which messages stand by themselves and which fold into a "steps"
+                       group — see "What folds" in chat-ui.md
   transcript-scroll.ts the scroll rules of a transcript that is read AND
                        followed: the pin/unpin decision for a scroll event
                        and the row anchor (stable row key + offset) that holds
@@ -651,8 +659,12 @@ lib/
                        from the reader — see "The open chat is a bounded window"
                        in chat-ui.md
   types.ts             shared TypeScript types
-  normalize.ts         normalizeToolCalls() — field name mismatch between file format and our types
+  normalize.ts         normalizeToolCalls() — what the session file and the engine's frames say, as our types: tool-call
+                       field names, text the provider returned as thinking (`narrationAsText`), and a result's video and
+                       sound blocks (`showableResultBlocks`)
   worktree.ts          project/worktree resolution and git worktree operations
+  fresh-checkout.ts    fast-forwards the project folder a new chat starts in, when nothing can be lost by it — see
+                       "A new chat starts in an up-to-date folder" in projects-and-files.md
 
 components/
   AppShell.tsx        layout + URL state + tab management
@@ -1072,6 +1084,7 @@ lib/disk-space.ts                    free-space probing and EDQUOT/disk-full err
 lib/engine-crash-events.ts           who hears that a chat's engine stopped on its own
 lib/engine-crash-host.ts             what the machine says about a dead engine (OOM, signal)
 lib/engine-crash-log.ts              the persistent crash line a chat keeps (cody-engine-crashes.json)
+lib/engine-exit.ts                   a chat's engine died on its own: classify, file, announce (omp and ACP engines)
 lib/entry-name.ts                    structural checks of a new file/folder name
 lib/error-text.ts                    turns a raw provider/engine error into plain words plus a failure kind
 lib/fast-mode-state.ts               the composer's Fast control: two authorities, one derivation

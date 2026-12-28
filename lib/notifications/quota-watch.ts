@@ -15,7 +15,7 @@ import { EVENT_TAGS, buildBody, buildTitle, providerDisplayName } from "./compos
 import { reportNtfyFailure } from "./dispatch";
 import { publishNtfy, type NtfyMessage, type NtfyResult, type NtfyTarget } from "./ntfy";
 import { recipientsForAccountEvent, type NotificationRecipient } from "./recipients";
-import { SIGNED_OUT_PREFIX, describeSignedOut, evaluateSignedOut, signedOutFingerprint } from "./signed-out";
+import { SIGNED_OUT_PREFIX, describeLoginEnding, describeSignedOut, evaluateLoginEnding, evaluateSignedOut, loginEndingMemory, signedOutFingerprint } from "./signed-out";
 import { isConfigured } from "./store";
 
 /**
@@ -34,7 +34,7 @@ import { isConfigured } from "./store";
  * a quota notification switched on. Timers are unref'd, and the whole thing is
  * started and stopped from bin/cody-server.js beside the engine housekeeping.
  *
- * A login that has ended (lib/notifications/signed-out.ts) is checked first on
+ * A login that has ended or ends soon (lib/notifications/signed-out.ts) is checked first on
  * the same schedule, so it is announced even when every quota kind is off. That
  * check reads omp's credential store, never usage, and only when someone has the
  * kind on. It also runs once, SIGNED_OUT_BOOT_DELAY_MS after the watcher starts:
@@ -250,8 +250,9 @@ function wantsSignedOutNotifications(recipient: NotificationRecipient): boolean 
 }
 
 /**
- * Tell each person, once, about every account whose login has ended. Reads
- * omp's credential store and nothing else, and only when someone wants to hear.
+ * Tell each person, once, about every account whose login has ended, and once
+ * a day about one that ends within three days. Reads omp's credential store
+ * and nothing else, and only when someone wants to hear.
  */
 async function announceSignedOut(deps: QuotaCheckDeps): Promise<number> {
   if (!(deps.readerInstalled ?? usageReaderInstalled)()) return 0;
@@ -262,8 +263,10 @@ async function announceSignedOut(deps: QuotaCheckDeps): Promise<number> {
   // An unreadable store says nothing about who is signed out: announce nothing and, above all, forget nothing.
   if (!stored.available) return 0;
 
+  const now = (deps.now ?? Date.now)();
   // Every stored account counts for the memory, whatever anyone's settings: a login that is no longer ended is forgotten for everybody.
-  const alerts = evaluateSignedOut(stored.credentials).map((alert) => ({ alert, fingerprint: signedOutFingerprint(alert) }));
+  const ended = evaluateSignedOut(stored.credentials).map((alert) => ({ fingerprint: signedOutFingerprint(alert), until: NEVER_EXPIRES, describe: () => describeSignedOut(alert) }));
+  const ending = evaluateLoginEnding(stored.credentials, now).map((alert) => ({ ...loginEndingMemory(alert), describe: (zone: string) => describeLoginEnding(alert, zone) }));
   const state = readState();
   const publish = deps.publish ?? ((target, message) => publishNtfy(target, message));
   let sent = 0;
@@ -271,10 +274,11 @@ async function announceSignedOut(deps: QuotaCheckDeps): Promise<number> {
   for (const recipient of recipients) {
     const { prefs } = recipient;
     const known = state.recipients[recipient.key] ?? {};
+    const zone = effectiveTimeZone(recipient.user).zone;
     const target: NtfyTarget = { server: prefs.server, topic: prefs.topic, token: prefs.token };
-    for (const { alert, fingerprint } of alerts) {
+    for (const { fingerprint, until, describe } of [...ended, ...ending]) {
       if (known[fingerprint] !== undefined) continue;
-      const { title, body } = describeSignedOut(alert);
+      const { title, body } = describe(zone);
       const result = await publish(target, {
         title,
         message: body,
@@ -287,13 +291,13 @@ async function announceSignedOut(deps: QuotaCheckDeps): Promise<number> {
         reportNtfyFailure(recipient.key, target.server, "publish", result);
         continue;
       }
-      known[fingerprint] = NEVER_EXPIRES;
+      known[fingerprint] = until;
       state.recipients[recipient.key] = known;
       sent += 1;
       changed = true;
     }
   }
-  pruneAndSave(state, changed, (deps.now ?? Date.now)(), new Set(alerts.map((entry) => entry.fingerprint)));
+  pruneAndSave(state, changed, now, new Set(ended.map((entry) => entry.fingerprint)));
   return sent;
 }
 

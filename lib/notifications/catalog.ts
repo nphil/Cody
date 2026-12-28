@@ -140,7 +140,7 @@ export const NOTIFICATION_EVENTS: readonly NotificationEventSpec[] = [
     id: "accountSignedOut",
     group: "problems",
     label: "Account signed out",
-    description: "A provider login expired, so that account cannot be used until you sign in again.",
+    description: "A provider login expired, so that account cannot be used until you sign in again. Also a reminder on each of the last three days before one ends.",
     scope: "account",
     defaultEnabled: true,
     defaultPriority: 4,

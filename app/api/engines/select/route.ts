@@ -91,7 +91,7 @@ export async function POST(request: Request) {
   }
   if (!reaffirming) {
     try {
-      await restartAllRpcSessions();
+      await restartAllRpcSessions("switched");
     } catch {
       // The selection is what had to stick. A child that refused to die
       // cleanly is already orphaned from the new engine and times out on its
