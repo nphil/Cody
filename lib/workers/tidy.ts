@@ -1,3 +1,4 @@
+import { notifyMachineEvent } from "../machines/memory-watch";
 import { WIPE_FUNCTION } from "./remote";
 import { runRemote, shQuote, sshShell, type RemoteShell } from "./shell";
 import { DEFAULT_WORK_ROOT, type WorkerLoad } from "./types";
@@ -38,8 +39,14 @@ export const TIDY_PRESSURE_PERCENT = 70;
 export const TIDY_RELIEF_PERCENT = 60;
 /** Nearly gone: warm targets of the last hours and package downloads go too. */
 export const TIDY_HARD_PERCENT = 85;
-/** A big disk with this much free is not short of space, whatever its percentage. */
-export const ROOMY_KB = 40 * 1024 * 1024;
+/**
+ * A big disk with this much free is not short of space, whatever its percentage: two of the biggest builds, for others
+ * may write there too (the gaming PC's disk holds the forge's builds, one of which needs over 33 GB).
+ */
+export const ROOMY_KB = 80 * 1024 * 1024;
+/** Less than this left after tidying: what fills the disk is not Cody's to clear, so a person hears of it. */
+const TELL_FREE_PERCENT = 15;
+const TOLD_ENOUGH_PERCENT = 20;
 /** One chat's scratch on one worker, beyond which its older entries go sooner. */
 export const CHAT_SCRATCH_KB = 10 * 1024 * 1024;
 /** What no running job can have changed since it started (a job ends after two hours at the latest). */
@@ -156,13 +163,15 @@ interface TidyState {
   /** When each worker was last tidied, and whether something has to be looked at again soon. */
   last: Map<string, { at: number; again: boolean }>;
   running: Set<string>;
+  /** Workers whose disk stayed nearly full, already told about. */
+  told: Set<string>;
 }
 
 declare global {
   var __codyWorkerTidy: TidyState | undefined;
 }
 
-const state = (): TidyState => (globalThis.__codyWorkerTidy ??= { last: new Map(), running: new Set() });
+const state = (): TidyState => (globalThis.__codyWorkerTidy ??= { last: new Map(), running: new Set(), told: new Set() });
 
 type DiskReading = Pick<WorkerLoad, "diskFreeMB" | "diskTotalMB">;
 
@@ -170,6 +179,18 @@ type DiskReading = Pick<WorkerLoad, "diskFreeMB" | "diskTotalMB">;
 function diskIsShort({ diskFreeMB: free, diskTotalMB: total }: DiskReading): boolean {
   if (free === undefined || !total) return false;
   return free * 1024 < ROOMY_KB && (1 - free / total) * 100 >= TIDY_PRESSURE_PERCENT;
+}
+
+/** One push when tidying could not make room, while builds still work; again only after there was room. */
+function tellStillFull(id: string, name: string, freeMB: number, totalMB: number | undefined, tell: (title: string, message: string) => Promise<void>): void {
+  const { told } = state();
+  const free = totalMB ? (freeMB / totalMB) * 100 : 100;
+  if (free >= TOLD_ENOUGH_PERCENT) told.delete(id);
+  if (free >= TELL_FREE_PERCENT || told.has(id)) return;
+  told.add(id);
+  void tell(`${name}: disk nearly full`, `${name} has ${Math.round(freeMB / 1024)} GB free although Cody cleared what it may. Something else fills it; builds there fail once it is full.`).catch((error: unknown) => {
+    console.warn(`[workers] the disk notification failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
 }
 
 /**
@@ -183,6 +204,7 @@ export async function tidyWorkerWhenDue(
   disk: DiskReading,
   shell: RemoteShell = sshShell,
   now: number = Date.now(),
+  tell: (title: string, message: string) => Promise<void> = (title, message) => notifyMachineEvent("workerDiskLow", title, message),
 ): Promise<boolean> {
   const { last, running } = state();
   const previous = last.get(machine.id);
@@ -201,6 +223,7 @@ export async function tidyWorkerWhenDue(
     last.set(machine.id, { at: now, again: /^@LATER$/m.test(result.stdout) });
     const freedGB = (Number(free[2]) - Number(free[1])) / 1024 / 1024;
     if (freedGB >= 1) console.log(`[workers] tidied ${name}: ${freedGB.toFixed(1)} GB freed`);
+    tellStillFull(machine.id, name, Number(free[2]) / 1024, disk.diskTotalMB, tell);
     return true;
   } catch (error) {
     console.warn(`[workers] tidying ${name} failed: ${error instanceof Error ? error.message : String(error)}`);

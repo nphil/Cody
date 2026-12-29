@@ -41,7 +41,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   `remote.ts`, also used by a job's own cleanup) empties them with a throwaway container from an image already there.
 - **Tidying a worker's disk** (`tidy.ts`). After a good check of a worker (monitor, "Check" button, the scheduler's look
   before a job) `tidyWorkerWhenDue` runs one low-priority script there: every 6 h, every 30 min while space is short, 10 min
-  later when something of a chat at work had to stay (`@LATER`). "Short" = 70% used and under 40 GB free; it goes on to 60%; "nearly
+  later when something of a chat at work had to stay (`@LATER`). "Short" = 70% used and under 80 GB free (two of the biggest builds); it goes on to 60%; "nearly
   gone" = 85%. In order: (1) a chat's scratch ENTRY BY ENTRY (a busy chat never leaves its folder alone; one had 51 GB of
   build folders less than a day old): unchanged for 24 h, 3 h in a chat over 10 GB, 1 h when short. While that chat has a
   process there (its scratch path in `/proc/*/environ`) an entry goes only when it is unchanged for 3 h (longer than any job
@@ -64,7 +64,10 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Disk.** A worker with less than `MIN_FREE_DISK_MB` (3 GB) plus the job's copy free takes no new job: `busy` while a
   job runs there (its space comes back), else refused with the free and needed figures. The scheduler re-reads the disk
   by probe at most once a minute (live meters do not carry it). Settings shows the free space on the machine's row
-  (a warning when low), and `workerDiskLow` is pushed once until the worker has twice the floor free again.
+  (a warning when low), and `workerDiskLow` is pushed once until the worker has twice the floor free again. `tidy.ts` pushes
+  it earlier when under 15% is left although it tidied: then something Cody may not clear fills the disk (on the gaming PC a
+  second iOS version in the simulator, 34 GB, 2026-12-28). The forge's builders on the PC and Proxmox write to those machines
+  too and guard themselves (`scripts/runner-room.sh` in the forge repository).
 - **Placement** (`placement.ts`, pure). Eligible = known healthy worker of the requested `arch` with every requested
   tool, enough disk (above) and a free slot (`running < slots`), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.
   Best = not short of memory, then room for the memory the job will need, then where it is expected to END first, then
