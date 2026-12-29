@@ -76,7 +76,7 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
 
   const [thing, setThing] = useState<EmbedThing | null>(null);
   /** The chat on screen; null while the thing's chats load. `epoch` remounts the chat on a switch. */
-  const [view, setView] = useState<{ epoch: number; session: SessionInfo | null } | null>(null);
+  const [view, setView] = useState<{ epoch: number; session: SessionInfo | null; draftKey: string } | null>(null);
   const [chats, setChats] = useState<SessionInfo[]>([]);
   const [cwd, setCwd] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -84,6 +84,8 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
 
   const thingRef = useRef<EmbedThing | null>(null);
   const epochRef = useRef(0);
+  /** The chat on screen as `view` holds it, readable before React has committed. */
+  const onScreenRef = useRef<{ session: SessionInfo | null } | null>(null);
   /** The epoch React has committed, so a compose never lands in the chat being replaced. */
   const shownEpochRef = useRef(0);
   const loadRef = useRef<Promise<void>>(Promise.resolve());
@@ -97,11 +99,6 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
     if (window.parent !== window) window.parent.postMessage(frameMessage(message), origin);
   }, [origin]);
 
-  const show = useCallback((session: SessionInfo | null) => {
-    setActivity(IDLE);
-    setView({ epoch: ++epochRef.current, session });
-  }, []);
-
   /** Tell the server about the thing, and with `sessionId` that this chat is one of its own. */
   const remember = useCallback(async (about: EmbedThing, sessionId?: string) => {
     await fetch(EMBED_CHATS_ROUTE, {
@@ -110,6 +107,15 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
       body: JSON.stringify({ app, ...about, ...(sessionId ? { sessionId } : {}) }),
     });
   }, [app]);
+
+  /** Put a chat on screen. Telling the server marks the thing open now as the one the chat is about. */
+  const show = useCallback((session: SessionInfo | null) => {
+    setActivity(IDLE);
+    onScreenRef.current = { session };
+    const about = thingRef.current;
+    setView({ epoch: ++epochRef.current, session, draftKey: about?.key ?? "" });
+    if (session && about) void remember(about, session.id).catch(() => {});
+  }, [remember]);
 
   const fetchChats = useCallback(async (key: string): Promise<EmbedChatsPayload> => {
     const response = await fetch(`${EMBED_CHATS_ROUTE}?${new URLSearchParams({ app, key })}`, { cache: "no-store" });
@@ -121,6 +127,7 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
 
   const load = useCallback(async (next: EmbedThing) => {
     setFailed(false);
+    onScreenRef.current = null;
     setView(null);
     try {
       await remember(next);
@@ -135,13 +142,31 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
     }
   }, [fetchChats, remember, show]);
 
-  const open = useCallback((next: EmbedThing) => {
+  /** The conversation on screen goes on about another thing: file it there too, and list that thing's chats. */
+  const carry = useCallback(async (next: EmbedThing, sessionId: string | undefined) => {
+    // The other thing's chats are not this one's; the chat on screen stays listed, with its title.
+    setChats((current) => current.filter((chat) => chat.id === sessionId));
+    try {
+      await remember(next, sessionId);
+      const data = await fetchChats(next.key);
+      if (thingRef.current?.key === next.key) setChats(data.chats);
+    } catch {
+      // The chat goes on; the title menu asks again when it is opened.
+    }
+  }, [fetchChats, remember]);
+
+  const open = useCallback((next: EmbedThing, same = false) => {
     const current = thingRef.current;
     thingRef.current = next;
     setThing(next);
-    if (current?.key !== next.key) loadRef.current = load(next);
-    else if (current.title !== next.title || current.note !== next.note) void remember(next).catch(() => {});
-  }, [load, remember]);
+    if (current?.key === next.key) {
+      if (current.title !== next.title || current.note !== next.note) void remember(next).catch(() => {});
+    } else if (same && onScreenRef.current) {
+      loadRef.current = carry(next, onScreenRef.current.session?.id);
+    } else {
+      loadRef.current = load(next);
+    }
+  }, [carry, load, remember]);
 
   const refresh = useCallback(() => {
     const about = thingRef.current;
@@ -157,6 +182,7 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
   }, [refresh, remember]);
 
   const handleSessionCreated = useCallback((session: SessionInfo) => {
+    onScreenRef.current = { session };
     setView((current) => (current ? { ...current, session } : current));
     adopt(session.id);
   }, [adopt]);
@@ -165,10 +191,9 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
   const handleSessionForked = useCallback((sessionId: string) => {
     setActivity(IDLE);
     const epoch = ++epochRef.current;
-    setView((current) => ({
-      epoch,
-      session: { ...(current?.session ?? { path: "", cwd: cwd ?? "", created: "", modified: "", messageCount: 0, firstMessage: "" }), id: sessionId },
-    }));
+    const session = { ...(onScreenRef.current?.session ?? { path: "", cwd: cwd ?? "", created: "", modified: "", messageCount: 0, firstMessage: "" }), id: sessionId };
+    onScreenRef.current = { session };
+    setView((current) => ({ epoch, session, draftKey: current?.draftKey ?? "" }));
     adopt(sessionId);
   }, [adopt, cwd]);
 
@@ -231,7 +256,7 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
     }
     const onMessage = (event: MessageEvent) => {
       const message = readHostMessage(event, { frame: window.parent, origin });
-      if (message?.type === "open") open({ key: message.key, title: message.title, note: message.note });
+      if (message?.type === "open") open({ key: message.key, title: message.title, note: message.note }, message.same);
       else if (message?.type === "look") applyLook(message);
       else if (message) void compose(message);
     };
@@ -328,7 +353,7 @@ function EmbeddedChat({ app, name, origin }: EmbedChatProps) {
             onOpenSideQuestions={openSideQuestions}
             onActivityChange={handleActivity}
             newSessionSpawnExtra={spawnExtra}
-            draftScope={`${app}/${thing?.key ?? ""}`}
+            draftScope={`${app}/${view.draftKey}`}
           />
         ) : (
           <div role="status" style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, padding: 20, textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>

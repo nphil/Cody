@@ -21,9 +21,12 @@ const MAX_CHATS = 200;
 /** A new chat has no transcript until its first message: it is not "gone" before this. */
 const PRUNE_GRACE_MS = 24 * 60 * 60 * 1000;
 
+/** A chat under one thing. One chat may be filed under several (`open` with `same`). */
 interface EmbedChat {
   id: string;
   at: number;
+  /** When this thing was last opened with the chat on screen: the newest is the one its agent is told about. */
+  seen: number;
   /** The context line an ACP engine's session was last sent. */
   told?: string;
 }
@@ -129,22 +132,17 @@ export function noteEmbedThing(input: EmbedThing & { app: string; owner: string 
     thing.note = note;
     thing.updated = Date.now();
     if (sessionId) {
-      const before = takeChat(file, sessionId);
-      thing.chats = [before ?? { id: sessionId, at: Date.now() }, ...thing.chats].slice(0, MAX_CHATS);
+      const entries = file.things.flatMap((entry) => entry.chats).filter((chat) => chat.id === sessionId);
+      // Later than every earlier mark, also within one millisecond.
+      const seen = entries.reduce((latest, chat) => Math.max(latest, chat.seen + 1), Date.now());
+      const chat = { id: sessionId, at: entries[0]?.at ?? Date.now(), told: entries[0]?.told, seen };
+      thing.chats = [chat, ...thing.chats.filter((entry) => entry.id !== sessionId)].slice(0, MAX_CHATS);
     }
     return true;
   });
 }
 
 /** Remove a session from whatever holds it, returning its entry. */
-function takeChat(file: EmbedFile, sessionId: string): EmbedChat | undefined {
-  for (const thing of file.things) {
-    const index = thing.chats.findIndex((chat) => chat.id === sessionId);
-    if (index !== -1) return thing.chats.splice(index, 1)[0];
-  }
-  return undefined;
-}
-
 /** This thing's chats, each as the session it runs on now. Access to each session is still the caller's check. */
 export function embedThingChats(app: string, key: string, userId: string | null): string[] {
   // A person sees their own records, and unowned ones (as with sessions themselves).
@@ -161,11 +159,22 @@ function locate(sessionId: string): { thing: EmbedRecord; chat: EmbedChat } | nu
   if (!file || file.things.length === 0) return null;
   // A chat moved to another engine in place keeps its place: any of its sessions finds it.
   const ids = new Set([sessionId, ...threadSessionIds(sessionId)]);
+  let found: { thing: EmbedRecord; chat: EmbedChat } | null = null;
   for (const thing of file.things) {
-    const chat = thing.chats.find((entry) => ids.has(entry.id));
-    if (chat) return { thing, chat };
+    for (const chat of thing.chats) {
+      if (ids.has(chat.id) && (!found || chat.seen > found.chat.seen)) found = { thing, chat };
+    }
   }
-  return null;
+  return found;
+}
+
+/** Change every filing of one chat. */
+function updateChat(sessionId: string, change: (chat: EmbedChat) => void): void {
+  update((file) => {
+    const entries = file.things.flatMap((thing) => thing.chats).filter((chat) => chat.id === sessionId);
+    entries.forEach(change);
+    return entries.length > 0;
+  });
 }
 
 function contextLine(thing: EmbedRecord): string | null {
@@ -190,19 +199,7 @@ export function untoldEmbedContext(sessionId: string): { line: string; sent: () 
   const told = `${sessionId}\n${line}`;
   if (!found || !line || found.chat.told === told) return null;
   const chatId = found.chat.id;
-  return {
-    line,
-    sent: () => update((file) => {
-      for (const thing of file.things) {
-        const chat = thing.chats.find((entry) => entry.id === chatId);
-        if (chat) {
-          chat.told = told;
-          return true;
-        }
-      }
-      return false;
-    }),
-  };
+  return { line, sent: () => updateChat(chatId, (chat) => { chat.told = told; }) };
 }
 
 /** Toolsets to mount from the start of this session (the panel's `tools`). */
@@ -216,22 +213,20 @@ export function embedPreloadTools(sessionId: string): string[] {
 
 /** The engine announced a chat's real id (or the spawn key became the session). */
 export function renameEmbedChat(fromId: string, toId: string): void {
-  if (fromId === toId) return;
-  update((file) => {
-    for (const thing of file.things) {
-      const chat = thing.chats.find((entry) => entry.id === fromId);
-      if (chat) {
-        chat.id = toId;
-        return true;
-      }
-    }
-    return false;
-  });
+  if (fromId !== toId) updateChat(fromId, (chat) => { chat.id = toId; });
 }
 
 /** A chat that never started. */
 export function forgetEmbedChat(sessionId: string): void {
-  update((file) => takeChat(file, sessionId) !== undefined);
+  update((file) => {
+    let found = false;
+    for (const thing of file.things) {
+      const kept = thing.chats.filter((chat) => chat.id !== sessionId);
+      found ||= kept.length !== thing.chats.length;
+      thing.chats = kept;
+    }
+    return found;
+  });
 }
 
 /** Drop chats that are gone, and records left with none. Returns how many chats went. */

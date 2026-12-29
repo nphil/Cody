@@ -23,7 +23,8 @@ export interface HostLook {
 }
 
 export type EmbedHostMessage =
-  | ({ type: "open" } & EmbedThing)
+  /** `same`: the conversation on screen goes on; only the open thing is another one. */
+  | ({ type: "open"; same?: true } & EmbedThing)
   | ({ type: "look" } & HostLook)
   | ComposeMessage;
 
@@ -49,7 +50,7 @@ export function readHostMessage(
     if (data.note !== undefined && typeof data.note !== "string") return null;
     const key = cleanEmbedText(data.key, MAX_EMBED_KEY);
     if (!key) return null;
-    return { type: "open", key, title: cleanEmbedText(data.title, MAX_EMBED_TITLE), note: cleanEmbedText(data.note, MAX_EMBED_NOTE, true) };
+    return { type: "open", key, title: cleanEmbedText(data.title, MAX_EMBED_TITLE), note: cleanEmbedText(data.note, MAX_EMBED_NOTE, true), ...(data.same === true ? { same: true } : {}) };
   }
   if (data.type !== "look" || (data.mode !== "dark" && data.mode !== "light")) return null;
   const colors: LookColors = {};

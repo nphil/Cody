@@ -136,10 +136,14 @@ AppShell and this page both need lives in hooks (`useEngineInfo`,
   - page → host (`source: "cody-chat"`): `ready`; `state {running, waiting,
     title}` (waiting: an approval or question needs a person); `composed
     {id, ok}`; `opened {key, chat}` (`chat` null for a chat not started yet).
-  - host → page (`source: "cody-chat-host"`): `open {key, title, note?}` shows
+  - host → page (`source: "cody-chat-host"`): `open {key, title, note?, same?}` shows
     that thing's newest chat or an empty new one (key "" = the app as a whole,
     also what a host that says nothing gets after 1.5 s; the same key again only
-    updates title and note); `compose {id, text?, images?}` with the panel
+    updates title and note). `same: true` says the conversation on screen goes on
+    and only the open thing is another one (the agent made a new part while it
+    worked): no reload or remount, the typed text stays, the chat is filed under
+    the new thing too, and `opened` answers with its key and the same chat; with
+    no chat started yet the frame just takes the thing. `compose {id, text?, images?}` with the panel
     bridge's limits fills the message box and focuses it, never sends; `look
     {mode: "dark"|"light", colors?: {page, panel, text, textMuted, border,
     accent, accentText}}` recolours this page only (`#rrggbb[aa]`; a text or
@@ -150,7 +154,10 @@ AppShell and this page both need lives in hooks (`useEngineInfo`,
     its business); the page shrinks with it.
 - **Chats** are ordinary ones, in the sidebar too. `<agent dir>/cody-embed-chats.json`
   (`lib/embed-chats-store.ts`, `/api/embed/chats`) records per panel, key and
-  account which chats belong to a thing and what the host last said; threads
+  account which chats belong to a thing and what the host last said. A chat may
+  belong to several things; the agent is told about the one that was opened last
+  with that chat on screen (the next new prompt carries the line, not a message
+  steered or queued into a running turn on omp and pi). Threads
   resolve to the current segment, and housekeeping drops deleted chats.
 - **Where the person writes from**: "The person writes from <app>, with <title>
   (<key>) open. <note>" reaches the agent with the first message, and again only
