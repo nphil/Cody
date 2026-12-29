@@ -142,7 +142,9 @@ no script, by the owner's choice), so Cody's own janitor is the ONLY cleanup.
   "Model-only notes" above; sizes read once per process, so the text is fixed;
   it says those figures override any remembered one), and below 15 % free adds
   a hidden `cody-disk-low` line per
-  prompt and an `additionalContext` note on tool results (throttled). Trap: in
+  prompt and an `additionalContext` note on tool results (throttled). A chat with
+  under 512 MB in its scratch folder on that disk is told once and its helpers not
+  at all while the disk is merely low (`LITTLE_SCRATCH_BYTES`). Trap: in
   omp ANY extension that registers `tool_call`/`tool_result` vetoes
   `task.speculativeLaunch`, so the `tool_result` handler is registered lazily,
   only once a disk has been seen low. Constants mirror `status.ts` (tested). When `CODY_DATA_SCRATCH` is set the rule gets one more fixed line: tests that

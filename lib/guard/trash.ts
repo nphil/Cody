@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { DISK_CRITICAL_FREE_FRACTION, DISK_LOW_FREE_FRACTION } from "../disk/status";
 import { getAgentDir } from "../omp/paths";
 import { isRecord } from "../type-guards";
 
@@ -14,8 +15,8 @@ import { isRecord } from "../type-guards";
 
 export const TRASH_KEEP_MS = 3 * 24 * 3_600_000;
 export const TRASH_CAP_BYTES = 20 * 1024 ** 3;
-/** Below this fraction of free space, pruning goes on past the age limit. */
-export const TRASH_LOW_FREE = 0.1;
+/** On a low disk the trash makes room before chats are asked to, but not from what went in this recently (unless the disk is critical). */
+export const TRASH_ROOM_AFTER_MS = 6 * 3_600_000;
 const COUNT_CAP = 100_000;
 
 export interface TrashItem {
@@ -205,25 +206,32 @@ export interface TrashPruneReport {
   bytes: number;
 }
 
+/** Size and free space of the trash's disk, or null when it cannot be read. */
+function trashDisk(root: string): { total: number; free: number } | null {
+  try {
+    const stat = fs.statfsSync(root);
+    return stat.blocks > 0 ? { total: stat.blocks * stat.bsize, free: stat.bavail * stat.bsize } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Housekeeping: entries older than `maxAgeMs` go; then, oldest first, entries go while the trash is over
- * `capBytes` or the disk it lives on has less than `lowFree` free. Never touches anything that is not an
- * entry folder. Removal is Node's own (never the guarded `rm`).
+ * `capBytes`, or until they add up to what its disk is short of the "low" line (lib/disk/status.ts; the
+ * newest {@link TRASH_ROOM_AFTER_MS} stay unless it is critical). They are added up, not read back from
+ * the disk: ZFS says late what was freed, and nothing at all of what a snapshot still holds, which would
+ * empty the whole trash for a few GB. Never touches anything that is not an entry folder. Removal is
+ * Node's own (never the guarded `rm`).
  */
-export async function pruneTrash(options: { now?: number; maxAgeMs?: number; capBytes?: number; lowFree?: number; freeFraction?: () => number | null } = {}): Promise<TrashPruneReport> {
+export async function pruneTrash(options: { now?: number; maxAgeMs?: number; capBytes?: number; disk?: { total: number; free: number } | null } = {}): Promise<TrashPruneReport> {
   const root = trashRoot();
   const now = options.now ?? Date.now();
   const maxAge = options.maxAgeMs ?? TRASH_KEEP_MS;
   const cap = options.capBytes ?? TRASH_CAP_BYTES;
-  const low = options.lowFree ?? TRASH_LOW_FREE;
-  const freeFraction = options.freeFraction ?? (() => {
-    try {
-      const stat = fs.statfsSync(root);
-      return stat.blocks > 0 ? stat.bavail / stat.blocks : null;
-    } catch {
-      return null;
-    }
-  });
+  const disk = options.disk === undefined ? trashDisk(root) : options.disk;
+  let short = disk ? disk.total * DISK_LOW_FREE_FRACTION - disk.free : 0;
+  const roomAfter = disk && disk.free < disk.total * DISK_CRITICAL_FREE_FRACTION ? 0 : TRASH_ROOM_AFTER_MS;
   let names: string[];
   try {
     names = (await fs.promises.readdir(root)).filter((name) => ID_PATTERN.test(name));
@@ -242,11 +250,11 @@ export async function pruneTrash(options: { now?: number; maxAgeMs?: number; cap
   let total = rows.reduce((sum, row) => sum + row.bytes, 0);
   const report: TrashPruneReport = { removed: 0, bytes: 0 };
   for (const row of rows) {
-    const free = freeFraction();
-    const tooOld = now - row.at > maxAge;
-    if (!tooOld && total <= cap && (free === null || free >= low)) break;
+    const age = now - row.at;
+    if (age <= maxAge && total <= cap && !(short > 0 && age >= roomAfter)) break;
     await fs.promises.rm(path.join(root, row.id), { recursive: true, force: true });
     total -= row.bytes;
+    short -= row.bytes;
     report.removed += 1;
     report.bytes += row.bytes;
   }

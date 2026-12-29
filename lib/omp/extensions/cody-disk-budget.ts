@@ -11,7 +11,9 @@
 //    never changes under the provider's prompt cache;
 //  - tells it when a disk it writes to runs low: one hidden line with a prompt
 //    (the main agent only), and a note after a tool call, so an agent in the
-//    middle of a long turn hears about it too.
+//    middle of a long turn hears about it too. While the disk is merely low,
+//    a chat that holds next to nothing there is told once and its helpers not
+//    at all: what it cannot free it need not be told every 15 minutes.
 //
 // The rule is a message and never a system-prompt line: omp reads ANY
 // `before_agent_start` result that carries a `systemPrompt` as a replaced
@@ -42,6 +44,8 @@ export const DISK_RULE_CUSTOM_TYPE = "cody-disk-rule";
 export const PROBE_EVERY_MS = 60_000;
 /** The least time between two notes to one agent, by how bad it is. Getting worse is announced at once. */
 export const NOTICE_EVERY_MS: Record<"low" | "critical", number> = { low: 15 * 60_000, critical: 5 * 60_000 };
+/** A chat with less than this in its scratch folder on the low disk cannot help much. */
+export const LITTLE_SCRATCH_BYTES = 512 * 1024 ** 2;
 /** The walk that measures a scratch folder stops at this many entries, or this long, and says "at least". */
 export const SCRATCH_WALK_MAX_ENTRIES = 200_000;
 export const SCRATCH_WALK_MAX_MS = 1_500;
@@ -282,13 +286,13 @@ export function budgetRule(readings: readonly Reading[], env: Record<string, str
  * is free, how big its own scratch folder is, and to clean up. `low` is never
  * empty and is worst first.
  */
-export function diskNotice(low: readonly Reading[], scratch: { size: FolderSize } | null): string {
+export function diskNotice(low: readonly Reading[], scratch: { name: string; size: FolderSize } | null): string {
   const disks = naturalList(low.map((reading) => {
     const percent = reading.freeFraction < 0.01 ? "under 1%" : `${Math.floor(reading.freeFraction * 100 + 1e-9)}%`;
     return `${reading.label} (${reading.path}) has ${percent} free (${gigabytes(reading.availableBytes)} of ${gigabytes(reading.totalBytes)})`;
   }));
   const held = scratch && (scratch.size.bytes >= GIB / 2 ? gigabytes(scratch.size.bytes) : `${Math.max(1, Math.round(scratch.size.bytes / MIB))} MB`);
-  const own = scratch ? ` Your scratch folder (\${CODY_SCRATCH:?}) holds ${scratch.size.partial ? "at least " : ""}${held}.` : "";
+  const own = scratch ? ` Your scratch folder (\${${scratch.name}:?}) holds ${scratch.size.partial ? "at least " : ""}${held}.` : "";
   return low[0].level === "critical"
     ? `Disk space is critically low: ${disks}, and Cody has stopped starting new work.${own} Stop large builds and copies and delete what you no longer need now, then tell the user what you removed.`
     : `Disk space is low: ${disks}.${own} Clean up now: delete build output, staged copies, screenshots, recordings and test temp dirs you no longer need.`;
@@ -317,27 +321,34 @@ export function createDiskBudget(deps: Deps): (pi: OmpApi) => void {
       return reading.low;
     };
 
-    /** A note is due when none went out yet, the last one is old enough, or things have got worse since. */
-    const noticeDue = (level: DiskLevel): boolean => {
-      if (level === "ok") return false;
-      if (lastNotice === null) return true;
-      return deps.now() - lastNotice.at >= NOTICE_EVERY_MS[level] || (level === "critical" && lastNotice.level !== "critical");
-    };
-
-    const noteFor = (low: Reading[]): string => {
-      lastNotice = { at: deps.now(), level: low[0].level };
-      const dir = deps.env.CODY_SCRATCH;
-      return diskNotice(low, dir ? { size: deps.measure(dir) } : null);
+    /**
+     * The note to give now, or null. One is due when none was yet, the last look
+     * is old enough, or things have got worse since; on a merely low disk it is
+     * then kept back from a chat that holds little there (see the header).
+     */
+    const noteFor = (low: Reading[], ctx: Context): string | null => {
+      const { id, level } = low[0];
+      if (level === "ok") return null;
+      const last = lastNotice;
+      const worse = level === "critical" && last?.level !== "critical";
+      if (last && !worse && deps.now() - last.at < NOTICE_EVERY_MS[level]) return null;
+      lastNotice = { at: deps.now(), level };
+      const name = id === "data" && deps.env.CODY_DATA_SCRATCH ? "CODY_DATA_SCRATCH" : "CODY_SCRATCH";
+      const dir = deps.env[name];
+      const scratch = dir ? { name, size: deps.measure(dir) } : null;
+      const little = scratch !== null && !scratch.size.partial && scratch.size.bytes < LITTLE_SCRATCH_BYTES;
+      if (level === "low" && little && (last || ctx.agent?.kind !== "main")) return null;
+      return diskNotice(low, scratch);
     };
 
     /** Added only once a disk has been seen low: see the header for why not at load. */
     const hookToolResults = (): void => {
       if (toolResultsHooked) return;
       toolResultsHooked = true;
-      pi.on("tool_result", () => {
+      pi.on("tool_result", (_event, ctx) => {
         const low = lowNow();
-        if (low.length === 0 || !noticeDue(low[0].level)) return undefined;
-        return { additionalContext: noteFor(low) };
+        const note = low.length > 0 ? noteFor(low, ctx) : null;
+        return note === null ? undefined : { additionalContext: note };
       });
     };
 
@@ -356,11 +367,12 @@ export function createDiskBudget(deps: Deps): (pi: OmpApi) => void {
       if (low.length === 0) return {};
       hookToolResults();
       // Subagents are briefed by the agent that spawns them, and a subagent's transcript is rendered separately.
-      if (ctx.agent?.kind !== "main" || !noticeDue(low[0].level)) return {};
+      const note = ctx.agent?.kind === "main" ? noteFor(low, ctx) : null;
+      if (note === null) return {};
       return {
         message: {
           customType: DISK_LOW_CUSTOM_TYPE,
-          content: noteFor(low),
+          content: note,
           display: false,
           details: { level: low[0].level, areas: low.map((area) => ({ id: area.id, freeFraction: area.freeFraction })) },
           attribution: "agent",

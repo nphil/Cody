@@ -69,7 +69,9 @@ uses the kept real `rm` so it is never trashed or blocked.
 
 **Trash**: `/data/.cody-trash/<YYYYMMDDTHHMMSS>-<6hex>/` with `meta.json`
 (`{id, at, session, workspace, argv, items:[{original, stored, files, bytes, capped?}]}`). Kept 3 days, 20 GB cap,
-emptied oldest first when the disk is under 10% free (`lib/guard/trash.ts` `pruneTrash`, run hourly by
+and on a low disk (under 15% free, where chats are asked to clean up) emptied oldest first by as much as is missing;
+the last 6 hours stay unless it is critical (under 5%). The amount is added up from the entries, not read back:
+a ZFS disk reports freed space late and what a snapshot holds never (`lib/guard/trash.ts` `pruneTrash`, run hourly by
 `lib/harness/housekeeping.ts`). Env overrides: `CODY_TRASH_DIR`, `CODY_GUARD_DATA`.
 - In the container: `cody-trash list`, `cody-trash restore <id> [--alongside]`.
 - In the app: `GET/POST /api/trash` (admin; docs/api.md). Restore never overwrites: in place only when the old path
