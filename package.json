@@ -1,6 +1,6 @@
 {
   "name": "@nphil/cody",
-  "version": "0.114.5",
+  "version": "0.115.0",
   "description": "Cody — a local web workspace for the oh-my-pi (omp) coding agent",
   "homepage": "https://github.com/nphil/Cody#readme",
   "repository": {
