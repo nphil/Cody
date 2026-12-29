@@ -41,10 +41,12 @@
 //
 // Messages: a job here runs for minutes, so the call gives way when a person
 // writes (lib/omp/step-aside.ts): the job goes on in omp's background jobs.
+// It gives way as well when the job is overdue and may hang: Cody then asks the
+// agent that started it (lib/workers/overdue.ts), helper or not.
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { currentPressureReason } from "../../machines/psi";
-import { type StepAsideContext, stepsAside } from "../step-aside";
+import { type StepAsideContext, stepsAside, type WorkVoice } from "../step-aside";
 import { RUN_ON_WORKER_TOOL } from "../../workers/definition";
 import { wholeJob } from "../../workers/commands";
 import { createNudge, isHeavyCommand, isWholeBuild, nudgeLine, refusalText, shellTextOf, type NudgeDeps } from "../../workers/nudge";
@@ -59,6 +61,7 @@ export interface ToolResult {
 type Update = (partial: ToolResult) => void;
 interface Context extends StepAsideContext {
   cwd?: string;
+  agent?: { id?: string; kind?: string };
 }
 interface ToolDefinition {
   name: string;
@@ -73,6 +76,8 @@ type NudgeContext = { agent?: { id?: string }; cwd?: string };
 export interface OmpApi {
   registerTool(tool: ToolDefinition): void;
   getActiveTools(): string[];
+  /** `aside`: read at the agent's next step, ends a running `wait`, starts a turn when it is idle. */
+  sendMessage?(message: { customType: string; content: string; display: boolean }, options: { deliverAs: "aside" }): void;
   on(event: "before_agent_start" | "turn_start", handler: () => void): void;
   on(event: "tool_execution_start", handler: (event: { toolName?: string; args?: unknown }) => Promise<void>): void;
   on(event: "before_subagent_spawn", handler: () => Promise<undefined>): void;
@@ -94,6 +99,9 @@ export interface Deps {
 export const SPAWN_WAIT_MS = 20_000;
 export const SPAWN_POLL_MS = 2_000;
 
+/** The message that brings an agent word of an overdue job in the background. */
+export const WORKER_JOB_CUSTOM_TYPE = "cody-worker-job";
+
 /** How long the "is a worker switched on" question may take before the nudge is skipped. */
 const WORKER_LIST_TIMEOUT_MS = 3000;
 
@@ -108,10 +116,14 @@ function errorText(error: unknown): string {
 /**
  * The server answers application/x-ndjson, one JSON object a line:
  * {"type":"progress","text"} (shown as the running status), {"type":"heartbeat"}
- * (ignored) and a last {"type":"result","text","isError"}. Anything refused
- * before the job starts is a plain JSON {error}.
+ * (ignored), {"type":"log","path"} (the file the output goes to), {"type":"question",
+ * "text"} (the job is overdue: the agent should read this now) and a last
+ * {"type":"result","text","isError"}. Anything refused before the job starts is a
+ * plain JSON {error}.
  */
-async function call(deps: Deps, params: unknown, signal: AbortSignal | undefined, onUpdate: Update | undefined, cwd: string | undefined): Promise<ToolResult> {
+async function call(deps: Deps, params: unknown, signal: AbortSignal | undefined, onUpdate: Update | undefined, ctx?: Context, voice?: WorkVoice): Promise<ToolResult> {
+  const cwd = ctx?.cwd;
+  const helper = ctx?.agent?.kind === "sub" ? ctx.agent.id : undefined;
   const { CODY_WORKERS_ENDPOINT: endpoint, CODY_WORKERS_SESSION: session, CODY_WORKERS_TOKEN: token } = deps.env;
   if (!endpoint || !session || !token) return result("Cody's worker capability is unavailable in this session.", true);
   // A helper agent that works in its own directory runs the command from there unless it says otherwise.
@@ -120,7 +132,7 @@ async function call(deps: Deps, params: unknown, signal: AbortSignal | undefined
   const response = await deps.fetch(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/x-ndjson, application/json" },
-    body: JSON.stringify({ sessionId: session, tool: RUN_ON_WORKER_TOOL.name, arguments: args }),
+    body: JSON.stringify({ sessionId: session, tool: RUN_ON_WORKER_TOOL.name, arguments: args, ...(helper ? { agent: helper } : {}) }),
     signal,
   });
   if (!(response.headers.get("content-type") ?? "").includes("application/x-ndjson") || !response.ok || !response.body) {
@@ -132,13 +144,15 @@ async function call(deps: Deps, params: unknown, signal: AbortSignal | undefined
   let outcome: ToolResult | null = null;
   const handleLine = (line: string): void => {
     if (!line.trim()) return;
-    let event: { type?: unknown; text?: unknown; isError?: unknown };
+    let event: { type?: unknown; text?: unknown; path?: unknown; isError?: unknown };
     try {
       event = JSON.parse(line);
     } catch {
       return;
     }
     if (event.type === "progress" && typeof event.text === "string") onUpdate?.(result(event.text));
+    else if (event.type === "log" && typeof event.path === "string") voice?.output(event.path);
+    else if (event.type === "question" && typeof event.text === "string") voice?.say(event.text);
     else if (event.type === "result") outcome = result(typeof event.text === "string" ? event.text : "", event.isError === true);
   };
   const reader = response.body.getReader();
@@ -171,7 +185,7 @@ const REAL_LOAD: NonNullable<Deps["load"]> = {
 /** Whether Cody has a worker switched on: the list call answers NO_WORKERS_TEXT (lib/workers/list.ts) when none is. */
 async function workerExists(deps: Deps): Promise<boolean> {
   try {
-    const answer = await call(deps, {}, AbortSignal.timeout(WORKER_LIST_TIMEOUT_MS), undefined, undefined);
+    const answer = await call(deps, {}, AbortSignal.timeout(WORKER_LIST_TIMEOUT_MS), undefined);
     return !answer.isError && !answer.content[0]?.text.startsWith("No worker is switched on");
   } catch {
     return false;
@@ -276,13 +290,14 @@ export function createRunOnWorker(deps: Deps): (pi: OmpApi) => void {
           const intent = typeof i === "string" ? i.trim() : "";
           return { label: `run_on_worker: ${intent || (typeof command === "string" ? command : "job")}`, ...(intent ? { intent } : {}) };
         },
-        async run(params, signal, onUpdate, ctx) {
+        tell: (text) => pi.sendMessage?.({ customType: WORKER_JOB_CUSTOM_TYPE, content: text, display: true }, { deliverAs: "aside" }),
+        async run(params, signal, onUpdate, ctx, voice) {
           const active = pi.getActiveTools();
           if (!active.includes("bash") && !active.includes("eval")) {
             return result("run_on_worker runs shell commands, and this agent has no shell tool, so it cannot use it.", true);
           }
           try {
-            return await call(deps, params, signal, onUpdate, ctx.cwd);
+            return await call(deps, params, signal, onUpdate, ctx, voice);
           } catch (error) {
             return result(signal.aborted ? "run_on_worker was cancelled." : `Worker request failed: ${errorText(error)}`, true);
           }

@@ -76,7 +76,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Where a job ends first** (`expectedMs` in `placement.ts`, `forecastMs` in `lib/machines/memory.ts`). Expected time =
   how long such a job runs on that machine × how few cores are free there (a job wants 6, `WANT_CORES`; at most 6 times as
   long). The run time comes from the ledger: the same command in the project, else the same KIND of work in the project
-  (`jobKind`: "Rust tests", "ios-check", plus the tools asked for), else that kind anywhere; agents rarely write a command
+  (`jobKind`: "Rust tests", "ios-check", a script by its own file name, plus the tools asked for), else that kind anywhere; agents rarely write a command
   twice. The machine's own runs count alone; runs elsewhere are converted by the machines' speeds (the worker check times
   a fixed small task in processor time once a week, `<work root>/.speed`) and by whether the project was built there within
   a week (a cold build counts `COLD_BUILD`, 1.8 times as long), so a project tends to stay where its caches are until
@@ -154,9 +154,30 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   (`nice -n 19`) and in its own process group (`setsid`) when those programs exist, between `@@cody-<token>-started` and `@@cody-<token>-exit:<code>`; the token is random, so nothing the job prints can pass for them.
   The exit marker is the ONLY proof the command ended and with which status. No start marker within 60 s = it
   never ran. The time limit (default 1800 s, at most 7200 s) counts from the start marker; at the limit or on cancel
-  ssh's stdin is closed. Cody never writes to it and never uses `-n`: that open pipe is the dead-man's switch, so when
+  ssh's stdin is closed. When the agent set no limit and such a job is expected to take longer, the
+  limit is 1.5 times that (`limitFor` in `run.ts`): the usual 30 minutes ended a build that Cody itself had expected to take an
+  hour there. A limit the agent chose stays, as its guard against hanging (two jobs in three have one). A machine is NOT passed
+  over because its estimate is above the limit: of 43 such jobs 41 ended in time. Cody never writes to it and never uses `-n`: that open pipe is the dead-man's switch, so when
   Cody dies, however it dies, the kernel closes the pipe and the far wrapper stops the job's process group
   (TERM, KILL 5 s later); whatever the command left running in its group is stopped when it ends. `.pid` and `.done` marker files sit in the job directory root.
+- **A job that hangs is asked about** (`overdue.ts`, pure; `watch` in `run.ts`). The agent waits for the call and sees nothing:
+  a helper sat for two hours in front of a test that is usually done in ten minutes and had not printed a line (2026-12-28).
+  Usual = `usualRun` (`lib/machines/memory.ts`): the typical and the longest run like it. Overdue = 15 min at least, 3 times the
+  typical run and 1.5 times the longest, AND no output for 10 min (one that still prints: at twice that time; one nothing is
+  known about: 15 min of silence). Then ONE question: how long, what is usual, the last line, whether it uses processor time and which program it is (`activity.ts`,
+  one ssh look at `/proc` by `CODY_JOB_DIR`), where the log is, how to end it. Again when it has run twice as long. Cody ends
+  nothing: replayed on 2,700 real jobs, time alone would have been wrong three times out of four, and silence alone says
+  nothing because most builds end in `| tail`. Paused machines are not asked about.
+  - Who hears it: the agent that started the job, helper or main. The call gives way with the question as its answer and the job
+    goes on in the background (`say` in `lib/omp/step-aside.ts`); if it is there already, a `cody-worker-job` message (`aside`)
+    reaches the agent even in `wait`. From the second question on the chat's main agent hears of a helper's job as well
+    (`tellMainAgent` in `chat-notes.ts`; never wakes a chat at rest). An engine with `wait_for_worker_job` gets it as the answer
+    of its waiting call. Claude Code and Codex cannot be reached during a call; there only the status line says it.
+  - What the person sees, from 1.5 times the typical run (5 min at least): the status line "(usually 10 min, no output for 40
+    min)", and at a helper's row and window the same (`cody_late_jobs` frame, whole list per chat, sent on change and to a page
+    that attaches; `components/LateJobLine.tsx`), because omp streams no tool output of a helper.
+- **The live log.** The whole output grows in `<chat scratch>/workers/<job id>.log` from the first line. The path is told as soon
+  as a job goes to the background and with every question, not only in the result.
 - **Nothing outlives its job.** A program that starts its own session (a test's browser, a daemon) escapes the process
   group: 120 such browsers once kept 4 cores of a worker busy for five days. Every job runs with `CODY_JOB_DIR=<job
   directory>`; when it ends, `reap` (`REAP_FUNCTION` in `remote.ts`) ends every process that still carries it, and the
@@ -223,7 +244,8 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   The words are `lib/workers/definition.ts`. Claude/Codex (ACP): `bin/cody-display-mcp.js`
   registers it and posts to `POST /api/internal/workers` (capability-token auth, on `proxy.ts`'s `PUBLIC_EXACT`, env
   `CODY_WORKERS_ENDPOINT` from `lib/display/engine-tools.ts`/`capability.ts`). The route answers `application/x-ndjson`:
-  `{"type":"progress","text"}`, `{"type":"heartbeat"}` every 15 s, last `{"type":"result","text","isError"}`; the bridge
+  `{"type":"progress","text"}`, `{"type":"heartbeat"}` every 15 s, `{"type":"log","path"}` when a run starts, `{"type":"question","text"}`
+  for an overdue job, last `{"type":"result","text","isError"}`; the bridge
   has NO fetch timeout for this one tool (a job may run two hours), forwards progress as MCP progress notifications when
   the client asked for them, and aborting the call aborts the fetch, which makes the server stop the job and clean up.
 - **Messages while a job runs** (omp chats). The call is wrapped in `stepsAside` (`lib/omp/step-aside.ts`): when a person
@@ -317,7 +339,8 @@ Cody. With no page set up there is no timer, no request and nothing else changes
   An always-on worker that frees up meanwhile takes the job. "Usually takes" is the median of the command's last five
   successful runs (`durations` in the memory ledger), time the machine stood still left out.
 - That holds for the worker beside Cody as well: while the server is busy a job waits up to `HOST_BUSY_WAIT_MS` (5 min) for a place on another
-  machine that is full but could take it, before it goes there.
+  machine that is full but could take it, before it goes there. One known to run for a minute at most waits 30 s
+  (`SHORT_WAIT_MS`): on a full day 64 jobs waited out the five minutes, many for seconds of work.
 - Two jobs that need more memory than a worker has can crawl for a quarter of an hour before the kernel stops one. The job script therefore
   watches the control group's `memory.pressure` ("full", 10 s): 40% or more for about a minute with an older job alive beside it, and the newer
   job stops itself, reports a kill (`.choked`) and is run elsewhere (`CHOKED_PERCENT`, `CHOKED_ROUNDS`, `OLDER_FUNCTION` in `remote.ts`).

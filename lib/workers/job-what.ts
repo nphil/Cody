@@ -52,7 +52,16 @@ export function jobWhat(command: string, intent?: string): string {
   return "Commands";
 }
 
-/** The kind of work a job is, for judging one by others like it: what the command is, and the tools it asked for. */
+/** `bash tools/gate.sh 3`, `python3 bench.py`, `./run.sh`: a script by its own name. */
+const SCRIPT = /(?:^|[\s;&|(])(?:(?:ba|z)?sh|python[\d.]*|node|bun|perl|ruby)\s+(?:-\w+\s+)*([\w./~$-]+\.(?:sh|bash|py|[cm]?[jt]s|pl|rb))\b|(?:^|[\s;&|(])((?:[\w.-]*\/)*[\w.-]+\.sh)\b/;
+
+/**
+ * The kind of work a job is, for judging one by others like it: what the
+ * command is, and the tools it asked for. A script goes by its name: "bash" and
+ * "node" put a two-second script and a half-hour gate into one kind.
+ */
 export function jobKind(command: string, tools: readonly string[]): string {
-  return [jobWhat(command), ...[...tools].sort()].join(" ");
+  const script = wholeJob(command) ? null : SCRIPT.exec(command);
+  const what = script ? (script[1] ?? script[2]).split("/").at(-1) : jobWhat(command);
+  return [what, ...[...tools].sort()].join(" ");
 }

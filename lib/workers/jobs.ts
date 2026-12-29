@@ -9,6 +9,9 @@ import type { RunOnWorkerResult } from "./tool";
  * with `wait_for_worker_job`. An engine with no such limit never sets a yield time and never reaches this file:
  * its job lives and dies with its one call, as before.
  *
+ * A job that is overdue (overdue.ts) answers its waiting call at once, or the next one, with the question whether it
+ * hangs; so does omp's side of the tool, in its own way (lib/omp/step-aside.ts).
+ *
  * A call that is cancelled while attached (the agent gave up, or its own timer fired) stops the job, the same as
  * a cancelled call always has. A job nobody comes back for is stopped after ORPHAN_MS.
  */
@@ -20,11 +23,19 @@ export const KEEP_RESULT_MS = 30 * 60_000;
 /** Running or unfetched jobs one chat may hold. */
 export const MAX_JOBS_PER_OWNER = 8;
 
-export type JobRunner = (signal: AbortSignal, onProgress: (text: string) => void) => Promise<RunOnWorkerResult>;
+export interface JobVoice {
+  onProgress(text: string): void;
+  /** The file the job's whole output goes to. */
+  onLog(path: string): void;
+  /** The job is overdue: what its agent should read now. */
+  onQuestion(text: string): void;
+}
+
+export type JobRunner = (signal: AbortSignal, voice: JobVoice) => Promise<RunOnWorkerResult>;
 
 export type JobOutcome =
   | { state: "done"; jobId: string; result: RunOnWorkerResult }
-  | { state: "running"; jobId: string; elapsedSeconds: number; status: string }
+  | { state: "running"; jobId: string; elapsedSeconds: number; status: string; log: string | null; question: string | null }
   /** The caller's signal ended the wait; the job has been stopped. */
   | { state: "cancelled"; jobId: string };
 
@@ -34,6 +45,11 @@ interface Job {
   startedAt: number;
   /** First non-empty line of the latest progress text. */
   status: string;
+  log: string | null;
+  /** Not read by anybody yet. */
+  question: string | null;
+  /** Ends the wait of the attached call. */
+  readonly interrupt: Set<() => void>;
   result: RunOnWorkerResult | undefined;
   readonly controller: AbortController;
   readonly done: Promise<RunOnWorkerResult>;
@@ -76,6 +92,9 @@ export class WorkerJobs {
       owner,
       startedAt: this.now(),
       status: "starting",
+      log: null,
+      question: null,
+      interrupt: new Set(),
       result: undefined,
       controller,
       listeners,
@@ -88,7 +107,17 @@ export class WorkerJobs {
       if (line) job.status = line.trim().slice(0, 300);
       for (const listener of listeners) listener(text);
     };
-    run(controller.signal, onProgress)
+    const voice: JobVoice = {
+      onProgress,
+      onLog(path) {
+        job.log = path;
+      },
+      onQuestion(text) {
+        job.question = text;
+        for (const end of job.interrupt) end();
+      },
+    };
+    run(controller.signal, voice)
       .catch(
         // A runner is meant never to reject; this keeps the contract if that ever slips.
         (error): RunOnWorkerResult => ({ text: error instanceof Error ? error.message : String(error), isError: true }),
@@ -119,6 +148,9 @@ export class WorkerJobs {
     if (options.onProgress) job.listeners.add(options.onProgress);
     const { promise: ended, resolve } = Promise.withResolvers<"yield" | "cancelled">();
     const timer = setTimeout(() => resolve("yield"), options.yieldMs);
+    const asked = () => resolve("yield");
+    if (job.question) asked();
+    else job.interrupt.add(asked);
     const onAbort = () => resolve("cancelled");
     if (options.signal?.aborted) onAbort();
     else options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -131,9 +163,12 @@ export class WorkerJobs {
       }
       job.orphanTimer = setTimeout(() => job.controller.abort(), this.options.orphanMs ?? ORPHAN_MS);
       job.orphanTimer.unref();
-      return { state: "running", jobId: id, elapsedSeconds: Math.round((this.now() - job.startedAt) / 1000), status: job.status };
+      const { status, log, question } = job;
+      job.question = null;
+      return { state: "running", jobId: id, elapsedSeconds: Math.round((this.now() - job.startedAt) / 1000), status, log, question };
     } finally {
       clearTimeout(timer);
+      job.interrupt.delete(asked);
       options.signal?.removeEventListener("abort", onAbort);
       if (options.onProgress) job.listeners.delete(options.onProgress);
     }
@@ -158,7 +193,8 @@ export function stillRunningText(outcome: Extract<JobOutcome, { state: "running"
   const seconds = outcome.elapsedSeconds % 60;
   const elapsed = minutes > 0 ? `${minutes} min ${seconds} s` : `${seconds} s`;
   return [
-    `The job is still running (${elapsed} so far; last status: ${outcome.status}). It keeps running on the worker and nothing is lost.`,
+    ...(outcome.question ? [outcome.question] : []),
+    `The job is still running (${elapsed} so far; last status: ${outcome.status}). It keeps running on the worker and nothing is lost.${outcome.log ? ` Its output so far is in ${outcome.log}.` : ""}`,
     `Call wait_for_worker_job with {"jobId":"${outcome.jobId}"} to keep waiting; it returns the result as soon as the job ends. Pass "cancel": true to stop it.`,
   ].join("\n");
 }

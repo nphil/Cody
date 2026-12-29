@@ -11,6 +11,7 @@ import { thinkingLevelLabel } from "@/lib/thinking-level-labels";
 import { MarkdownBody } from "./MarkdownBody";
 import { BLOCK_LABEL_STYLE, SubagentTranscript, TEXT_BUTTON_STYLE } from "./SubagentTranscript";
 import { HelperToolClock } from "./ElapsedClock";
+import { LateJobLine } from "./LateJobLine";
 import { SubagentModelSwitch } from "./SubagentModelSwitch";
 import { Dialog, DialogContent, DialogTitle } from "./ui/primitives";
 import { toast } from "./ui/toast";
@@ -18,6 +19,7 @@ import type { SubagentInfo } from "@/hooks/useAgentSession";
 import { isUnsupportedCommandError, parseSubagentProgress, subagentActivityIntent } from "@/lib/subagent-types";
 import type { SubagentActivityEvent, SubagentProgress, SubagentSnapshotLike } from "@/lib/subagent-types";
 import { helperTierNote } from "@/lib/helper-tier";
+import type { LateJobView } from "@/lib/workers/late-jobs";
 import { HelperTierReason } from "./HelperTierReason";
 
 /** Recursive renderer for structured completions: string values keep their
@@ -600,13 +602,15 @@ function HelperNowRunning({ progress }: { progress: SubagentProgress }) {
 /** How often a running child's frames may trigger a refetch (trailing edge). */
 const TRANSCRIPT_REFRESH_MS = 600;
 
-export function SubagentTranscriptDialog({ subagent, sessionId, transcriptVersion, events, liveProgress, onSteer, onClose }: {
+export function SubagentTranscriptDialog({ subagent, sessionId, transcriptVersion, events, liveProgress, lateJobs, onSteer, onClose }: {
   subagent: SubagentInfo | null;
   sessionId: string | null;
   transcriptVersion: number;
   events?: SubagentActivityEvent[];
   /** The roster's newest progress frame for this child (the `subagent` snapshot is frozen at click time). */
   liveProgress?: SubagentProgress;
+  /** The chat's worker jobs that run far longer than usual. */
+  lateJobs?: readonly LateJobView[];
   /** Steers the parent turn (the composer's steer path). Absent when the
    * engine cannot be steered or the parent is idle; the cancel affordance
    * then hides rather than rendering broken. */
@@ -883,6 +887,7 @@ export function SubagentTranscriptDialog({ subagent, sessionId, transcriptVersio
                   />
                 )}
                 {subagentActive && progress?.currentTool && <HelperNowRunning progress={progress} />}
+                {subagentActive && lateJobs?.map((job) => job.agent === subagent.id && <LateJobLine key={job.id} job={job} />)}
                 {recentEvents && (
                   <div
                     aria-live="polite"

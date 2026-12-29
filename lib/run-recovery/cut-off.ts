@@ -1,4 +1,4 @@
-import { asString, isRecord } from "../type-guards";
+import { asNumber, asString, isRecord } from "../type-guards";
 import { readTail } from "./burn-trail";
 
 /**
@@ -8,8 +8,8 @@ import { readTail } from "./burn-trail";
  * omp writes a line when a tool call starts (`tool_execution_start`), one with
  * its result, and for work that goes on in the background a result that names
  * the job (`details.async`), then `job_result` / `async-result` when the job is
- * over. A service has the same pair (`details.service`, `launch-completion`),
- * and a `wait` lists every job that is still going. Whatever has a beginning
+ * over. A service has the same pair (`details.service`, `launch-completion`, or
+ * the answer to the agent that ended it), and a `wait` lists every job that is still going. Whatever has a beginning
  * and no end was cut off. An engine process writes `session_activation` when it
  * opens the chat: nothing from before it can still have been running.
  *
@@ -91,11 +91,15 @@ interface OpenJob extends CutOffItem {
   callId: string;
 }
 
+/** What omp answers an agent that ends a service itself; no entry says so then. */
+const SERVICE_ENDED = /\bStopped ([\w.-]+) \[service\]/g;
+
 /** Reads transcript lines in order and remembers what was still open at `cutAt`. */
 export function cutOffWork(lines: Iterable<string>, cutAt: number): CutOffWork {
-  const calls = new Map<string, CutOffItem>();
+  const calls = new Map<string, CutOffItem & { at: number }>();
   const jobs = new Map<string, OpenJob>();
-  const services = new Set<string>();
+  /** With when the call that started it began: one ended and started again under its name is still going. */
+  const services = new Map<string, number>();
   const read = new Map<string, number>();
   let closing = false;
 
@@ -127,7 +131,7 @@ export function cutOffWork(lines: Iterable<string>, cutAt: number): CutOffWork {
       continue;
     } else if (head.includes('"customType":"tool_execution_start"')) {
       const data = parse(line)?.data;
-      if (isRecord(data)) calls.set(callId, { name: asString(data.toolName) ?? "", what: clip(asString(data.intent)) });
+      if (isRecord(data)) calls.set(callId, { name: asString(data.toolName) ?? "", what: clip(asString(data.intent)), at: Date.parse(asString(data.startedAt) ?? "") || 0 });
     } else if (head.includes('"customType":"job_result"')) {
       for (const job of jobs.values()) if (job.callId === callId) jobs.delete(job.name);
     } else if (head.includes('"customType":"async-result"')) {
@@ -135,10 +139,14 @@ export function cutOffWork(lines: Iterable<string>, cutAt: number): CutOffWork {
       if (isRecord(details)) for (const job of records(details.jobs)) noteJob(job);
     } else if (head.includes('"customType":"launch-completion"')) {
       const details = parse(line)?.details;
-      if (isRecord(details)) for (const service of records(details.daemons)) services.delete(asString(service.key) ?? "");
+      for (const service of isRecord(details) ? records(details.daemons) : []) {
+        const name = asString(service.key) ?? "";
+        if ((asNumber(service.startedAt) ?? Infinity) >= (services.get(name) ?? 0)) services.delete(name);
+      }
     } else if (head.includes('"role":"toolResult"')) {
-      const what = calls.get(callId)?.what ?? null;
+      const { what = null, at = 0 } = calls.get(callId) ?? {};
       calls.delete(callId);
+      if (services.size > 0) for (const [, name] of line.matchAll(SERVICE_ENDED)) services.delete(name);
       // Quotes inside a text are escaped, so these match only the result's own details.
       if (!line.includes('"async":{') && !line.includes('"service":{') && !head.includes('"toolName":"wait"')) continue;
       const message = parse(line)?.message;
@@ -149,7 +157,7 @@ export function cutOffWork(lines: Iterable<string>, cutAt: number): CutOffWork {
       if (isRecord(job) && job.state === "running" && typeof job.jobId === "string") {
         jobs.set(job.jobId, { name: job.jobId, type: asString(job.type) ?? "", what, callId });
       }
-      if (isRecord(service) && typeof service.name === "string") services.add(service.name);
+      if (isRecord(service) && typeof service.name === "string") services.set(service.name, at);
     }
   }
 
@@ -157,8 +165,8 @@ export function cutOffWork(lines: Iterable<string>, cutAt: number): CutOffWork {
   return {
     helpers: open.filter((job) => job.type === "task").map((job) => job.name),
     jobs: open.filter((job) => job.type !== "task").map(({ name, what }) => ({ name, what })),
-    services: [...services],
-    calls: [...calls.values()].filter((call) => call.name !== "ask" && !WAITING_TOOLS.has(call.name)),
+    services: [...services.keys()],
+    calls: [...calls.values()].flatMap(({ name, what }) => (name === "ask" || WAITING_TOOLS.has(name) ? [] : [{ name, what }])),
     asked: [...calls.values()].some((call) => call.name === "ask"),
     read,
   };

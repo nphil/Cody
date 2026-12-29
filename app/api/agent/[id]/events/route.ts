@@ -5,6 +5,7 @@ import { canAccessSession } from "@/lib/auth/session-owners";
 import { engineForSession } from "@/lib/harness/session-engine";
 import { getEngineSession } from "@/lib/harness/engine-sessions";
 import { currentSegmentId } from "@/lib/threads/store";
+import { lateJobsFrame } from "@/lib/workers/chat-notes";
 
 export const dynamic = "force-dynamic";
 
@@ -193,6 +194,7 @@ export async function GET(
         if (replay) {
           for (const frame of session.liveSubagentFrames?.() ?? []) encode(frame);
           for (const frame of session.liveMessageFrames?.() ?? []) encode({ ...frame, replayed: true });
+          encode(lateJobsFrame(session.sessionId));
         }
         // A resume of an older copy opened the newer one (omp 18.13.2+ follows
         // the old file's `continuationOf` link), so this stream, asked for `id`,

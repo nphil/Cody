@@ -2098,7 +2098,9 @@ function CustomMessageView({ message, cwd, onOpenFile, activityDisplayMode }: { 
         ? t("messageView.sessionTransferLabel")
         : message.customType === "btw-inject"
           ? t("messageView.btwInjectLabel")
-          : formatCustomType(message.customType);
+          : message.customType === "cody-worker-job"
+            ? t("messageView.workerJobLabel")
+            : formatCustomType(message.customType);
   const time = formatTime(message.timestamp, locale);
 
 

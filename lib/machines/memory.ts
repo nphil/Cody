@@ -340,31 +340,52 @@ export function isWarm(ledger: MemoryLedger, project: string, machine: string, n
   return at !== undefined && now - at < WARM_MS;
 }
 
-/**
- * How long the job would run on one machine with enough free cores, ms, from
- * the closest runs like it; null when there is none. A run elsewhere is
- * converted with how fast the two machines are, and one that found the
- * project's caches (or not) with what a cold start costs that kind of work.
- */
-export function forecastMs(ledger: MemoryLedger, job: JobIdentity, machine: string, now: number): number | null {
+/** The runs that took a known time: of the very command, of its kind in the project, and of its kind anywhere. */
+function timedRuns(ledger: MemoryLedger, job: JobIdentity, now: number): [DurationRecord[], DurationRecord[], DurationRecord[]] {
   const exact = (ledger.durations[job.key] ?? []).filter((run) => now - run.at < ESTIMATE_MAX_AGE_MS).slice(-DURATION_RUNS);
   const [inProject, anywhere] = kindKeys(job);
   const timed = (key: string) => kindRuns(ledger, key, now).filter((run): run is KindRecord & { ms: number } => run.ms !== null);
-  const runs: DurationRecord[] = [exact, timed(inProject), timed(anywhere)].find((list) => list.length > 0) ?? [];
-  if (runs.length === 0) return null;
+  return [exact, timed(inProject), timed(anywhere)];
+}
+
+/**
+ * How long a run would have taken on `machine`: one from elsewhere is converted
+ * with how fast the two machines are, and one that found the project's caches
+ * (or not) with what a cold start costs that kind of work.
+ */
+function convertTo(ledger: MemoryLedger, job: JobIdentity, machine: string, now: number): (run: DurationRecord) => number {
   const known = Object.values(ledger.speeds);
   const speed = (id: string | undefined) => (id !== undefined ? ledger.speeds[id] : undefined) ?? (known.length > 0 ? median(known) : 1);
   const warm = isWarm(ledger, job.project, machine, now);
   const cold = BUILDS.test(job.kind) ? COLD_BUILD : COLD_OTHER;
+  return (run) => {
+    const converted = run.machine === undefined ? run.ms : (run.ms * speed(machine)) / speed(run.machine);
+    return run.warm === undefined || run.warm === warm ? converted : warm ? converted / cold : converted * cold;
+  };
+}
+
+/**
+ * How long the job would run on one machine with enough free cores, ms, from
+ * the closest runs like it ({@link convertTo}); null when there is none.
+ */
+export function forecastMs(ledger: MemoryLedger, job: JobIdentity, machine: string, now: number): number | null {
+  const runs = timedRuns(ledger, job, now).find((list) => list.length > 0);
+  if (!runs) return null;
   const here = runs.filter((run) => run.machine === machine);
-  return Math.round(
-    median(
-      (here.length > 0 ? here : runs).map((run) => {
-        const converted = run.machine === undefined ? run.ms : (run.ms * speed(machine)) / speed(run.machine);
-        return run.warm === undefined || run.warm === warm ? converted : warm ? converted / cold : converted * cold;
-      }),
-    ),
-  );
+  return Math.round(median((here.length > 0 ? here : runs).map(convertTo(ledger, job, machine, now))));
+}
+
+/**
+ * What is usual for such a job on one machine: its forecast, and the longest of
+ * the runs like it in the project (anywhere, when the project has none). Work
+ * of one kind varies widely, so a job is overdue only beyond both.
+ */
+export function usualRun(ledger: MemoryLedger, job: JobIdentity, machine: string, now: number): { typicalMs: number; longestMs: number } | null {
+  const typicalMs = forecastMs(ledger, job, machine, now);
+  if (typicalMs === null) return null;
+  const [exact, inProject, anywhere] = timedRuns(ledger, job, now);
+  const alike = [...exact, ...inProject];
+  return { typicalMs, longestMs: Math.round(Math.max(typicalMs, ...(alike.length > 0 ? alike : anywhere).map(convertTo(ledger, job, machine, now)))) };
 }
 
 /**

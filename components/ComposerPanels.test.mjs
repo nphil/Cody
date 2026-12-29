@@ -569,3 +569,22 @@ test("the panel header totals cost per helper kind, dearest first, on one ellips
 test("no cost yet means no totals in the header", () => {
   assert.doesNotMatch(tierPanel([{ id: "a", agent: "task", status: "started", index: 0 }]), /data-subagent-tier-totals/);
 });
+
+test("a helper whose worker job runs far longer than usual says so in its chip, and the collapsed header counts it", () => {
+  const minute = 60_000;
+  const now = Date.now();
+  const late = (over) => ({ id: "j-1", agent: "RescueRead", what: "Rescue test", startedAt: now - 70 * minute, quietSince: now - 40 * minute, usualMs: 10 * minute, ...over });
+  const render = (lateJobs, defaultExpanded = true) => renderToStaticMarkup(React.createElement(ComposerPanels, {
+    todoPhases: [],
+    subagents: [{ id: "RescueRead", agent: "task", status: "started", task: "Rescue test", index: 0, source: "live" }, { id: "Other", agent: "task", status: "started", task: "Other work", index: 1, source: "live" }],
+    lateJobs,
+    onSelectSubagent: noop,
+    defaultExpanded,
+  }));
+  const html = render([late(), late({ id: "j-2", agent: null, what: "The chat's own" })]);
+  assert.equal(html.match(/data-late-job/g).length, 1, "beside its helper only");
+  assert.match(html, /Rescue test · 1h 10m · usually 10m · no output for 40m/);
+  assert.match(render([late({ usualMs: null, quietSince: now - minute })]), /Rescue test · 1h 10m</, "only what is known and worth saying");
+  assert.match(render([late()], false), /Worker jobs that run far longer than usual: 1/);
+  assert.doesNotMatch(render([]), /data-late-job|far longer/);
+});

@@ -17,7 +17,7 @@ declare global {
   var __ompSessions: Map<string, EngineSession> | undefined;
 }
 
-const AUTOMATIC = "This is an automatic message from Cody, not from the user.";
+export const AUTOMATIC = "This is an automatic message from Cody, not from the user.";
 const INSTEAD = "Run fewer of them at once (count all your helpers together), or use `run_on_worker`.";
 /** More than this many are not named one by one. */
 const NAMED_MAX = 4;
@@ -60,13 +60,18 @@ export function stoppedNote(command: HeavyCommand, usedBytes: number, limitBytes
   ].join(" ");
 }
 
-/** Hand `text` to the chat that runs in this scratch folder, when it is working. Never throws. */
-export async function tellChat(scratch: string, text: string, now: number): Promise<void> {
-  const session = [...(globalThis.__ompSessions?.values() ?? [])].find((live) => live.scratchDir && path.basename(live.scratchDir) === scratch);
+/** Hand `text` to a chat's main agent at its next step, when it is working and may be written to by Cody. Never throws. */
+export async function tellSession(session: EngineSession | undefined, text: string, clientMessageId: string): Promise<void> {
   if (!session?.isAlive() || !session.isRunning() || interactiveOnlyRefusal(session.sessionId)) return;
   try {
-    await session.send({ type: "prompt", message: text, streamingBehavior: "steer", clientMessageId: `memory-${scratch}-${now}`, timeZone: ownerTimeZone(session.sessionId) });
+    await session.send({ type: "prompt", message: text, streamingBehavior: "steer", clientMessageId, timeZone: ownerTimeZone(session.sessionId) });
   } catch (error) {
-    console.warn(`[memory] could not tell chat ${session.sessionId}:`, error instanceof Error ? error.message : error);
+    console.warn(`[machines] could not tell chat ${session.sessionId}:`, error instanceof Error ? error.message : error);
   }
+}
+
+/** {@link tellSession} for the chat that runs in this scratch folder. */
+export async function tellChat(scratch: string, text: string, now: number): Promise<void> {
+  const session = [...(globalThis.__ompSessions?.values() ?? [])].find((live) => live.scratchDir && path.basename(live.scratchDir) === scratch);
+  await tellSession(session, text, `memory-${scratch}-${now}`);
 }

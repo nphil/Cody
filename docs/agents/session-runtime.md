@@ -543,7 +543,8 @@ reads messages only between tool calls, so this depends on how a tool runs:
 - **Called directly by the model** (an extension tool with `loadMode: "essential"`): its `execute` MUST be made with
   `stepsAside()` from `lib/omp/step-aside.ts`. It looks every 0.4 s whether a message waits (`ctx.hasPendingMessages`), hands
   the running work to `ctx.startAsyncJob` and returns "goes on in the background as <id>"; `wait`, cancel and the job list
-  treat it like a background `bash`. Ending the turn stops the work only while the call still holds it. At omp's
+  treat it like a background `bash`. The work can speak up itself in the same way (`voice.say`: a worker job that seems to
+  hang, workers.md). Ending the turn stops the work only while the call still holds it. At omp's
   running-job limit, or on an omp without background jobs, the call keeps waiting as before.
 - **A host tool** must never be published with `loadMode: "essential"`: omp then calls it directly and nothing can give way.
 

@@ -347,7 +347,8 @@ lib/
   workers/             `run_on_worker`: heavy commands on another machine ("Workers: heavy jobs on other
                        machines"). Nothing here may use `@/`.
     definition.ts      the tool words the agent reads (pure; the omp extension and bin/cody-display-mcp.js repeat them)
-    jobs.ts            start-then-wait registry for engines with a tool-call time limit (wait_for_worker_job)
+    jobs.ts            start-then-wait registry for engines with a tool-call time limit (wait_for_worker_job);
+                       an overdue job's question ends the wait
     disks.ts           the workers' disks: how full, what finished jobs left, and the clear for exactly that;
                        storage-types.ts is its page-safe shape
     access.ts          the CODY_WORKERS_* env an omp engine gets (a scratch-folder capability)
@@ -368,6 +369,10 @@ lib/
                        is told about and its orders, incl. the gate of a machine on call; page-config.ts the saved
                        address and token; job-what.ts a job's short plain name
     pause.ts           time limits that stand still while a machine on call does
+    overdue.ts         is a running job stuck: what is late, when its agent is asked, and the words (pure);
+                       activity.ts reads what its processes do right now, for that question
+    chat-notes.ts      what a chat hears of its jobs besides results: the main agent of a helper's overdue job, the
+                       page of every late one (`cody_late_jobs`); late-jobs.ts its page-safe shape and reader
     fixtures/          the report and orders samples shared with the workers page
     local-shell.mjs    test helper: this machine as a worker
   statistics/          Statistics page server half: scan.ts (usage out of transcript lines), indexer.ts

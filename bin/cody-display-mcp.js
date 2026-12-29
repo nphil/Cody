@@ -406,7 +406,7 @@ async function main() {
       results: z.array(z.string()).optional().describe("Files or directories, relative to `cwd`, to copy back into the workspace when the command finishes, also when it fails (for example [\"dist\", \"target/release/app\"]). Default: none."),
       arch: z.enum(["x86_64", "aarch64"]).optional().describe("Require a worker of this CPU architecture. Set it when the results are programs that must run on this server."),
       tools: z.array(z.string()).optional().describe("Toolchains the worker must have, for example [\"node\", \"rust\", \"zig\"]. Leave it empty unless the job really needs one: a worker without it is skipped."),
-      timeoutSeconds: z.number().optional().describe("Stop the command after this many seconds of running (default 1800, at most 7200)."),
+      timeoutSeconds: z.number().optional().describe("Stop the command after this many seconds of running (default 1800, more where jobs like it take longer; at most 7200)."),
       fallbackLocal: z.boolean().optional().describe("Default true: when no worker can take the job now, run it on this server and say so. false: wait in the queue for a worker (up to 30 minutes) and never run it here."),
     },
   }, async (input, extra) => {

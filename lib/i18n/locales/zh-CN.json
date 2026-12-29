@@ -2742,6 +2742,7 @@
   "messageView.rateMeasured": "引擎实测：{seconds} 秒内输出 {tokens} 个 token",
   "messageView.rateTtft": "首个 token 耗时 {seconds} 秒",
   "messageView.tokensPerSecondEstimate": "~{tps} t/s",
+  "messageView.workerJobLabel": "超时任务",
   "workspace.chat": "侧边栏",
   "sidebarChat.title": "侧边栏",
   "sidebarChat.newChat": "新建聊天",
@@ -4075,5 +4076,8 @@
   "devices.rockchip.classRefused": "除非 {name} 是你在下方允许的受保护分区，否则 Cody 不会写入它。身份数据、idbloader 和引导区没有任何覆盖办法。",
   "devices.rockchip.guardedAllow": "我允许写入 {name}。设备靠它启动；写错可能导致无法开机。",
   "devices.rockchip.eraseHint": "擦除会先保存该分区，然后擦除并读回。它会如实报告擦除后的内容，不预设任何值。",
-  "devices.rockchip.restoreIntro": "把整个备份集写回：先写分区，再写分区表。只会恢复取自这台设备的备份集：会先比对芯片 ID（或记录的备用标识）和磁盘。被覆盖的内容会先保存。idbloader、vendor storage 和安全数据从不写入。"
+  "devices.rockchip.restoreIntro": "把整个备份集写回：先写分区，再写分区表。只会恢复取自这台设备的备份集：会先比对芯片 ID（或记录的备用标识）和磁盘。被覆盖的内容会先保存。idbloader、vendor storage 和安全数据从不写入。",
+  "lateJob.count": "运行时间远超平时的任务：{count}",
+  "lateJob.silent": "{time} 无输出",
+  "lateJob.usually": "通常 {time}"
 }

@@ -17,6 +17,8 @@ export const OVERDUE_AFTER_MS = 4_000;
 export const STALE_AFTER_MS = 15_000;
 export const MAX_ENDED = 100;
 export const MAX_REPORTED_JOBS = 100;
+/** A silence that began this close to the known one is the same one. */
+const SAME_SILENCE_MS = 60_000;
 
 export type JobStage = "waiting" | "starting" | "running";
 export type JobEnd = "ok" | "failed" | "stopped" | "lost";
@@ -36,9 +38,19 @@ export interface PageOrders {
   meters: boolean;
 }
 
+/** A job that takes clearly longer than usual, or prints nothing (overdue.ts). */
+export interface LateJob {
+  /** What is usual on that machine, ms; null when nothing is known. */
+  usualMs: number | null;
+  /** Nothing was printed since then (epoch ms). */
+  quietSince: number;
+}
+
 export interface BoardJob {
   id: string;
   sessionId: string;
+  /** The helper agent it belongs to; null for the chat's main agent. */
+  agent: string | null;
   what: string;
   machine: string | null;
   stage: JobStage;
@@ -49,6 +61,7 @@ export interface BoardJob {
   usualMs: number | null;
   /** It waits for a machine on call to come up. */
   wake: boolean;
+  late: LateJob | null;
 }
 
 export interface BoardEnded {
@@ -60,6 +73,7 @@ export interface BoardEnded {
 export interface OpenJob {
   id: string;
   sessionId: string;
+  agent: string | null;
   /** At most 40 plain characters; never the command line. */
   what: string;
   usualMs: number | null;
@@ -81,6 +95,7 @@ export interface JobTicket {
   waiting(): void;
   wake(on: boolean): void;
   paused(on: boolean): void;
+  late(late: LateJob | null): void;
   /** This run is lost: the page hears so, and the job goes on under a new id. */
   lost(): void;
   /** The job is over. Later calls do nothing. */
@@ -203,7 +218,7 @@ export class PageBoard {
   // ── Jobs ───────────────────────────────────────────────────────────────────
 
   open(hooks: OpenJob): JobTicket {
-    const job: BoardJob = { id: hooks.id, sessionId: hooks.sessionId, what: hooks.what, machine: null, stage: "waiting", paused: false, since: this.now(), started: null, usualMs: hooks.usualMs, wake: false };
+    const job: BoardJob = { id: hooks.id, sessionId: hooks.sessionId, agent: hooks.agent, what: hooks.what, machine: null, stage: "waiting", paused: false, since: this.now(), started: null, usualMs: hooks.usualMs, wake: false, late: null };
     const entry: Entry = { job, hooks };
     this.jobs.set(job.id, entry);
     this.emit("jobs");
@@ -230,6 +245,12 @@ export class PageBoard {
       waiting: () => update({ machine: null, stage: "waiting", started: null, paused: false }),
       wake: (on) => update({ wake: on }),
       paused: (on) => update({ paused: on }),
+      late: (late) => {
+        // Told again only when it says something else: the silence of a job that prints now and then moves all the time.
+        const before = job.late;
+        if (late && before && late.usualMs === before.usualMs && Math.abs(late.quietSince - before.quietSince) < SAME_SILENCE_MS) return;
+        update({ late });
+      },
       lost: () => {
         if (done) return;
         this.jobs.delete(job.id);

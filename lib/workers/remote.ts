@@ -373,6 +373,26 @@ export function buildCleanupCommand(directory: string, workRoot: string): string
   ]);
 }
 
+// ── What a running job does ──────────────────────────────────────────────────
+
+/** Seconds between the two readings of {@link buildActivityCommand}. */
+export const ACTIVITY_SECONDS = 3;
+
+/**
+ * Read a running job's processes twice, {@link ACTIVITY_SECONDS} apart (activity.ts
+ * reads the answer): `@ <uptime>` starts a reading, then two lines a process,
+ * its `/proc` stat line and `> ` with the start of its command line. Found like
+ * {@link REAP_FUNCTION} finds them, by the `CODY_JOB_DIR` each one inherits.
+ */
+export function buildActivityCommand(directory: string): string {
+  const dir = checkedDirectory(directory);
+  return wrap([
+    `f() { read -r u x < /proc/uptime; echo "@ $u"; for e in $(grep -lsF "CODY_JOB_DIR=${dir}" /proc/[0-9]*/environ 2>/dev/null); do p=\${e%/environ}; `
+      + `s=$(cat "$p/stat" 2>/dev/null) && [ -n "$s" ] && echo "$s" && echo "> $(tr '\\000\\n' '  ' < "$p/cmdline" 2>/dev/null | cut -c1-200)"; done; }`,
+    `f; sleep ${ACTIVITY_SECONDS}; f`,
+  ]);
+}
+
 // ── Reading what the job printed ─────────────────────────────────────────────
 
 /** What the worker could tell about a job's memory when it ended. */

@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Activity, Bot, ChevronDown,
-  CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Network, RefreshCw,
+  CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Hourglass, Network, RefreshCw,
   UserRound, Wrench, type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -14,8 +14,10 @@ import { useHelperLimitConfig } from "@/hooks/useHelperLimitConfig";
 import { subagentActivityIntent } from "@/lib/subagent-types";
 import { formatTierTotals, helperTierNote, tierCostTotals } from "@/lib/helper-tier";
 import { thinkingLevelLabel } from "@/lib/thinking-level-labels";
+import type { LateJobView } from "@/lib/workers/late-jobs";
 import { HelperToolClock } from "./ElapsedClock";
 import { HelperTierReason } from "./HelperTierReason";
+import { LateJobLine } from "./LateJobLine";
 import { TodoList } from "./TodoList";
 import { SubagentStatusIcon } from "./SubagentStatusIcon";
 import { GoalPanel, type FallbackGoal, type GoalAutoContinueControl } from "./GoalPanel";
@@ -27,6 +29,8 @@ const SUBAGENT_STATE_KEYS: Record<SubagentInfo["status"], string> = {
   failed: "chatWindow.subagentState.failed",
   aborted: "chatWindow.subagentState.aborted",
 };
+
+const NO_LATE_JOBS: readonly LateJobView[] = [];
 
 /** A helper's command shows a running clock once it has run this long (the roster would otherwise churn every second). */
 const HELPER_CLOCK_AFTER_MS = 8_000;
@@ -183,8 +187,9 @@ const CHIP_MOTION_CSS = `
 }
 `;
 
-function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false }: {
+function SubagentsPanel({ subagents, lateJobs, onSelectSubagent, defaultExpanded = false }: {
   subagents: SubagentInfo[];
+  lateJobs: readonly LateJobView[];
   onSelectSubagent: (subagent: SubagentInfo) => void;
   /** Initial expansion (default: collapsed — the header still shows the live summary). */
   defaultExpanded?: boolean;
@@ -206,6 +211,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false }
   const visibleSubagents = selectVisibleSubagents(subagents, showAll);
   const truncatable = subagents.length > MAX_VISIBLE_SUBAGENTS;
   const tierTotals = tierCostTotals(subagents);
+  const lateCount = lateJobs.filter((job) => subagents.some((subagent) => subagent.id === job.agent)).length;
 
   return (
     <section
@@ -244,6 +250,9 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false }
           aria-label={t("chatWindow.subagentSummary", { running: runningCount, total: subagents.length })}
           title={t("chatWindow.subagentSummary", { running: runningCount, total: subagents.length })}
         >
+          {lateCount > 0 && (
+            <SubagentMetric icon={Hourglass} label={t("lateJob.count", { count: lateCount })} warn>{lateCount}</SubagentMetric>
+          )}
           <span>{runningCount}/{subagents.length}</span>
         </span>
         <ChevronDown
@@ -318,6 +327,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false }
                 </span>
                 <HelperTierReason note={helperTierNote(subagent)} />
                 <SubagentActivityLine subagent={subagent} helperConfig={helperConfig} />
+                {lateJobs.map((job) => job.agent === subagent.id && <LateJobLine key={job.id} job={job} />)}
               </button>
             );
           })}
@@ -350,13 +360,15 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false }
  * goal opens itself when it needs a decision); the headers always show live
  * progress / running-summary over the full roster, even while the chip list is
  * truncated. */
-export function ComposerPanels({ todoPhases, planOverlay = null, subagents, onSelectSubagent, defaultExpanded = false, goal = null, fallbackGoal = null, goalBusy = null, onGoalOp, onGoalDismiss, goalAutoContinue = null, engineName }: {
+export function ComposerPanels({ todoPhases, planOverlay = null, subagents, lateJobs = NO_LATE_JOBS, onSelectSubagent, defaultExpanded = false, goal = null, fallbackGoal = null, goalBusy = null, onGoalOp, onGoalDismiss, goalAutoContinue = null, engineName }: {
   todoPhases: TodoPhase[];
   /** Plan-keeper overlay: subtasks, which tasks the keeper checked off,
    * short labels and summaries of finished work. Absent/null renders the
    * bare plan. */
   planOverlay?: PlanOverlay | null;
   subagents: SubagentInfo[];
+  /** The chat's worker jobs that run far longer than usual. */
+  lateJobs?: readonly LateJobView[];
   onSelectSubagent: (subagent: SubagentInfo) => void;
   /** Initial expansion of both panels (default: collapsed). */
   defaultExpanded?: boolean;
@@ -377,7 +389,7 @@ export function ComposerPanels({ todoPhases, planOverlay = null, subagents, onSe
     <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
       <GoalPanel goal={goal} fallback={note} busy={goalBusy} onOp={onGoalOp} onDismiss={onGoalDismiss} autoContinue={goalAutoContinue} engineName={engineName} />
       <TodoList phases={todoPhases} overlay={planOverlay} collapsible defaultExpanded={defaultExpanded} />
-      <SubagentsPanel subagents={subagents} onSelectSubagent={onSelectSubagent} defaultExpanded={defaultExpanded} />
+      <SubagentsPanel subagents={subagents} lateJobs={lateJobs} onSelectSubagent={onSelectSubagent} defaultExpanded={defaultExpanded} />
     </div>
   );
 }

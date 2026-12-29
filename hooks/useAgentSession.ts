@@ -157,6 +157,7 @@ import {
   type WindowContext,
 } from "@/lib/chat-history-window";
 import { captureTranscriptAnchor, restoreTranscriptAnchor, type TranscriptAnchor } from "@/lib/transcript-anchor";
+import { readLateJobs, type LateJobView } from "@/lib/workers/late-jobs";
 import {
   activityFromProgressChange,
   isUnsupportedCommandError,
@@ -1525,6 +1526,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   ));
   const [resumeLedger, setResumeLedger] = useState<{ sessionId: string; unknownIds: string[] } | null>(null);
   const [subagents, setSubagents] = useState<SubagentInfo[]>([]);
+  /** Worker jobs of this chat that run far longer than usual; the server sends the whole list whenever it changes. */
+  const [lateJobs, setLateJobs] = useState<LateJobView[]>([]);
   const subagentsRef = useRef<SubagentInfo[]>(subagents);
   subagentsRef.current = subagents;
   const [subagentEvents, setSubagentEvents] = useState<Record<string, SubagentActivityEvent[]>>({});
@@ -4999,6 +5002,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         mergeSubagents([info]);
         break;
       }
+      case "cody_late_jobs": {
+        const jobs = readLateJobs(event, Date.now());
+        setLateJobs((prev) => (prev.length === 0 && jobs.length === 0 ? prev : jobs));
+        break;
+      }
       case "host_tool_call": {
         // The wrapper only forwards REGISTERED host tools (see rpc-manager),
         // so a frame here is always one this UI can answer.
@@ -7196,7 +7204,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     modelRecovery, recoverModel,
     // Side questions (omp's `/btw`): topics, live answers and the ways to ask.
     sideQuestions,
-    subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases, planOverlay,
+    subagents, lateJobs, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases, planOverlay,
     activeGoal, activePlan,
     goal, goalBusy, runGoalOp, dismissGoal, kickGoal,
     localOnly,

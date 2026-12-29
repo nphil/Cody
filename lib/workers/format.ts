@@ -18,6 +18,11 @@ export function formatDuration(ms: number): string {
   return `${hours} h ${String(minutes % 60).padStart(2, "0")} min`;
 }
 
+/** A share of one whole as `45%`; of one core, two and a half cores are `250%`. */
+export function formatPercent(share: number): string {
+  return `${Math.round(Math.max(0, share) * 100)}%`;
+}
+
 /** `812 B`, `4.1 KB`, `45 MB`, `1.2 GB` (powers of 1024, one decimal under 10). */
 export function formatBytes(bytes: number): string {
   const value = Math.max(0, bytes);

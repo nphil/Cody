@@ -5,6 +5,7 @@ import { findRpcSessionByScratch, getRpcSession } from "@/lib/rpc-manager";
 import { isRecord } from "@/lib/type-guards";
 import { scratchKeyOf } from "@/lib/workers/access";
 import { RUN_ON_WORKER_NAME, WAIT_FOR_WORKER_JOB_NAME } from "@/lib/workers/definition";
+import { tellMainAgent } from "@/lib/workers/chat-notes";
 import { startJobCall, waitJobCall, workerJobs } from "@/lib/workers/jobs";
 import { runOnWorker } from "@/lib/workers/tool";
 
@@ -15,6 +16,7 @@ const MAX_INTERNAL_WORKERS_BODY_BYTES = 256 * 1024;
 /** A quiet job (a long compile) must not look like a dead connection to a proxy or the bridge. */
 const HEARTBEAT_MS = 15_000;
 const NO_STORE = { "Cache-Control": "no-store" };
+const AGENT_NAME = /^[\w.-]{1,64}$/;
 /** The longest a call may be asked to wait before it answers "still running". */
 const MAX_YIELD_SECONDS = 600;
 
@@ -28,6 +30,8 @@ function invalidResponse(error: string, status = 400) {
  * The answer is application/x-ndjson, one JSON object per line:
  *   {"type":"progress","text":"..."}   the first non-empty line of text is a one-line status
  *   {"type":"heartbeat"}               keeps the connection alive while nothing else is said; ignore it
+ *   {"type":"log","path":"..."}        a run started; its whole output grows in this file on the server
+ *   {"type":"question","text":"..."}   the job is overdue and may hang: the agent that started it should read this now
  *   {"type":"result","text":"...","isError":false}   last line, then the stream closes
  * Anything refused before the job starts is a plain JSON {error} with a status code.
  */
@@ -77,6 +81,8 @@ export async function POST(request: Request) {
   const scratchDir = session.scratchDir ?? null;
   const sessionId = scratchKey ? session.sessionId : capability.sid;
   const toolArgs: Record<string, unknown> = isRecord(body.arguments) ? body.arguments : {};
+  /** The helper that made the call, as omp names it: only shown and named, never trusted for anything. */
+  const agent = typeof body.agent === "string" && AGENT_NAME.test(body.agent) ? body.agent : undefined;
 
   // Stopped when the bridge hangs up (the agent cancelled the call) as well as when the request itself aborts.
   const stop = new AbortController();
@@ -97,10 +103,16 @@ export async function POST(request: Request) {
       };
       heartbeat = setInterval(() => send({ type: "heartbeat" }), HEARTBEAT_MS);
       const onProgress = (text: string) => send({ type: "progress", text });
+      const onLog = (path: string) => send({ type: "log", path });
+      const onQuestion = (text: string, times: number) => {
+        send({ type: "question", text });
+        // A helper that lets it run on may be right, but by now the agent that waits for the helper should know as well.
+        if (agent && times > 1) void tellMainAgent(sessionId, agent, text);
+      };
       const run: Promise<{ text: string; isError: boolean }> = yieldMs === undefined
-        ? runOnWorker(toolArgs, { cwd, sessionId, scratchDir, signal, onProgress })
+        ? runOnWorker(toolArgs, { cwd, sessionId, scratchDir, signal, onProgress, onLog, onQuestion, ...(agent ? { agent } : {}) })
         : body.tool === RUN_ON_WORKER_NAME
-          ? startJobCall(workerJobs, { owner: sessionId, yieldMs, signal, onProgress }, (jobSignal, jobProgress) => runOnWorker(toolArgs, { cwd, sessionId, scratchDir, signal: jobSignal, onProgress: jobProgress }))
+          ? startJobCall(workerJobs, { owner: sessionId, yieldMs, signal, onProgress }, (jobSignal, voice) => runOnWorker(toolArgs, { cwd, sessionId, scratchDir, signal: jobSignal, ...voice }))
           : waitJobCall(workerJobs, { owner: sessionId, yieldMs, signal, onProgress }, typeof toolArgs.jobId === "string" ? toolArgs.jobId : "", toolArgs.cancel === true);
       void run.then(
         (result) => send({ type: "result", text: result.text, isError: result.isError }),

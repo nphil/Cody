@@ -1,11 +1,12 @@
 import { localSpareMB } from "../machines/memory";
-import { countJobStart, jobForecastMs, jobNeedMB, jobUsualMs, recordJobEnd, recordJobRun } from "../machines/memory-store";
+import { countJobStart, jobForecastMs, jobNeedMB, jobUsualMs, jobUsualRun, recordJobEnd, recordJobRun } from "../machines/memory-store";
 import { readLocalMemory } from "../machines/memory-watch";
 import { normalizeWorkerArch, WORKER_TOOL_PATTERN } from "../machines/types";
 import type { WorkerArch } from "../machines/types";
 import { isRecord } from "../type-guards";
 import { workerScheduler } from "./live";
 import { localFits, runLocalCommand } from "./local";
+import { startLateJobs } from "./chat-notes";
 import { pageBoard } from "./page-board";
 import { describeWorkers } from "./list";
 import { MAX_COMMAND_BYTES } from "./remote";
@@ -32,6 +33,12 @@ export interface RunOnWorkerContext {
   signal?: AbortSignal;
   /** Called with the job's progress as it runs. The FIRST non-empty line is a one-line status; the rest is the latest output. */
   onProgress?: (text: string) => void;
+  /** The helper agent that made the call; absent for the chat's main agent. */
+  agent?: string;
+  /** Called with the file a run writes its whole output to, when it starts. */
+  onLog?: (path: string) => void;
+  /** Called when the job is overdue and may hang, with what its agent should read; `times` counts from 1. */
+  onQuestion?: (text: string, times: number) => void;
 }
 
 export interface RunOnWorkerResult {
@@ -80,8 +87,9 @@ function readTools(raw: unknown): Parsed<string[]> {
   return { ok: true, value: [...tools] };
 }
 
-function readTimeout(raw: unknown): Parsed<number> {
-  if (raw === undefined || raw === null || raw === "") return { ok: true, value: DEFAULT_TIMEOUT_SECONDS };
+/** Null: the agent set none. */
+function readTimeout(raw: unknown): Parsed<number | null> {
+  if (raw === undefined || raw === null || raw === "") return { ok: true, value: null };
   const seconds = typeof raw === "string" ? Number(raw) : raw;
   if (typeof seconds !== "number" || !Number.isFinite(seconds)) return fail("timeoutSeconds must be a number of seconds.");
   return { ok: true, value: Math.min(MAX_TIMEOUT_SECONDS, Math.max(1, Math.round(seconds))) };
@@ -138,7 +146,8 @@ export function parseRunOnWorkerArgs(raw: unknown): Parsed<JobRequest> {
       results: results.value,
       arch,
       tools: tools.value,
-      timeoutMs: timeout.value * 1000,
+      timeoutMs: (timeout.value ?? DEFAULT_TIMEOUT_SECONDS) * 1000,
+      ...(timeout.value === null ? { usualLimit: true } : {}),
       fallbackLocal: fallbackLocal.value,
       ...(typeof raw.i === "string" && raw.i.trim() ? { intent: raw.i } : {}),
     },
@@ -162,6 +171,7 @@ function liveDeps(): JobDeps {
       localSpareMB: () => localSpareMB(readLocalMemory()),
       usualMs: jobUsualMs,
       forecastMs: jobForecastMs,
+      usualRun: jobUsualRun,
       recordEnd: recordJobEnd,
     },
     page: pageBoard(),
@@ -178,6 +188,7 @@ export async function runOnWorker(rawArgs: unknown, ctx: RunOnWorkerContext): Pr
     if (isRecord(rawArgs) && (rawArgs.command === undefined || rawArgs.command === null)) return { text: describeWorkers(), isError: false };
     const parsed = parseRunOnWorkerArgs(rawArgs);
     if (!parsed.ok) return { text: parsed.message, isError: true };
+    startLateJobs();
     return await runWorkerJob(parsed.value, ctx, liveDeps());
   } catch (error) {
     return { text: `run_on_worker failed: ${error instanceof Error ? error.message : String(error)}`, isError: true };

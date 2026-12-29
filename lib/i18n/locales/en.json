@@ -2742,6 +2742,7 @@
   "messageView.rateMeasured": "{tokens} output tokens in {seconds}s, measured by the engine",
   "messageView.rateTtft": "{seconds}s to first token",
   "messageView.tokensPerSecondEstimate": "~{tps} t/s",
+  "messageView.workerJobLabel": "Overdue job",
   "workspace.chat": "Side Bar",
   "sidebarChat.title": "Side Bar",
   "sidebarChat.newChat": "New chat",
@@ -4075,5 +4076,8 @@
   "devices.rockchip.classRefused": "Cody never writes {name} unless it is a guarded partition you allow below. Identity data, the idbloader and boot areas have no override.",
   "devices.rockchip.guardedAllow": "I allow writing {name}. The unit boots through it; a bad write can stop it starting.",
   "devices.rockchip.eraseHint": "An erase saves the partition first, then erases it and reads it back. It reports what the partition holds afterwards and assumes no value.",
-  "devices.rockchip.restoreIntro": "Writes a whole backup set back: the partitions first, then the partition tables. It only restores a set taken from this very unit: the chip ID (or the recorded fallback identity) and the disk are compared first. What it overwrites is saved first. The idbloader, vendor storage and security data are never written."
+  "devices.rockchip.restoreIntro": "Writes a whole backup set back: the partitions first, then the partition tables. It only restores a set taken from this very unit: the chip ID (or the recorded fallback identity) and the disk are compared first. What it overwrites is saved first. The idbloader, vendor storage and security data are never written.",
+  "lateJob.count": "Worker jobs that run far longer than usual: {count}",
+  "lateJob.silent": "no output for {time}",
+  "lateJob.usually": "usually {time}"
 }

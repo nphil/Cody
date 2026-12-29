@@ -4,13 +4,16 @@ import * as path from "node:path";
 import { ensureSessionScratch } from "../disk/scratch";
 import { estimateKey, type JobIdentity, gigabytes, killedForMemory } from "../machines/memory";
 import type { WorkerArch } from "../machines/types";
+import { readActivity } from "./activity";
 import { DEFAULT_EXECUTE_TIMING, executeOnWorker, type ExecuteTiming } from "./execute";
 import { toolPaths } from "./commands";
+import { MAX_TIMEOUT_SECONDS } from "./definition";
 import { checkResultPaths, findOutsideDirs, listTreeFiles, relativeToCwd, resolveTree, type FileList, type OutsideDirs, type Tree } from "./files";
 import { describeReason, formatBytes, formatCount, formatDuration, lastLines } from "./format";
 import { jobKind, jobWhat } from "./job-what";
 import type { LocalFit, LocalRunOptions, LocalRunResult } from "./local";
 import { OutputSink, TAIL_LINES } from "./output";
+import { isLate, lateSuffix, questionText, shouldAsk, type JobActivity, type Usual } from "./overdue";
 import type { JobEnd, JobTicket, MachineGate, PageBoard } from "./page-board";
 import { Progress } from "./progress";
 import { buildCleanupCommand, buildExecCommand, jobDirectory, mountableExternal, newJobId, newToken, type ExecMap } from "./remote";
@@ -37,6 +40,10 @@ import type { WorkerMachine } from "./types";
  * ever reported as success. What each run needed is remembered, so the next
  * run of the same command goes where that much memory is free.
  *
+ * While it runs it is watched (overdue.ts): one that takes far longer than jobs
+ * like it and prints nothing is asked about, and the agent that started it
+ * reads that at once instead of the result two hours later.
+ *
  * Every job is on the workers page's board (page-board.ts) from its first
  * moment to its end; the page's stop ends it as cancelling the call would. On a
  * machine on call, the job's time and silence limits stand still while the page
@@ -46,6 +53,10 @@ import type { WorkerMachine } from "./types";
 
 /** The result shows at most this much output; the file has all of it. */
 const MAX_TAIL_BYTES = 48 * 1024;
+/** The usual time limit grows to this many times what the job is expected to take on its machine. */
+const LIMIT_ROOM = 1.5;
+/** A question about the job quotes at most this much of its last line. */
+const QUOTED_CHARS = 160;
 
 export interface JobRequest {
   command: string;
@@ -59,6 +70,8 @@ export interface JobRequest {
   tools: string[];
   /** Stop the command after it has run this long. */
   timeoutMs: number;
+  /** The agent set no limit, so `timeoutMs` is the usual one. */
+  usualLimit?: boolean;
   fallbackLocal: boolean;
   /** The agent's own short words for the call, when the harness passed them on. */
   intent?: string;
@@ -71,6 +84,12 @@ export interface JobContext {
   scratchDir?: string | null;
   signal?: AbortSignal;
   onProgress?: (text: string) => void;
+  /** The helper agent that made the call; absent for the chat's main agent. */
+  agent?: string;
+  /** A run started and writes its whole output here from now on. */
+  onLog?: (path: string) => void;
+  /** The job is overdue: what its agent should read now, and how many times it was asked. */
+  onQuestion?: (text: string, times: number) => void;
 }
 
 export interface JobResult {
@@ -84,9 +103,11 @@ export interface JobTiming extends ExecuteTiming {
   stallMs: number;
   /** The cleanup of a job directory gets this long. */
   cleanupTimeoutMs: number;
+  /** How often a running job is looked at for being overdue. */
+  watchMs: number;
 }
 
-export const DEFAULT_JOB_TIMING: JobTiming = { ...DEFAULT_EXECUTE_TIMING, stallMs: DEFAULT_STALL_MS, cleanupTimeoutMs: 45_000 };
+export const DEFAULT_JOB_TIMING: JobTiming = { ...DEFAULT_EXECUTE_TIMING, stallMs: DEFAULT_STALL_MS, cleanupTimeoutMs: 45_000, watchMs: 30_000 };
 
 /** Everything the job touches outside itself, so a test can put a fake in each place. */
 export interface JobDeps {
@@ -120,6 +141,8 @@ export interface JobMemoryDeps {
   usualMs?(key: string): number | null;
   /** How long the job would run on a machine with cores free for it, ms; null when nothing like it ran lately. */
   forecastMs?(job: JobIdentity, machine: string): number | null;
+  /** How long such jobs take there, typically and at most; null when nothing like it ran lately. */
+  usualRun?(job: JobIdentity, machine: string): Usual | null;
   /** A run ended by itself: how long it took when it succeeded (time the machine stood still left out), and what it needed. */
   recordEnd?(job: JobIdentity, run: { machine: string; ms: number | null; bytes: number | null }): void;
 }
@@ -144,6 +167,19 @@ interface Copied {
   ms: number;
   files: number;
   bytes: number;
+}
+
+/** One run being watched for taking too long. */
+interface Watched {
+  machine: string;
+  where: string;
+  limitMs: number;
+  sink: OutputSink;
+  /** How long it has run, the time the machine stood still left out. */
+  ran(): number;
+  /** The machine stands still, so nothing can be read there. */
+  paused?(): boolean;
+  look?(signal: AbortSignal): Promise<JobActivity | null>;
 }
 
 const MIB = 1024 * 1024;
@@ -230,6 +266,7 @@ class JobRun {
     this.ticket = deps.page?.open({
       id: this.jobId,
       sessionId: ctx.sessionId,
+      agent: ctx.agent ?? null,
       what: jobWhat(request.command, request.intent),
       usualMs: this.usualMs,
       stop: () => this.stopper.abort(),
@@ -270,7 +307,60 @@ class JobRun {
     const suffix = this.runs > 1 ? `-${this.runs}` : "";
     const sink = new OutputSink({ logPath: path.join(this.logDirectory(), `${this.jobId}${suffix}.log`) });
     this.sink = sink;
+    if (sink.hasLog && sink.logPath) this.ctx.onLog?.(sink.logPath);
     return sink;
+  }
+
+  /**
+   * Watch a run that has started: `suffix` is what its status line adds while it
+   * is late, `printed` is called for every piece of output, `stop` when it ended.
+   */
+  private watch(run: Watched): { printed(): void; suffix(): string; stop(): void } {
+    const usual = this.deps.memory?.usualRun?.(this.identity, run.machine) ?? null;
+    const stopped = new AbortController();
+    let printedAt = 0;
+    let askedAtMs: number | null = null;
+    let times = 0;
+    const now = () => {
+      const ranMs = run.ran();
+      return { ranMs, quietMs: ranMs - printedAt, usual, askedAtMs };
+    };
+    const ask = async () => {
+      askedAtMs = run.ran();
+      const nth = (times += 1);
+      const activity = (await run.look?.(stopped.signal)) ?? null;
+      if (stopped.signal.aborted) return;
+      const lastLine = run.sink.tail(20).findLast((line) => line.trim())?.trim().slice(0, QUOTED_CHARS) ?? null;
+      this.ctx.onQuestion?.(questionText({ ...now(), where: run.where, limitMs: run.limitMs, lines: run.sink.lineCount, lastLine, logPath: run.sink.hasLog ? run.sink.logPath : null, activity }), nth);
+    };
+    const timer = setInterval(() => {
+      if (run.paused?.()) return;
+      const job = now();
+      this.ticket?.late(isLate(job) ? { usualMs: usual?.typicalMs ?? null, quietSince: this.deps.now() - job.quietMs } : null);
+      if (this.ctx.onQuestion && shouldAsk(job)) void ask();
+    }, this.deps.timing.watchMs);
+    timer.unref();
+    return {
+      printed: () => {
+        printedAt = run.ran();
+      },
+      suffix: () => lateSuffix(now()),
+      stop: () => {
+        clearInterval(timer);
+        stopped.abort();
+        this.ticket?.late(null);
+      },
+    };
+  }
+
+  /**
+   * The time limit on the machine it got. The usual 30 minutes once ended an
+   * iPhone build that Cody itself had expected to take an hour where it sent
+   * it. A limit the agent chose stays: it is often its guard against hanging.
+   */
+  private limitFor(expectedMs: number | undefined): number {
+    const { timeoutMs, usualLimit } = this.request;
+    return usualLimit && expectedMs !== undefined ? Math.max(timeoutMs, Math.min(Math.round(LIMIT_ROOM * expectedMs), MAX_TIMEOUT_SECONDS * 1000)) : timeoutMs;
   }
 
   async run(): Promise<JobResult> {
@@ -435,6 +525,8 @@ class JobRun {
     let pausedBefore = 0;
     /** How long it has run, the time the machine stood still left out. */
     const ran = () => deps.now() - runStartedAt - ((gate?.pausedMs() ?? 0) - pausedBefore);
+    const limitMs = this.limitFor(acquired.expected?.ms);
+    let watch: ReturnType<JobRun["watch"]> | undefined;
     const execution = await executeOnWorker({
       shell: deps.shell,
       destination: machine.destination,
@@ -449,7 +541,7 @@ class JobRun {
         needs: this.needs,
       }),
       token,
-      timeoutMs: request.timeoutMs,
+      timeoutMs: limitMs,
       signal: this.signal,
       ...(gate ? { pause: gate, lost: gate.lost, patient: true } : {}),
       timing: deps.timing,
@@ -457,14 +549,25 @@ class JobRun {
         runStartedAt = deps.now();
         pausedBefore = gate?.pausedMs() ?? 0;
         this.ticket?.running();
-        this.say(() => `Running on ${label} · ${formatDuration(ran())}`);
+        const running = (watch = this.watch({
+          machine: machine.id,
+          where: name,
+          limitMs,
+          sink,
+          ran,
+          look: (signal) => readActivity(deps.shell, machine.destination, directory, { signal, ...(gate ? { patient: true } : {}) }),
+          ...(gate ? { paused: () => gate.paused() } : {}),
+        }));
+        this.say(() => `Running on ${label} · ${formatDuration(ran())}${running.suffix()}`);
       },
       onOutput: (text) => {
         if (head.length < 4096) head += text;
         sink.write(text);
+        watch?.printed();
         this.progress.poke();
       },
     });
+    watch?.stop();
     sink.end();
     const ranMs = ran();
     const refused = map ? NOT_MAPPED.exec(head) : null;
@@ -490,11 +593,12 @@ class JobRun {
     }
     if (execution.kind === "timeout") {
       const ended = execution.code === null ? "" : ` It ended with exit code ${execution.code}.`;
+      const raised = limitMs > request.timeoutMs ? `, more than usual because jobs like it were expected to take ${formatDuration(acquired.expected?.ms ?? 0)} there` : "";
       return {
         kind: "done",
         build: () =>
           this.compose(
-            `Stopped after ${formatDuration(ranMs)}: the command was still running when its time limit (${Math.round(request.timeoutMs / 1000)} s) ran out, so Cody ended it on ${name}.${ended} No result files were copied back.`,
+            `Stopped after ${formatDuration(ranMs)}: the command was still running when its time limit (${Math.round(limitMs / 1000)} s${raised}) ran out, so Cody ended it on ${name}.${ended} No result files were copied back.`,
             true,
             [...this.outsideLines, this.timingLine(acquired.waitedMs, copied, ranMs, null)],
             sink,
@@ -657,7 +761,8 @@ class JobRun {
     const runStartedAt = deps.now();
     deps.memory?.countJob("local");
     this.ticket?.running();
-    this.say(() => `Running on this server · ${this.elapsed(runStartedAt)}`);
+    const watch = this.watch({ machine: "local", where: "this server", limitMs: request.timeoutMs, sink, ran: () => deps.now() - runStartedAt });
+    this.say(() => `Running on this server · ${this.elapsed(runStartedAt)}${watch.suffix()}`);
     const outcome = await deps.runLocal({
       command: request.command,
       cwd: tree.cwd,
@@ -666,9 +771,11 @@ class JobRun {
       signal: this.signal,
       onOutput: (text) => {
         sink.write(text);
+        watch.printed();
         this.progress.poke();
       },
     });
+    watch.stop();
     sink.end();
     const ranMs = deps.now() - runStartedAt;
     const where = `this server instead of a worker (${why})`;

@@ -48,7 +48,8 @@ import type { PlacementRequest, ProbeOutcome, Refusal, WorkerCandidate, WorkerLo
  * instead of being started where it would run out of memory.
  *
  * A busy server is the last choice also for the worker beside Cody: a job waits
- * up to {@link HOST_BUSY_WAIT_MS} for a place on another machine that is full now.
+ * up to {@link HOST_BUSY_WAIT_MS} for a place on another machine that is full now
+ * (a short one {@link SHORT_WAIT_MS}).
  */
 
 /** At most this many jobs wait at once; the next one is told to try later. */
@@ -73,6 +74,9 @@ export const TIGHT_WAIT_MS = 4 * 60_000;
 export const TIGHT_MAX_WAIT_MS = 25 * 60_000;
 /** While this server's own machine is busy, a job waits at most this long for another one before it runs here or on the worker beside Cody. */
 export const HOST_BUSY_WAIT_MS = 5 * 60_000;
+/** ... but one known to run for no longer than {@link SHORT_RUN_MS} only this long: it is over before it could slow anybody, and 5 minutes for 15 seconds of work were the rule on a full day. */
+export const SHORT_WAIT_MS = 30_000;
+export const SHORT_RUN_MS = 60_000;
 /** Memory a job of unknown size is taken to need, MB. */
 export const UNKNOWN_NEED_MB = 1024;
 /** A job that has waited this long no longer steps back for other chats. */
@@ -424,6 +428,7 @@ export class WorkerScheduler {
       };
       /** This server's own machine is busy: a job here would slow every chat. */
       const hostBusy = candidates.some(lastResort);
+      const busyWaitMs = candidates.some((candidate) => lastResort(candidate) && (request.runMs?.(candidate.id) ?? Infinity) <= SHORT_RUN_MS) ? SHORT_WAIT_MS : HOST_BUSY_WAIT_MS;
 
       let why: string;
       const machine = placement.kind === "placed" ? machines.find((candidate) => candidate.id === placement.id) : undefined;
@@ -436,7 +441,7 @@ export class WorkerScheduler {
         const later = placement.tight && request.needMB && waitedMs < (placement.roomNow ? TIGHT_WAIT_MS : TIGHT_MAX_WAIT_MS)
           ? candidates.find((candidate) => candidate.running > 0 && candidate.healthy && (candidate.onCall === undefined || candidate.onCall === "ready") && couldTake(candidate, wanted))
           : undefined;
-        const other = candidates.some((candidate) => candidate.id === placement.id && lastResort(candidate)) && waitedMs < HOST_BUSY_WAIT_MS
+        const other = candidates.some((candidate) => candidate.id === placement.id && lastResort(candidate)) && waitedMs < busyWaitMs
           ? candidates.find((candidate) => !lastResort(candidate) && candidate.running > 0 && candidate.healthy && (candidate.onCall === undefined || candidate.onCall === "ready") && couldTake(candidate, wanted))
           : undefined;
         if (!later && !other) {
@@ -466,7 +471,7 @@ export class WorkerScheduler {
             if (goLocal(why)) continue;
           } else {
             const strain = localStrain(local) ?? (hostBusy ? "this server is busy" : null);
-            const patience = hostBusy ? HOST_BUSY_WAIT_MS : LOCAL_WAIT_MS;
+            const patience = hostBusy ? busyWaitMs : LOCAL_WAIT_MS;
             if (!strain) {
               if (goLocal(why)) continue;
             } else if (waitedMs >= patience) {

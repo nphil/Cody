@@ -660,7 +660,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
     agentPhase, liveToolOutput, streamDegraded, streamAlert, dismissStreamAlert, retryEventStream, modelRecovery, recoverModel, activeGoal, activePlan,
     sideQuestions,
     goal, goalBusy, runGoalOp, dismissGoal, kickGoal,
-    subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases, planOverlay,
+    subagents, lateJobs, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases, planOverlay,
     isNew,
     sessionIdRef, messagesEndRef, scrollContainerRef, followingRef, readerAnchorRef, readerHoldsTail,
     handleSend, handleAbort, handleFork, handleForkHere, handleNavigate, handleModelChange, selectSmartModel,
@@ -1352,6 +1352,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
         transcriptVersion={selectedSubagent ? (subagentTranscriptVersions[selectedSubagent.id] ?? 0) : 0}
         events={selectedSubagent ? (subagentEvents[selectedSubagent.id] ?? []) : undefined}
         liveProgress={selectedSubagent ? subagents.find((entry) => entry.id === selectedSubagent.id)?.progress : undefined}
+        lateJobs={lateJobs}
         onSteer={steerWhileRunning}
         onClose={() => setSelectedSubagent(null)}
       />
@@ -1636,6 +1637,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
               todoPhases={todoPhases}
               planOverlay={planOverlay}
               subagents={subagentsCapable ? subagents : []}
+              lateJobs={lateJobs}
               onSelectSubagent={setSelectedSubagent}
               goal={goal}
               fallbackGoal={activeGoal}

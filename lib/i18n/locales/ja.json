@@ -2742,6 +2742,7 @@
   "messageView.rateMeasured": "エンジン計測: {seconds}秒で出力 {tokens} トークン",
   "messageView.rateTtft": "最初のトークンまで {seconds}秒",
   "messageView.tokensPerSecondEstimate": "~{tps} t/s",
+  "messageView.workerJobLabel": "時間超過のジョブ",
   "workspace.chat": "サイドバー",
   "sidebarChat.title": "サイドバー",
   "sidebarChat.newChat": "新しいチャット",
@@ -4075,5 +4076,8 @@
   "devices.rockchip.classRefused": "{name} は、下で許可する保護対象パーティションでない限り、Cody は書き込みません。識別データ、idbloader、ブート領域に上書きの手段はありません。",
   "devices.rockchip.guardedAllow": "{name} への書き込みを許可します。ユニットはこれを通して起動するため、誤った書き込みで起動しなくなることがあります。",
   "devices.rockchip.eraseHint": "消去では、まずパーティションを保存し、消去してから読み戻します。消去後の内容を報告し、特定の値は仮定しません。",
-  "devices.rockchip.restoreIntro": "バックアップセット全体を書き戻します。先にパーティション、次にパーティションテーブルです。復元できるのはこのユニットから取ったセットだけで、チップ ID（または記録済みの代替 ID）とディスクを先に照合します。上書きされる内容は先に保存されます。idbloader、ベンダーストレージ、セキュリティデータには書き込みません。"
+  "devices.rockchip.restoreIntro": "バックアップセット全体を書き戻します。先にパーティション、次にパーティションテーブルです。復元できるのはこのユニットから取ったセットだけで、チップ ID（または記録済みの代替 ID）とディスクを先に照合します。上書きされる内容は先に保存されます。idbloader、ベンダーストレージ、セキュリティデータには書き込みません。",
+  "lateJob.count": "通常より大幅に長く実行中のジョブ: {count}",
+  "lateJob.silent": "{time} 出力なし",
+  "lateJob.usually": "通常 {time}"
 }

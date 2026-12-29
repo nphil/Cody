@@ -18,6 +18,7 @@ import {
   startCooldown,
   underPressure,
   usualDurationMs,
+  usualRun,
   type Cooldown,
   type CooldownReason,
   type JobIdentity,
@@ -111,6 +112,11 @@ export function jobNeedMB(job: JobIdentity, now = Date.now()): number | null {
 /** How long the job would run on a machine that has cores free for it, ms; null when nothing like it ran lately. */
 export function jobForecastMs(job: JobIdentity, machine: string, now = Date.now()): number | null {
   return peek((ledger) => forecastMs(ledger, job, machine, now), now);
+}
+
+/** How long such a job takes on the machine, typically and at most; null when nothing like it ran lately. */
+export function jobUsualRun(job: JobIdentity, machine: string, now = Date.now()): { typicalMs: number; longestMs: number } | null {
+  return peek((ledger) => usualRun(ledger, job, machine, now), now);
 }
 
 /** The processor time the fixed small task took on a machine, ms ({@link MemoryLedger.speeds}). */

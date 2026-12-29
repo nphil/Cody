@@ -77,7 +77,7 @@ export const RUN_ON_WORKER_TOOL: RunOnWorkerDefinition = {
       },
       timeoutSeconds: {
         type: "number",
-        description: `Stop the command after this many seconds of running (default ${DEFAULT_TIMEOUT_SECONDS}, at most ${MAX_TIMEOUT_SECONDS}).`,
+        description: `Stop the command after this many seconds of running (default ${DEFAULT_TIMEOUT_SECONDS}, more where jobs like it take longer; at most ${MAX_TIMEOUT_SECONDS}).`,
       },
       fallbackLocal: {
         type: "boolean",
