@@ -142,7 +142,6 @@ export function noteEmbedThing(input: EmbedThing & { app: string; owner: string 
   });
 }
 
-/** Remove a session from whatever holds it, returning its entry. */
 /** This thing's chats, each as the session it runs on now. Access to each session is still the caller's check. */
 export function embedThingChats(app: string, key: string, userId: string | null): string[] {
   // A person sees their own records, and unowned ones (as with sessions themselves).
