@@ -1934,8 +1934,8 @@ function EngineCrashRow({ message }: { message: CustomMessage }) {
   const notice = readEngineCrashNotice(message.details);
   if (!notice) return <EngineReminderRow message={message} />;
   const words = describeEngineCrash(notice, (key, params) => t(key, params));
-  // Moving a helper is the person's own choice, and a restart the chat comes back from by itself asks nothing of them: a quiet line, not the red alert.
-  const calm = notice.reason === "helper_switched" || (notice.reason === "server_restarted" && notice.recovery === "automatic");
+  // Moving a helper or allowing a push is the person's own choice, and a restart the chat comes back from by itself asks nothing of them: a quiet line, not the red alert.
+  const calm = notice.reason === "helper_switched" || notice.reason === "push_allowed" || (notice.reason === "server_restarted" && notice.recovery === "automatic");
   const time = formatTime(message.timestamp, locale);
   return (
     <div className="chat-message" style={{ marginBottom: 14 }} data-testid="engine-crash-row" role={calm ? "status" : "alert"}>

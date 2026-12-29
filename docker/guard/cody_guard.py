@@ -15,6 +15,7 @@ Environment (all optional; tests override them so nothing real is ever touched):
   CODY_GUARD_MODE       "block-only": never trash, real delete (build workers)
   CODY_GUARD_<TOOL>_REAL   path of the real binary (rm, find, rsync, git)
   CODY_APPROVAL_ENDPOINT / CODY_APPROVAL_TOKEN   one-tap approval for force-push
+  CODY_OWNER_OK          words from the message in which the person already allowed this push (Cody checks them)
 """
 import os
 import re
@@ -723,6 +724,36 @@ def project_name(url):
     return (name or "this project") + (" on " + host if host else "")
 
 
+def project_id(url):
+    """'github.com/nphil/openthings' for a remote's address: what a permission is given for. The path itself for a folder."""
+    m = re.match(r"\w+://(?:[^/@]*@)?([^/:]+)(?::\d+)?/(.*)$", url) or re.match(r"(?:[^/@:]+@)?([^/:]+):(?!/)(.*)$", url)
+    whole = "/".join(m.groups()) if m else url
+    whole = whole.rstrip("/")
+    return (whole[:-4] if whole.endswith(".git") else whole).lower()
+
+
+def push_project(base, push):
+    """-> (the one project a push goes to, it is the chat's own); '' when there is no telling or it is more than one."""
+    try:
+        found = {project_id(url) for url in push_urls(base, push.remote)}
+        if len(found) != 1:
+            return "", False
+        chat = ["-C", os.environ.get("CODY_WORKSPACE") or "."]
+        return min(found), any(found == {project_id(url)} for name in git_ask(chat, ["remote"], 10)[1].split()
+                               for url in push_urls(chat, name))
+    except Exception:
+        return "", False
+
+
+def held_refs(base, push):
+    """What every branch and tag there points to now, so that an overwritten one can be named later. {} when it does not say."""
+    try:
+        lines = git_ask(base, ["ls-remote", push_urls(base, push.remote)[0]])[1].split("\n")
+        return dict(reversed(line.split("\t", 1)) for line in lines[:400] if "\t" in line and not line.endswith("^{}"))
+    except Exception:
+        return {}
+
+
 def judge_push(base, push):
     """What a push that may overwrite something would really do, from git's own dry run and the server.
     -> ("run", None): nothing is lost. ("side", {ref: commit}): named side branches only, with what they hold now.
@@ -810,19 +841,31 @@ def git_main(args):
     detail = "Folder: %s\nCommand: git %s" % (where, " ".join(shown))
     if found == "Allow this force-push?":
         detail = "Cody could not tell what it would overwrite.\n" + detail
-    approved, reason = ask_approval(endpoint, token, found, detail)
+    base = args[:first - 1]
+    asked = {"kind": "force_push", "title": found[:160], "detail": detail}
+    words = os.environ.pop("CODY_OWNER_OK", "").strip()[:500]
+    if words:
+        asked["words"] = words
+        asked["project"], asked["own"] = push_project(base, push)
+    else:
+        sys.stderr.write("git: waiting for the owner's tap in the chat (10 minutes at most). If they typed in this chat, in the last "
+                         "12 hours, that this may be overwritten, stop and quote them: CODY_OWNER_OK='<their exact words>' git push ...\n")
+        sys.stderr.flush()
+    approved, reason = ask_approval(endpoint, token, asked)
     if approved:
-        audit(c, "git", shown, [where], "approved", "owner tapped Yes")
+        audit(c, "git", shown, [where], "approved", "owner's words: " + words if reason == "own_words" else "owner tapped Yes",
+              extra={"before": held_refs(base, push)})
         run_real("git", args)
     audit(c, "git", shown, [where], "denied", reason)
     sys.stderr.write("git: blocked: the force-push was not approved (%s). Nothing was pushed.\n" % reason)
     sys.exit(1)
 
 
-def ask_approval(endpoint, token, title, detail):
+def ask_approval(endpoint, token, asked):
+    """-> (approved, how or why not): "own_words" when the owner's message was enough and nobody had to tap."""
     import json
     import urllib.request
-    body = json.dumps({"kind": "force_push", "title": title[:160], "detail": detail}).encode()
+    body = json.dumps(asked).encode()
     request = urllib.request.Request(endpoint, data=body, method="POST",
                                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     try:
@@ -831,8 +874,8 @@ def ask_approval(endpoint, token, title, detail):
     except Exception as error:
         return False, "could not reach Cody (%s)" % type(error).__name__
     if answer.get("approved") is True:
-        return True, ""
-    return False, str(answer.get("reason") or "denied")
+        return True, str(answer.get("by") or "")
+    return False, str(answer.get("reason") or "denied") + ("; " + answer["why"] if answer.get("why") else "")
 
 
 # ---------------------------------------------------------------- Python hook

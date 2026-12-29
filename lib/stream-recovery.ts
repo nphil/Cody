@@ -85,7 +85,7 @@ export function shouldClearLostTurn(believedRunning: boolean, frame: unknown): b
 function explainsStop(message: AgentMessage): boolean {
   if (message.role !== "custom" || message.customType !== ENGINE_CRASH_CUSTOM_TYPE) return false;
   const notice = readEngineCrashNotice(message.details);
-  if (!notice || notice.reason === "helper_switched") return false;
+  if (!notice || notice.reason === "helper_switched" || notice.reason === "push_allowed") return false;
   // A burn-guard line about a helper: the run went on.
   return notice.reason !== "token_burn" || notice.recovery === "manual";
 }

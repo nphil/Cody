@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { APPROVAL_KINDS, type ApprovalCard, type ApprovalKind } from "./card";
+import type { PushClaim } from "./own-words";
 
 /**
  * The one-tap approvals waiting on a person (docs/agents/safety.md
@@ -21,6 +22,7 @@ export const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 export const MAX_PENDING_PER_CHAT = 5;
 const TITLE_MAX = 160;
 const DETAIL_MAX = 1200;
+const WORDS_MAX = 500;
 
 export type ApprovalOutcome = { approved: boolean; reason?: "denied" | "timeout" | "client_gone" | "too_many" };
 
@@ -33,8 +35,8 @@ export interface ApprovalInput {
   detail: string;
 }
 
-/** A request body read as an approval, or why not. Text is clipped, never rejected for length. */
-export function parseApprovalInput(body: unknown): { input: ApprovalInput } | { error: string } {
+/** A request body read as an approval, or why not. Text is clipped, never rejected for length. `claim`: the caller says the person allowed it already. */
+export function parseApprovalInput(body: unknown): { input: ApprovalInput; claim?: PushClaim } | { error: string } {
   if (typeof body !== "object" || body === null) return { error: "A JSON object is required" };
   const record = body as Record<string, unknown>;
   const kind = APPROVAL_KINDS.find((candidate) => candidate === record.kind);
@@ -42,7 +44,9 @@ export function parseApprovalInput(body: unknown): { input: ApprovalInput } | { 
   const title = typeof record.title === "string" ? record.title.trim().slice(0, TITLE_MAX) : "";
   if (!title) return { error: "title is required" };
   const detail = typeof record.detail === "string" ? record.detail.trim().slice(0, DETAIL_MAX) : "";
-  return { input: { kind, title, detail } };
+  const words = typeof record.words === "string" ? record.words.trim().slice(0, WORDS_MAX) : "";
+  const project = typeof record.project === "string" ? record.project.trim().slice(0, TITLE_MAX) : "";
+  return { input: { kind, title, detail }, ...(words ? { claim: { project, own: record.own === true, words } } : {}) };
 }
 
 interface Entry {

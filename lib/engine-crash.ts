@@ -25,11 +25,13 @@
  * tokens far faster than work does.
  * `helper_switched` is no engine trouble either: the person moved a running
  * helper to another model (lib/omp/agent-switch.ts) and the chat says so.
+ * Nor is `push_allowed`: a force-push went through without a card because the
+ * person had allowed it in the chat (lib/approvals/own-words.ts).
  */
 
 import { isRecord } from "./type-guards";
 
-export type EngineCrashReason = "out_of_memory" | "disk_full" | "too_many_processes" | "crashed" | "server_restarted" | "token_burn" | "helper_switched";
+export type EngineCrashReason = "out_of_memory" | "disk_full" | "too_many_processes" | "crashed" | "server_restarted" | "token_burn" | "helper_switched" | "push_allowed";
 
 /**
  * What took Cody's server down (lib/run-recovery/server-life.ts): Cody was
@@ -43,7 +45,7 @@ export type EngineCrashRecovery = "automatic" | "gave_up" | "manual";
 
 export type EngineCrashDisk = "tmp" | "data";
 
-export const ENGINE_CRASH_REASONS: readonly EngineCrashReason[] = ["out_of_memory", "disk_full", "too_many_processes", "crashed", "server_restarted", "token_burn", "helper_switched"];
+export const ENGINE_CRASH_REASONS: readonly EngineCrashReason[] = ["out_of_memory", "disk_full", "too_many_processes", "crashed", "server_restarted", "token_burn", "helper_switched", "push_allowed"];
 export const SERVER_STOP_WHYS: readonly ServerStopWhy[] = ["update", "restart", "memory", "frozen", "machine", "crash"];
 export const ENGINE_CRASH_RECOVERIES: readonly EngineCrashRecovery[] = ["automatic", "gave_up", "manual"];
 
@@ -229,6 +231,8 @@ export const ENGINE_CRASH_TEXT = {
   "engineCrash.token_burn.detail": "What Cody saw: {detail}.",
   "engineCrash.helper_switched": "You moved a helper in this chat to another model.",
   "engineCrash.helper_switched.detail": "Moved: {detail}.",
+  "engineCrash.push_allowed": "Cody let this chat overwrite a project without a question, because you had allowed it here.",
+  "engineCrash.push_allowed.detail": "Allowed: {detail}.",
   "engineCrash.detail": "Last error: {detail}",
   "engineCrash.next.automatic": "Cody is restarting this chat automatically.",
   "engineCrash.next.automaticDisk": "Cody will restart this chat automatically once there is room on the disk.",
@@ -238,6 +242,7 @@ export const ENGINE_CRASH_TEXT = {
   "engineCrash.next.tokenBurnHelper": "The rest of the chat carries on without it.",
   "engineCrash.next.tokenBurnUnstopped": "Open the chat and press Stop.",
   "engineCrash.next.helperSwitched": "Cody told the chat to start that helper again on the new model.",
+  "engineCrash.next.pushAllowed": "Every other project still asks you first.",
 } as const;
 
 export type EngineCrashTextKey = keyof typeof ENGINE_CRASH_TEXT;
@@ -290,6 +295,9 @@ export function describeEngineCrash(notice: EngineCrashInfo & { recovery: Engine
     case "helper_switched":
       headline = tr("engineCrash.helper_switched");
       break;
+    case "push_allowed":
+      headline = tr("engineCrash.push_allowed");
+      break;
   }
   let next: string;
   if (notice.reason === "token_burn") {
@@ -297,12 +305,14 @@ export function describeEngineCrash(notice: EngineCrashInfo & { recovery: Engine
     next = tr(notice.recovery === "automatic" ? "engineCrash.next.tokenBurnHelper" : notice.recovery === "gave_up" ? "engineCrash.next.tokenBurnUnstopped" : "engineCrash.next.manual");
   } else if (notice.reason === "helper_switched") {
     next = tr("engineCrash.next.helperSwitched");
+  } else if (notice.reason === "push_allowed") {
+    next = tr("engineCrash.next.pushAllowed");
   } else if (notice.recovery === "automatic") {
     next = tr(notice.reason === "server_restarted" ? "engineCrash.next.serverRestarted" : notice.reason === "disk_full" ? "engineCrash.next.automaticDisk" : "engineCrash.next.automatic");
   } else {
     next = notice.recovery === "gave_up" ? tr("engineCrash.next.gaveUp") : tr("engineCrash.next.manual");
   }
-  const detail = notice.detail === null || notice.reason === "server_restarted" ? null : tr(notice.reason === "token_burn" ? "engineCrash.token_burn.detail" : notice.reason === "helper_switched" ? "engineCrash.helper_switched.detail" : "engineCrash.detail", { detail: notice.detail });
+  const detail = notice.detail === null || notice.reason === "server_restarted" ? null : tr(notice.reason === "token_burn" ? "engineCrash.token_burn.detail" : notice.reason === "helper_switched" ? "engineCrash.helper_switched.detail" : notice.reason === "push_allowed" ? "engineCrash.push_allowed.detail" : "engineCrash.detail", { detail: notice.detail });
   return { headline, detail, next };
 }
 

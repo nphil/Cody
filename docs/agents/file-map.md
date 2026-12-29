@@ -344,6 +344,7 @@ lib/
     access.ts          `approvalEnv(scratchDir)` -> `CODY_APPROVAL_ENDPOINT` + `CODY_APPROVAL_TOKEN` (own `approval:<scratch key>` capability)
     broker.ts          server: waiting requests per chat, answered once (tap, 10 min timeout, caller hung up), replay to a late page
     card.ts            page-safe: card type, frame reader, add/remove/expire helpers
+    own-words.ts       the person allowed the push in the chat already: finds their message in the chat's file and judges it; `noteAgentMessage` (scheduled/delivery.ts), `noteRefusal`; `cody-push-permissions.json`
   workers/             `run_on_worker`: heavy commands on another machine ("Workers: heavy jobs on other
                        machines"). Nothing here may use `@/`.
     definition.ts      the tool words the agent reads (pure; the omp extension and bin/cody-display-mcp.js repeat them)

@@ -1,3 +1,4 @@
+import { noteAgentMessage } from "../approvals/own-words";
 import { createCheckpoint } from "../checkpoints";
 import { checkDiskForNewTurn } from "../disk/gate";
 import { EngineCommandError } from "../harness/errors";
@@ -205,6 +206,8 @@ export async function deliverScheduledMessage(item: StoredItem): Promise<Schedul
     // The same safety net the composer's own prompt gets: a snapshot to restore to. Never allowed to hold the message back.
     await createCheckpoint(session.cwd, item.message).catch(() => null);
     const clientMessageId = clientMessageIdFor(item);
+    // It arrives as the person's message; what an agent wrote for later must not be quoted as their permission.
+    if (item.source === "agent") noteAgentMessage(sessionId, item.message);
     const ack = await session.send({
       type: "prompt",
       message: item.message,

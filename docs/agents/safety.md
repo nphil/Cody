@@ -50,7 +50,9 @@ branches). Git itself says what that is: the guard runs the same push as `--dry-
   `--dry-run`. A push git refuses anyway (no such branch, stale lease, no access) just shows git's error.
 - **Asking**: POST `$CODY_APPROVAL_ENDPOINT` (`/api/internal/approvals`, `Bearer $CODY_APPROVAL_TOKEN`, body
   `{kind:"force_push",title,detail}`), waits up to 11 minutes. No token/endpoint (run outside a Cody chat) means
-  refused. The outcome is logged as approved / denied. A login inside an address is never shown or logged.
+  refused. The outcome is logged as approved / denied, an approved one with `before` (every branch and tag as it
+  was). A login inside an address is never shown or logged. When the person allowed the push in the chat, the agent
+  puts their words in front (`CODY_OWNER_OK='…' git push --force …`): "Words already typed" below.
 
 **Python hook**: `sitecustomize_cody.py` is imported from `/etc/python3.11/sitecustomize.py` and wraps
 `os.remove`, `os.rmdir`, `shutil.rmtree` (outside-workspace trees go to the trash; single files only block
@@ -209,6 +211,26 @@ the work. The rest of the guard lives in the sections above and below.
   (`approvalRequests`, optimistic answer, expiry timer) and
   `components/OneTapApprovalCard.tsx` inside `InputDock`: two buttons, Allow once
   and Don't allow, plus the title and detail. Several cards can wait at once.
+- **Words already typed.** "Rewrite the history while I sleep" is a yes, and a card
+  nobody taps would stop the night's work. With `CODY_OWNER_OK='<their words>'` in
+  front of the push the guard adds `words`, `project` (`github.com/owner/name`, empty
+  when it is not exactly one) and `own` (a remote of the folder the chat works in) to
+  the question. `lib/approvals/own-words.ts` finds the message in the chat's own file
+  and judges the WHOLE message, never the agent's excerpt:
+  - the person typed it in this chat in the last 12 hours. A message from another
+    chat, from Cody or from an agent's schedule is not theirs, nor are the answers of
+    a form (an agent wrote its questions);
+  - it speaks of overwriting (`force push`, `overwrite`, `rewrite`, `history`; English
+    only), and no sentence that does holds a "not", "never" or "don't";
+  - the project is the chat's own, or the message names it;
+  - it covers one project and 3 pushes, and Don't allow cancels all that was typed
+    before it (`cody-push-permissions.json`: 12 hours, fingerprints, no text).
+
+  Then `{approved: true, by: "own_words"}` comes back at once, and the chat gets a quiet
+  line with the project and the quote (`push_allowed` in `lib/engine-crash.ts`). Anything
+  else asks with the card as before; the card and the answer's `why` say what was
+  missing. Cody proves that the words are the person's and are about overwriting;
+  whether they mean THIS push stays the agent's to judge.
 - **Push.** The notification observer sends a plain "needs you" notification
   (`approval:<id>`, no button) and retracts it when the card settles. A button
   could grant without the person seeing what it allows, so there is none.
@@ -216,16 +238,18 @@ the work. The rest of the guard lives in the sections above and below.
   kind, outcome, reason. Titles and details are not logged.
 - **The standing rule for agents** is Cody-shipped text, never the owner's
   RULES files: `lib/omp/extensions/cody-safety-rule.ts` adds ONE hidden message
-  (`cody-safety-rule`, about 600 bytes, the same text at every spawn, once per live
+  (`cody-safety-rule`, about 720 bytes, the same text at every spawn, once per live
   context, never a `systemPrompt`, no `tool_call` handler) to every omp chat and
   helper. It says: before a destructive action on another machine (Unraid host,
   Home Assistant, Proxmox, any device over SSH or Tailscale), or before
   installing or changing anything on the Unraid host, ask once with the `ask`
-  tool; force-pushes are checked automatically, side branches need no card;
+  tool; a force-push over a main version asks by the card unless the person allowed it
+  in the chat (`CODY_OWNER_OK`), side branches need no card;
   a plain `rm` outside the chat's workspace goes to trash (`cody-trash restore
   <id>`), `find -delete` and `rsync --delete` do not; nothing else needs asking.
   ACP engines (Claude Code, Codex) receive no
   Cody-written notes, so they get the gate only through the guard itself.
-- **Tests:** `lib/approvals/broker.test.mjs` (broker, token, card list),
+- **Tests:** `lib/approvals/own-words.test.mjs` (whose words count, and for what),
+  `lib/approvals/broker.test.mjs` (broker, token, card list),
   `lib/approvals/route.test.mjs` (both routes end to end with a fake live chat),
   `lib/omp/cody-safety-rule.test.mjs`.
