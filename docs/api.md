@@ -827,7 +827,7 @@ where the worker shows a project at the same path as on the server).
 | --- | --- | --- |
 | `/api/agent/new` | POST | create a session, optionally send the first prompt |
 | `/api/agent/<id>` | POST | send a command to a session |
-| `/api/agent/<id>` | GET | `{running}` (+ `state` when live) |
+| `/api/agent/<id>` | GET | `{running}` (+ `state` when live, `ended: true` once this engine process has seen a run finish) |
 | `/api/agent/<id>/events` | GET | **SSE stream** |
 | `/api/agent/<id>/recover-model` | POST | continue a chat whose saved model is gone on another model |
 | `/api/agent/<id>/switch-helper` | POST | move a running helper agent to another model (omp only) |
@@ -993,9 +993,11 @@ Wire format, all **Stable**:
   a cold start takes seconds, and commands sent immediately afterwards queue
   behind the same startup lock rather than failing. `running` is the engine's
   actual turn state at connect time — a freshly resumed session is always
-  `false`, so a client that believed a turn was in flight must treat it as
-  lost rather than keep waiting (additive field: absent means unknown, infer
-  nothing).
+  `false`, so a client that believed a turn was in flight must stop waiting
+  (additive field: absent means unknown, infer nothing). `"ended":true` beside
+  `running: false` means this engine process saw a run finish, so the turn was
+  not lost; without it, read the transcript to tell an ended turn from a lost
+  one.
 - `?replay=1` (opt-in; Cody's page sends it): right after `connected`, a live
   session re-sends what attaching mid-run cost the client: the latest
   `subagent_lifecycle` / `subagent_progress` frame of every helper still

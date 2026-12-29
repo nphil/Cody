@@ -76,7 +76,9 @@ import {
   reconnectDelayMs,
   shouldClearLostTurn,
   shouldGiveUpReconnecting,
+  turnWasLost,
 } from "@/lib/stream-recovery";
+import { viewerResult, viewerResultsOfLastTurn, type ViewerResult } from "@/lib/app-panel-autoopen";
 import { getToolNamesForPreset, type ToolPreset } from "@/lib/tool-presets";
 import { getPreferredToolPreset, subscribeToPreferredToolPreset } from "@/lib/tool-preset-preference";
 import {
@@ -931,9 +933,9 @@ export interface UseAgentSessionOptions {
   /** Loopback URLs the assistant mentioned in a live reply — candidates for
    *  auto-opening the Preview panel once something answers there. */
   onPreviewUrlsSeen?: (urls: string[], sessionId?: string) => void;
-  /** The text of a tool result that has just finished (never one from history
-   *  or a reconnect replay): a registered app's address there opens its panel. */
-  onToolResultText?: (text: string, sessionId?: string) => void;
+  /** A tool result that names an app's page: one that has just finished, or
+   *  (`live: false`) one of the newest turn that this page may have missed. */
+  onToolResult?: (result: ViewerResult, sessionId: string | null) => void;
   /** What a brand-new (unspawned) chat should send `/api/agent/new` as
    *  `presetId` — the composer's preset picker's current pick, computed
    *  by `hooks/useSessionPreset.ts`. `undefined` omits the field entirely
@@ -1253,7 +1255,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session, newSessionCwd, thinkingDefaultExpanded, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, sessionKind, contextSessionId,
     modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSessionStatsPanelOpen,
-    onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResultText,
+    onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResult,
   } = opts;
 
   const reducedMotion = usePrefersReducedMotion();
@@ -1558,7 +1560,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const reconnectFailingSinceRef = useRef<number | null>(null);
   // Assigned after finishPromptWithoutStream exists: connectEvents is declared
   // long before it, and the connected-frame reconciliation needs it.
-  const lostTurnRecoveryRef = useRef<((sid: string) => void) | null>(null);
+  const lostTurnRecoveryRef = useRef<((sid: string, ended: boolean) => void) | null>(null);
   // True once the SERVER acknowledged the current run (agent_start, or a
   // get_state that reported it streaming). handleSend flips agentRunning
   // optimistically BEFORE opening the stream and posting the prompt, so that
@@ -2353,6 +2355,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // so a notice never renders with an empty hole where a name belongs.
   const engineNameRef = useRef(opts.engineName ?? "Cody");
   engineNameRef.current = opts.engineName ?? "Cody";
+  const onToolResultRef = useRef(onToolResult);
+  onToolResultRef.current = onToolResult;
 
   /**
    * Load a session's transcript tail (and optionally its live state). A reader
@@ -2360,8 +2364,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
    * who navigated away from the live end is not pulled back; `showLoading`
    * (a first open or an explicit retry) and `forceWindow` (Jump to latest, a
    * structural change such as a fork or compaction) take the fresh tail.
+   * `onTranscript` gets the messages as they land, null when the chat has no file.
    */
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number, signal?: AbortSignal, forceWindow = false) => {
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number, signal?: AbortSignal, forceWindow = false, onTranscript?: (messages: AgentMessage[] | null) => void) => {
     if (showLoading) setLoading(true);
     const params = new URLSearchParams({ deferMedia: "1" });
     // Window the transcript: the server answers with the newest page and the
@@ -2413,6 +2418,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setHistoryWindow(emptyWindow(++windowEpochRef.current));
           setError(null);
         }
+        onTranscript?.(null);
         return null;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2424,6 +2430,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // the new run's optimistic user bubble).
       if (fenceRunId !== undefined && promptRunIdRef.current !== fenceRunId) return null;
       loadedTranscriptSessionIdRef.current = sid;
+      onTranscript?.(d.context.messages);
+      for (const result of viewerResultsOfLastTurn(d.context.messages)) onToolResultRef.current?.(result, sid);
       setData(withoutTranscript(d));
       setActiveLeafId(d.leafId);
       tailAdoptedCountRef.current += 1;
@@ -2975,9 +2983,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             reconnectFailingSinceRef.current = null;
             // Ground truth. The server stamps the engine's real run state on
             // every (re)connect; an idle engine under a client that is still
-            // waiting means the turn died with the old process.
+            // waiting means the turn ended or died while this page was away.
             if (shouldClearLostTurn(agentRunningRef.current && runConfirmedRef.current, event)) {
-              lostTurnRecoveryRef.current?.(sid);
+              lostTurnRecoveryRef.current?.(sid, event.ended === true);
             }
             // Reconnect can happen after a terminal compaction when no chat
             // turn is believed running, so the normal turn-only reconcile is
@@ -3741,7 +3749,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice, opts.chatInputRef, askWalk]);
 
-  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId?: number) => {
+  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId?: number, onTranscript?: (messages: AgentMessage[] | null) => void) => {
     // Bail out before loadSession too: a stale finish for a previous run
     // must not overwrite the messages of the run currently streaming.
     if (runId !== undefined && promptRunIdRef.current !== runId) return;
@@ -3755,7 +3763,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Pass the fence into loadSession: the pre-check above only guards the
       // start — a next prompt that begins while the reload is in flight must
       // not be overwritten by the finished run's snapshot.
-      if (sid) await loadSession(sid, false, true, runId);
+      if (sid) await loadSession(sid, false, true, runId, undefined, false, onTranscript);
     } finally {
       if (runId !== undefined && promptRunIdRef.current !== runId) return;
       optimisticUserMessageKeyRef.current = null;
@@ -3783,18 +3791,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [dispatchPendingModelSwitch, dropRetryBanner, holdTailForReader, loadSession, onAgentEnd, refreshSubagentUsage, resetSubagentActivityState]);
 
-  // The engine restarted (container restart, crash) while this client was
-  // waiting for a turn: the resumed engine is idle and no agent_end will ever
-  // arrive for the dead turn. Settle the run through the same path a missed
-  // agent_end takes — it re-reads the transcript, so whatever the turn managed
-  // to persist still shows — and raise a banner saying the prompt was lost.
-  // The prompt is NOT re-sent: a duplicated mutating instruction is worse than
-  // a lost one. Assigned during render like reconnectActionsRef below, because
+  // This client was waiting for a turn and finds the engine idle: the turn
+  // ended while the page was cut off (a phone with its screen off), or it died
+  // with its engine. Either way no agent_end is coming. Settle the run through
+  // the path a missed agent_end takes, which re-reads the transcript, and let
+  // that say which it was: only a turn that really died raises the banner that
+  // asks for the message again (`turnWasLost`; `ended` is the server's own word
+  // that it did not). The prompt is NOT re-sent: a duplicated mutating
+  // instruction is worse than a lost one. The connected frame, the wake and the
+  // polls race to get here, so each of them asks.
+  const settleUnseenEnd = useCallback(async (sid: string, runId: number | undefined, ended: boolean) => {
+    const before = messagesRef.current;
+    await finishPromptWithoutStream(sid, runId, ended || !runConfirmedRef.current ? undefined : (transcript) => {
+      if (turnWasLost(before, transcript)) setStreamAlert({ kind: "turn_lost" });
+    });
+  }, [finishPromptWithoutStream]);
+  // Assigned during render like reconnectActionsRef below, because
   // connectEvents is declared before finishPromptWithoutStream exists.
-  lostTurnRecoveryRef.current = (sid: string) => {
-    setStreamAlert({ kind: "turn_lost" });
-    void finishPromptWithoutStream(sid, promptRunIdRef.current);
-  };
+  lostTurnRecoveryRef.current = (sid: string, ended: boolean) => void settleUnseenEnd(sid, promptRunIdRef.current, ended);
 
   const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
@@ -3810,10 +3824,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       try {
         const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
         if (res.ok) {
-          const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
+          const data = await res.json() as { running?: boolean; state?: AgentStateResponse; ended?: boolean };
           const state = data.state;
           if (!data.running || !state || (!state.isStreaming && !state.isPromptRunning)) {
-            await finishPromptWithoutStream(sid, runId);
+            await settleUnseenEnd(sid, runId, data.ended === true);
             return;
           }
         }
@@ -3822,7 +3836,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       await delay(PROMPT_SETTLE_POLL_MS);
     }
-  }, [finishPromptWithoutStream]);
+  }, [settleUnseenEnd]);
 
   const waitForBashSettlement = useCallback(async (sid: string) => {
     const recoveryId = bashRecoveryIdRef.current + 1;
@@ -3864,7 +3878,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
       if (!res.ok) return;
-      const data = await res.json() as { running?: boolean; state?: AgentStateResponse; stale?: boolean };
+      const data = await res.json() as { running?: boolean; state?: AgentStateResponse; stale?: boolean; ended?: boolean };
       // A slow response can straddle a run boundary (previous run finished
       // and the user already started the next one while this request was in
       // flight) — everything in it is stale, drop it.
@@ -3914,11 +3928,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
       }
-      await finishPromptWithoutStream(sid, runId);
+      await settleUnseenEnd(sid, runId, data.ended === true);
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [adoptContextUsage, contextUsageOrder, finishPromptWithoutStream, refreshSubagentRoster, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionPromptCapabilities, adoptGoalState]);
+  }, [adoptContextUsage, contextUsageOrder, settleUnseenEnd, refreshSubagentRoster, adoptPermissionRequests, adoptPendingUiRequests, adoptSessionPromptCapabilities, adoptGoalState]);
 
   // todo_auto_update means "todoPhases (and planOverlay) changed, go
   // refetch" — unlike todo_reminder/todo_auto_clear (omp-native frames that
@@ -4670,6 +4684,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // Finished before this stream attached and re-sent on attach
           // (`?replay=1`; replies and tool results only): the gap between
           // the transcript read and the subscription. Add only what the list lacks.
+          const missed = viewerResult(completed, false);
+          if (missed) onToolResultRef.current?.(missed, sessionIdRef.current);
           if (completed && agentRunningRef.current) {
             const replayedMessage = normalizeToolCalls(completed);
             setMessages((prev) => (holdsMessage(prev, completed) ? prev : [...prev, replayedMessage]));
@@ -4678,9 +4694,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         // Every engine ends a tool call with its result as a message (an ACP
         // agent's `tool_execution_end` frame carries no text of its own).
-        if (completed?.role === "toolResult" && !completed.isError && onToolResultText) {
-          onToolResultText(extractMessageText(completed), sessionIdRef.current ?? undefined);
-        }
+        const shown = viewerResult(completed, true);
+        if (shown) onToolResultRef.current?.(shown, sessionIdRef.current);
         if (completed && isInternalBackgroundMessage(completed)) {
           setMessages((previous) => appendBackgroundMessage(previous, completed));
           break;
@@ -5151,7 +5166,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         handleExtensionUiRequest(event as unknown as IncomingExtensionUiRequest);
         break;
     }
-  }, [adoptContextUsage, clearCompactResult, contextRewritten, contextUsageOrder, refreshContextUsage, addNotice, liveToolOutput, addEngineErrorNotice, announceClaudeCreditsReturn, announceFallbackApplied, announceFallbackSucceeded, applyAuthoritativeModel, adoptFastModeState, adoptGoalState, adoptThinkingLevel, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities, applyOutboxDelivery, beginAuthoritativeModelSync, cancelHeldPlanLimitNotice, dispatchPendingModelSwitch, dropRetryBanner, finishPromptWithoutStream, handleExtensionUiRequest, handleHostToolCall, handleHostUriRequest, holdPlanLimitNotice, holdRetryBanner, holdTailForReader, loadSession, maybeAutoNameSession, mergeSubagents, noteModelUnrestorable, onAgentEnd, onPreviewUrlsSeen, onToolResultText, onSessionForked, opts.chatInputRef, publishRewoundDraft, reconcileAgentState, refreshTodoState, resetSubagentActivityState, setMessages, settleAgentModelSwitch]);
+  }, [adoptContextUsage, clearCompactResult, contextRewritten, contextUsageOrder, refreshContextUsage, addNotice, liveToolOutput, addEngineErrorNotice, announceClaudeCreditsReturn, announceFallbackApplied, announceFallbackSucceeded, applyAuthoritativeModel, adoptFastModeState, adoptGoalState, adoptThinkingLevel, adoptSessionModels, adoptSessionModes, adoptSessionPromptCapabilities, applyOutboxDelivery, beginAuthoritativeModelSync, cancelHeldPlanLimitNotice, dispatchPendingModelSwitch, dropRetryBanner, finishPromptWithoutStream, handleExtensionUiRequest, handleHostToolCall, handleHostUriRequest, holdPlanLimitNotice, holdRetryBanner, holdTailForReader, loadSession, maybeAutoNameSession, mergeSubagents, noteModelUnrestorable, onAgentEnd, onPreviewUrlsSeen, onSessionForked, opts.chatInputRef, publishRewoundDraft, reconcileAgentState, refreshTodoState, resetSubagentActivityState, setMessages, settleAgentModelSwitch]);
   handleAgentEventRef.current = handleAgentEvent;
 
   /** Shared recovery for a send that never actually started a run: undo the

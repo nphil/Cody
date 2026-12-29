@@ -34,9 +34,11 @@ Sections in this file:
   pair handled for the auto-opener.
 - A request can be missed: iOS cuts the stream of a page in the background, and
   a page listens only to the open chat. It then arrives as the snapshot of the
-  next connection. `lib/panel-focus.ts` remembers per chat, on this device, the
-  last request shown; a snapshot with another one selects the Preview tab once
-  and opens nothing (a panel must not pop over the chat on wake).
+  next connection. `lib/panel-focus.ts` remembers per chat, on this device, when
+  the newest thing its agent showed here was made (`requestedAt`, or an app
+  result's own time: both the server's clock). A newer one than that was missed:
+  it selects its tab once and opens nothing (a panel must not pop over the chat
+  on wake). Of a missed preview and a missed app page the newer one stays.
 - Preview and app tabs belong to a chat, the other tools to the person. Moving
   to another chat while Preview or an app is selected selects that chat's own
   last one; Files, Git, Terminal and the rest stay selected.
@@ -85,10 +87,17 @@ may be any http(s) host.
   of its own `Viewer: <address on the registered origin>` opens that app there
   (the last such line). An app's tools end their answer with that line. An
   address anywhere else opens nothing: reading a file that names the app used to
-  put it over the person's Preview. Fed from the non-replayed `message_end` of a `toolResult` in
+  put it over the person's Preview. Fed from the `message_end` of a `toolResult` in
   `useAgentSession`, which every engine emits (an ACP `tool_execution_end` has
-  no result text), so history and reconnect replay never open anything. Per
-  chat and app the same address opens once: closing the panel is respected.
+  no result text). Per chat and app the same address opens once: closing the
+  panel is respected.
+- **Missed results**: a part that was finished while iOS had cut the page off is
+  only in the transcript or in the reconnect replay. Those give
+  `live: false` results: the app's tab is selected at the new page, the panel
+  stays as it is. Every transcript read offers the results of the newest turn
+  (`viewerResultsOfLastTurn`; opening an old chat that has moved on changes
+  nothing), and the time above lets each count once per device, also after a
+  reload. Results read before the list of apps has loaded wait for it.
 
 ### Preview screenshots (`lib/preview-screenshot.ts`)
 - `preview_screenshot` is a SERVER-implemented host tool (rpc-manager

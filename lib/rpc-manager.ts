@@ -1633,6 +1633,10 @@ export class AgentSessionWrapper {
     return this.isAlive() && (this.promptRunning || this.streaming || this.compacting || this.bashRunning);
   }
 
+  hasEndedRun(): boolean {
+    return this.lastTerminalAgentEndAt > 0;
+  }
+
   /** The zone this session's child process runs under: its `TZ`. */
   get timeZone(): string {
     return this.childTimeZone;

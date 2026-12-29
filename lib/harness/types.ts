@@ -406,6 +406,9 @@ export interface EngineSession {
   readonly scratchDir?: string | null;
   isAlive(): boolean;
   isRunning(): boolean;
+  /** True once this process has seen a run of its own end: a page that comes
+   *  back to an idle chat then knows the turn it waited for was not lost. */
+  hasEndedRun?(): boolean;
   /** True while this session has a user response outstanding. */
   hasPendingInput?(): boolean;
   /**

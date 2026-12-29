@@ -743,6 +743,10 @@ export class AcpEngineSession implements EngineSession {
     return this._alive && this.turnOpen;
   }
 
+  hasEndedRun(): boolean {
+    return this.runEnded;
+  }
+
   hasPendingInput(): boolean {
     return this.pendingPermissions.size > 0 || this.pendingElicitations.size > 0;
   }
@@ -2168,8 +2172,11 @@ export class AcpEngineSession implements EngineSession {
     );
   }
 
+  private runEnded = false;
+
   private emit(event: EngineEvent): void {
     if (this.muted) return;
+    if (event.type === "agent_end") this.runEnded = true;
     for (const listener of [...this.listeners]) {
       try {
         listener(event);

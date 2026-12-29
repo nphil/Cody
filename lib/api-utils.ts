@@ -124,6 +124,8 @@ export interface BoundedAgentState {
   running: boolean;
   state: unknown;
   stale?: true;
+  /** This engine process has seen a run end (`EngineSession.hasEndedRun`). */
+  ended?: true;
 }
 
 /**
@@ -148,7 +150,8 @@ export async function getStateBounded(session: EngineSession): Promise<BoundedAg
     timer.unref?.();
   });
   const outcome = await Promise.race([statePromise, timeout]);
-  if (outcome !== TIMED_OUT) return { running: true, state: outcome };
+  const ended = session.hasEndedRun?.() ? { ended: true as const } : {};
+  if (outcome !== TIMED_OUT) return { running: true, state: outcome, ...ended };
 
   const cachedRaw = session.lastKnownState?.() ?? null;
   const cached = cachedRaw && typeof cachedRaw === "object" ? (cachedRaw as Record<string, unknown>) : null;
@@ -166,7 +169,7 @@ export async function getStateBounded(session: EngineSession): Promise<BoundedAg
           : {}),
       }
     : null;
-  return { running: true, state, stale: true };
+  return { running: true, state, stale: true, ...ended };
 }
 
 /**

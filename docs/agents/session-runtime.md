@@ -482,6 +482,19 @@ After the page was away (hidden >= 5 s, offline, bfcache restore, OS resume, clo
   starts the replacement child. Before this, a stream stayed subscribed to
   the dead wrapper, the next POST spawned a new one nobody listened to, and
   the page sat on "Sent" until a manual refresh showed the agent had moved on.
+- **An idle engine on reconnect is not a lost turn.** A phone's stream is cut
+  whenever its screen goes off, so a page that was waiting mostly comes back to
+  a turn that has ENDED. The `connected` frame says `ended: true` when this
+  engine process saw a run finish (`EngineSession.hasEndedRun`); otherwise the
+  page reads the transcript again and asks `turnWasLost`
+  (`lib/stream-recovery.ts`). "The message was lost. Send it again." shows only
+  when the transcript stops in the middle of the turn or lacks the message. omp
+  also writes an `aborted` reply when its engine is told to close, or for the
+  turn a dead process left open; only a person's Stop says `Interrupted by user`
+  (`real-omp.test.mjs` checks the others). The stream, the wake and the polls
+  race to settle the turn, so all of them go through `settleUnseenEnd`.
+  A chat whose own engine line says what happened gets no second word: Cody
+  carries most of those on by itself, and sending again would do the work twice.
   An auto-reconnect re-registers host tools and re-checks the outbox.
 - **The tool roster is sent only when it changes** (`publishHostTools`,
   signature-deduped, forced for a fresh child). `device_list` is always

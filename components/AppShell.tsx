@@ -58,7 +58,7 @@ import type { EnginesPayload } from "./settings/EngineRoster";
 import { STORAGE_KEYS } from "@/lib/storage-keys";
 import { AppPanel, type AppPanelTarget } from "./AppPanel";
 import { APP_PANELS_ROUTE, type AppPanelIcon, type AppPanelsPayload } from "@/lib/app-panels";
-import { createAppPanelAutoOpener } from "@/lib/app-panel-autoopen";
+import { createAppPanelAutoOpener, findAppPanelUrl, type ViewerResult } from "@/lib/app-panel-autoopen";
 import { createChatPanels, isChatPanelTab } from "@/lib/panel-focus";
 import { useSettingsRoute } from "@/hooks/useSettingsData";
 import { useTheme } from "@/hooks/useTheme";
@@ -688,8 +688,8 @@ export function AppShell() {
     // A phone that slept through the request, or a page that showed another
     // chat, learns of it on connecting. It then selects the tab, once: the panel
     // would otherwise open on whatever was used last. It opens nothing.
-    if (!live && !chatPanels.isMissed(chat, request.id)) return;
-    chatPanels.note(chat, "preview", request.id);
+    if (!live && !chatPanels.isMissed(chat, request.requestedAt)) return;
+    chatPanels.note(chat, "preview", request.requestedAt);
     // The request marks its (session, url) pair handled so follow-up prose
     // mentions of the same URL do not re-open a panel the user closed.
     if (request.source.kind === "web") {
@@ -1154,21 +1154,40 @@ export function AppShell() {
   }, [appPanels, rightPanelMode, setRightPanelMode]);
   const [appPanelTargets, setAppPanelTargets] = useState<Record<string, AppPanelTarget>>({});
   const appPanelTokenRef = useRef(0);
-  const openAppPanel = useCallback((panelId: string, url: string) => {
+  const openAppPanel = useCallback((panelId: string, url: string, result: ViewerResult) => {
     const token = ++appPanelTokenRef.current;
     setAppPanelTargets((previous) => ({ ...previous, [panelId]: { url, token } }));
-    setRightPanelMode(`app:${panelId}`);
+    const tab = `app:${panelId}` as const;
+    if (selectedSessionIdRef.current) chatPanels.note(selectedSessionIdRef.current, tab, result.at);
+    setRightPanelMode(tab);
+    // Missed while this page slept: the tab is ready, and the chat stays in view.
+    if (!result.live) return;
     setRightPanelOpen(true);
     if (isMobile) setSidebarOpen(false);
-  }, [isMobile, setRightPanelMode]);
+  }, [chatPanels, isMobile, setRightPanelMode]);
   const openAppPanelRef = useRef(openAppPanel);
   openAppPanelRef.current = openAppPanel;
   const appPanelsRef = useRef(appPanels);
   appPanelsRef.current = appPanels;
-  const [appPanelAutoOpener] = useState(() => createAppPanelAutoOpener((panelId, url) => openAppPanelRef.current(panelId, url)));
-  const handleToolResultText = useCallback((text: string, sessionId?: string) => {
-    appPanelAutoOpener.offer(text, appPanelsRef.current ?? [], sessionId ?? null);
-  }, [appPanelAutoOpener]);
+  const [appPanelAutoOpener] = useState(() => createAppPanelAutoOpener((panelId, url, result) => openAppPanelRef.current(panelId, url, result)));
+  // A page that has just loaded reads the transcript before it knows the apps.
+  const earlyResultsRef = useRef<[ViewerResult, string | null][]>([]);
+  const handleToolResult = useCallback((result: ViewerResult, sessionId: string | null) => {
+    const panels = appPanelsRef.current;
+    if (!panels) {
+      earlyResultsRef.current = [...earlyResultsRef.current, [result, sessionId] as [ViewerResult, string | null]].slice(-8);
+      return;
+    }
+    if (!findAppPanelUrl(result.text, panels)) return;
+    const chat = selectedSessionIdRef.current;
+    if (!result.live && (sessionId !== chat || !chat || !chatPanels.isMissed(chat, result.at))) return;
+    if (chat) chatPanels.seen(chat, result.at);
+    appPanelAutoOpener.offer(result, panels, sessionId);
+  }, [appPanelAutoOpener, chatPanels]);
+  useEffect(() => {
+    if (!appPanels) return;
+    for (const [result, sessionId] of earlyResultsRef.current.splice(0)) handleToolResult(result, sessionId);
+  }, [appPanels, handleToolResult]);
 
   /** A pick made in an app: into the message box, never sent. */
   const handleAppCompose = useCallback((text: string, files: File[]) => {
@@ -2115,7 +2134,7 @@ export function AppShell() {
               onOpenFile={handleOpenLinkedFile}
               onOpenPreview={handleAgentOpenPreview}
               onPreviewUrlsSeen={handlePreviewUrlsSeen}
-              onToolResultText={handleToolResultText}
+              onToolResult={handleToolResult}
               capabilities={capabilities}
               engine={activeEngine}
               activityDisplayMode={activityDisplayMode}

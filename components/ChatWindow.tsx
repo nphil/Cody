@@ -25,6 +25,7 @@ import { ModelRecoveryBanner } from "./ModelRecoveryBanner";
 import { CHAT_COLUMN_MAX_WIDTH } from "@/lib/chat-layout";
 import { useAgentSession, type AgentPhase, type HistoryLoadStatus, type NoticeItem, type RunningToolInfo, type StreamAlert, type SubagentInfo } from "@/hooks/useAgentSession";
 import { LiveToolOutputContext } from "@/hooks/useLiveToolOutput";
+import type { ViewerResult } from "@/lib/app-panel-autoopen";
 import { formatToolElapsed } from "@/lib/live-tool-output";
 import { ALL_CAPABILITIES, OMP_ENGINE_ID, normalizeCapabilities, type ActiveEngineInfo, type EngineCapabilities } from "./SettingsTabs";
 import { loadEngineInfo } from "@/lib/engine-capabilities";
@@ -80,7 +81,7 @@ interface Props {
   onOpenFile?: (filePath: string) => void;
   onOpenPreview?: (url: string, sessionId?: string) => void;
   onPreviewUrlsSeen?: (urls: string[], sessionId?: string) => void;
-  onToolResultText?: (text: string, sessionId?: string) => void;
+  onToolResult?: (result: ViewerResult, sessionId: string | null) => void;
   /** The open session's own model catalog, for engines that publish models
    * per SESSION (ACP) rather than in a registry: what Settings › Models
    * lists for them. Null under an engine with a global registry. */
@@ -571,7 +572,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
     </>
   );
 });
-export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResultText, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
+export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResult, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
 /** Memoized: AppShell holds ~60 state values (git badge polls, update checks,
  *  the context-usage tick ChatWindow itself pushes up), and each of those
  *  re-renders would otherwise rebuild this whole tree. */
@@ -673,7 +674,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
   } = useAgentSession({
     session, newSessionCwd, subagentsCapable, engineName: engine?.shortName, thinkingDefaultExpanded, onAgentEnd: wrappedOnAgentEnd, onSessionNamed, onSessionCreated, onSessionForked,
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsPanelOpen,
-    onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResultText,
+    onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResult,
     newSessionPresetId: presetState.newSessionPresetId,
     sideQuestionsCapable,
   });

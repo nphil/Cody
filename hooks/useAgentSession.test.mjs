@@ -24,22 +24,26 @@ const locales = Object.fromEntries(
 
 test("a connected frame reporting an idle engine settles the believed-running turn", () => {
   assert.match(hook, /shouldClearLostTurn\(agentRunningRef\.current && runConfirmedRef\.current, event\)/);
-  assert.match(hook, /lostTurnRecoveryRef\.current\?\.\(sid\)/);
-  // The recovery settles the run through the same path a missed agent_end takes
-  // and raises a banner — it does not merely flip a flag.
+  assert.match(hook, /lostTurnRecoveryRef\.current\?\.\(sid, event\.ended === true\)/);
+  // The recovery settles the run through the same path a missed agent_end takes.
+  // Only then, with the transcript read again, may it say that a message was lost.
   const recovery = hook.slice(
-    hook.indexOf("lostTurnRecoveryRef.current = (sid: string)"),
+    hook.indexOf("const settleUnseenEnd = useCallback"),
     hook.indexOf("const waitForPromptSettlement"),
   );
-  assert.match(recovery, /setStreamAlert\(\{ kind: "turn_lost" \}\)/);
-  assert.match(recovery, /finishPromptWithoutStream\(sid, promptRunIdRef\.current\)/);
+  assert.match(recovery, /finishPromptWithoutStream\(sid, runId, ended \|\| !runConfirmedRef\.current \? undefined : /);
+  // On wake the poll can settle the turn before the stream is back: it has to ask too,
+  // or a message that really was lost disappears without a word.
+  const reconcile = hook.slice(hook.indexOf("const reconcileAgentState = useCallback"), hook.indexOf("const refreshTodoState = useCallback"));
+  assert.match(reconcile, /settleUnseenEnd\(sid, runId, data\.ended === true\)/);
+  assert.match(recovery, /if \(turnWasLost\(before, transcript\)\) setStreamAlert\(\{ kind: "turn_lost" \}\)/);
 });
 
 test("a lost turn is never auto-resent", () => {
   // Re-sending a mutating instruction the user cannot see is worse than losing
   // it: the recovery path must not reach for the prompt command.
   const recovery = hook.slice(
-    hook.indexOf("lostTurnRecoveryRef.current = (sid: string)"),
+    hook.indexOf("const settleUnseenEnd = useCallback"),
     hook.indexOf("const waitForPromptSettlement"),
   );
   assert.doesNotMatch(recovery, /sendAgentCommand/);

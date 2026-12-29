@@ -143,7 +143,8 @@ export async function GET(
       // (a turn in flight, a shell command, a compaction); anything we are about
       // to resume below is idle by definition — the spawn is a brand-new child
       // that inherited no turn, and no agent_end will ever arrive for the one
-      // that died. A client waiting on that turn must stop waiting.
+      // that died. A client waiting on that turn must stop waiting. `ended`
+      // says this very process saw a run finish: nothing was lost with it.
       // A closed stream is re-opened by the browser after `retry` ms. It
       // closes on purpose when the session behind it closes (below), and the
       // default ~3 s would leave a restarted chat deaf for that long.
@@ -152,7 +153,8 @@ export async function GET(
       } catch {
         closed = true;
       }
-      encode({ type: "connected", sessionId: id, running: alive ? alive.isRunning() : false });
+      const running = alive?.isRunning() ?? false;
+      encode({ type: "connected", sessionId: id, running, ...(!running && alive?.hasEndedRun?.() ? { ended: true } : {}) });
 
       // A chat that went on to another engine (lib/threads) keeps one row: a page
       // still on an earlier segment's id is told where the chat runs now, and the

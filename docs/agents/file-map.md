@@ -486,8 +486,8 @@ lib/
   app-panels.ts        registered app panels: types and the one entry validator (browser-safe)
   app-panels-store.ts  `<agent dir>/cody-app-panels.json` (also read by the CSP)
   app-panel-bridge.ts  validator for what an app panel's iframe may post (compose, ready, title)
-  app-panel-autoopen.ts  a live tool result with a `Viewer: <address>` line of a registered app opens its panel
-  panel-focus.ts  which Preview or app tab each chat shows, and which display request this device missed
+  app-panel-autoopen.ts  a live tool result with a `Viewer: <address>` line of a registered app opens its panel; one this page missed selects its tab
+  panel-focus.ts  which Preview or app tab each chat shows, and which preview or app page this device missed
   preview-screenshot.ts server-side headless-Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot, read_app_logs and forge: ONE definition + handler each, used by omp's host tools AND the ACP bridge (via /api/internal/server-tools)
   browser-host-calls.ts  pending table + round trip for open_url/notify/open_file (BrowserHostCalls): omp's wrapper and every AcpEngineSession share it
@@ -1157,7 +1157,7 @@ lib/sidebar-prefs.ts                 sidebar view preferences kept in the browse
 lib/skill-lock.ts                    skill lock-file reading
 lib/skill-updates.ts                 "is this installed skill the newest" via git tree hash
 lib/slow-mode-state.ts               composer view of omp's slow mode and usage-limit stage
-lib/stream-recovery.ts               decisions that keep a turn from wedging when the engine dies
+lib/stream-recovery.ts               decisions that keep a turn from wedging when the engine dies, and tell a lost turn from one that ended while the page was away
 lib/stream-reveal-split.ts           splits a growing markdown buffer into committed prefix and live tail
 lib/subagent-format.ts               helper context gauge formatting
 lib/subagent-history.ts              helper transcripts beside the parent session file

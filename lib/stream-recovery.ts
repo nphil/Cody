@@ -12,13 +12,17 @@
  * EventSource) so they can be reasoned about and tested on their own:
  *
  *  1. `shouldClearLostTurn` — reconcile the client's belief against the run
- *     state the server stamps on every `connected` frame.
+ *     state the server stamps on every `connected` frame; `turnWasLost` then
+ *     tells a turn that died from one that ended while the page was away.
  *  2. `evaluateStreamHealth` — a watchdog so a stream that is not delivering
  *     stops being rendered as a healthy "Waiting for model…".
  *  3. `reconnectDelayMs` / `shouldGiveUpReconnecting` — bounded, backed-off
  *     manual reconnects instead of a fixed-interval retry loop that can hammer
  *     a 404 forever.
  */
+import { messageReplayKey } from "./attach-replay";
+import { ENGINE_CRASH_CUSTOM_TYPE, readEngineCrashNotice } from "./engine-crash";
+import type { AgentMessage } from "./types";
 
 /** `EventSource.OPEN`, spelled out: this module never touches the DOM. */
 export const EVENT_SOURCE_OPEN = 1;
@@ -59,8 +63,9 @@ export function shouldGiveUpReconnecting(failingSince: number | null, now: numbe
  * told it nothing is?
  *
  * The `connected` frame carries `running` — the engine's actual run state at
- * (re)connect time. `running: false` while the client is waiting means the turn
- * died with the old process: clear the waiting state and tell the user. A frame
+ * (re)connect time. `running: false` while the client is waiting means no
+ * agent_end is coming: clear the waiting state. It does not say why; the turn
+ * may simply have ended while this page was cut off (`turnWasLost`). A frame
  * WITHOUT the field comes from a server that predates this contract; never
  * guess from its absence, or an older server would cancel live turns.
  *
@@ -74,6 +79,63 @@ export function shouldClearLostTurn(believedRunning: boolean, frame: unknown): b
   if (!believedRunning) return false;
   if (typeof frame !== "object" || frame === null) return false;
   return (frame as { running?: unknown }).running === false;
+}
+
+/** The chat's own line about its engine that says what became of the run, and what Cody does next. */
+function explainsStop(message: AgentMessage): boolean {
+  if (message.role !== "custom" || message.customType !== ENGINE_CRASH_CUSTOM_TYPE) return false;
+  const notice = readEngineCrashNotice(message.details);
+  if (!notice || notice.reason === "helper_switched") return false;
+  // A burn-guard line about a helper: the run went on.
+  return notice.reason !== "token_burn" || notice.recovery === "manual";
+}
+
+/**
+ * What omp writes on a reply a person stopped (`USER_INTERRUPT_LABEL` there).
+ * An `aborted` reply with other words was cut off: by an engine told to close,
+ * or by the next one, which closes the turn a dead process left open. Held
+ * against the real engine by lib/run-recovery/real-omp.test.mjs.
+ */
+const STOPPED_BY_PERSON = "Interrupted by user";
+
+function isUnfinished(message: AgentMessage): boolean {
+  if (message.role !== "assistant") return message.role === "user" || message.role === "toolResult";
+  if (message.stopReason === "aborted") return message.errorMessage !== undefined && message.errorMessage !== STOPPED_BY_PERSON;
+  return message.stopReason ? message.stopReason === "toolUse" : message.content.some((block) => block.type === "toolCall");
+}
+
+/** The page had this message before the one it waited on: it belongs to an earlier turn. */
+function precedesPrompt(before: readonly AgentMessage[], message: AgentMessage): boolean {
+  const key = messageReplayKey(message);
+  const known = key === null ? -1 : before.findIndex((held) => messageReplayKey(held) === key);
+  return known >= 0 && before.slice(known).some((held) => held.role === "user");
+}
+
+/**
+ * Did the turn this page waited for die, so that its message must be sent
+ * again? A phone loses its stream whenever the screen goes off, so an idle
+ * engine on reconnect mostly means the turn ENDED meanwhile. Telling a person
+ * to send again then makes the agent do the work twice.
+ *
+ * `before` is what the page held, `after` the transcript read again since
+ * (null: the chat has no file). Only a transcript whose newest turn has no end,
+ * or that does not have the message at all, says lost. A chat that explains
+ * itself (the engine died, Cody is picking it up again) needs no second word.
+ */
+export function turnWasLost(before: readonly AgentMessage[], after: readonly AgentMessage[] | null): boolean {
+  if (after === null) return true;
+  let lost: boolean | null = null;
+  for (let index = after.length - 1; index >= 0; index -= 1) {
+    const message = after[index];
+    // omp's own closing entries can stand after the line that explains them.
+    if (explainsStop(message)) return precedesPrompt(before, message);
+    if (lost === null) {
+      if (isUnfinished(message)) lost = true;
+      else if (message.role === "assistant") lost = precedesPrompt(before, message);
+    }
+    if (message.role === "user") break;
+  }
+  return lost ?? false;
 }
 
 export interface StreamHealthInput {
