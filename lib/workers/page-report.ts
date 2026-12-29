@@ -316,7 +316,8 @@ async function readTitle(sessionId: string): Promise<string> {
   }
 }
 
-function chatTitle(sessionId: string): Promise<string> {
+/** What the person calls the chat; "Chat" when nothing says it soon. */
+export function chatTitle(sessionId: string): Promise<string> {
   const now = Date.now();
   let cached = titles.get(sessionId);
   if (!cached || now - cached.at > TITLE_CACHE_MS) {

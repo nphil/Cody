@@ -47,6 +47,9 @@ export interface ProcessInfo {
   start: string;
   /** Memory only this process keeps alive, swapped-out parts included, bytes. */
   bytes: number;
+  /** Processor time it has used, and what its ended children had used, in ticks of a hundredth of a second. */
+  ticks: number;
+  endedTicks: number;
   argv: string[];
 }
 
@@ -56,10 +59,14 @@ export interface HeavyCommand {
   /** The command and everything it started, the command first. */
   processes: ProcessInfo[];
   bytes: number;
-  /** The command line, shortened, or what it is: for people and agents. */
+  /** The command line, shortened, or what it is: only for the chat that wrote it, because a command line can hold a password. */
   label: string;
+  /** The program's name, or what it is: for everybody else. */
+  name: string;
   /** A command line, eval's Python kernel, or an open analysis database. */
   kind: "command" | "kernel" | "database";
+  /** `run_on_worker` runs it here because Cody decided so. */
+  placed: boolean;
 }
 
 function readText(file: string): string | null {
@@ -80,7 +87,15 @@ function readProcess(procRoot: string, pid: number): ProcessInfo | null {
   const kb = (name: string): number => Number(new RegExp(`^${name}:\\s+(\\d+) kB$`, "m").exec(status)?.[1] ?? 0);
   const argv = (readText(`${procRoot}/${pid}/cmdline`) ?? "").split("\0").filter(Boolean);
   if (argv.length === 0 || !fields[19]) return null;
-  return { pid, ppid: Number(fields[1]), start: fields[19], bytes: (kb("RssAnon") + kb("RssShmem") + kb("VmSwap")) * 1024, argv };
+  return {
+    pid,
+    ppid: Number(fields[1]),
+    start: fields[19],
+    bytes: (kb("RssAnon") + kb("RssShmem") + kb("VmSwap")) * 1024,
+    ticks: Number(fields[11]) + Number(fields[12]),
+    endedTicks: Number(fields[13]) + Number(fields[14]),
+    argv,
+  };
 }
 
 export function readProcesses(procRoot = "/proc"): ProcessInfo[] {
@@ -107,19 +122,31 @@ function isEngine(argv: readonly string[], toolsDir: string | null): boolean {
   return argv.slice(0, 4).some((word) => ENGINE_NAMES.has(path.basename(word)) || (toolsDir !== null && word.startsWith(`${toolsDir}/`)));
 }
 
+const INTERPRETER = /^(?:python[\d.]*|node|bun|deno|perl|ruby|(?:ba|z|da)?sh)$/;
+
+/** What a person calls the program: `cargo`, or the script an interpreter runs. Never an argument, which can be a password. */
+export function programName(argv: readonly string[]): string {
+  const program = path.basename(argv[0] ?? "");
+  const script = INTERPRETER.test(program) ? argv.slice(1, 6).find((word) => /^[\w./~+-]+\.(?:py|[cm]?[jt]s|sh|pl|rb)$/.test(word)) : undefined;
+  return (script ? path.basename(script) : program).replace(/[^\w.+-]/g, "").slice(0, 40) || "a program";
+}
+
 function labelOf(argv: readonly string[]): string {
   const words = argv.map((word) => (word.startsWith("/") ? path.basename(word) : word)).join(" ").replace(/\s+/g, " ").trim();
   return words.length > 100 ? `${words.slice(0, 99)}…` : words;
 }
 
 /** What this process is to the chat that owns it. A database is named after its folder: `<agent dir>/ghidra-projects/<16 hex>-<program>`. */
-function describe(entry: ProcessInfo, procRoot: string): Pick<HeavyCommand, "kind" | "label"> {
+function describe(entry: ProcessInfo, procRoot: string): Pick<HeavyCommand, "kind" | "label" | "name"> {
   for (const word of entry.argv.slice(1, 4)) {
-    if (KERNEL_SCRIPT.test(word)) return { kind: "kernel", label: "the Python kernel of eval" };
+    if (KERNEL_SCRIPT.test(word)) return { kind: "kernel", label: "the Python kernel of eval", name: "the Python kernel of eval" };
     const backend = DATABASE_SCRIPT.exec(word)?.[1];
-    if (backend) return { kind: "database", label: `${DATABASE_NAMES[backend]} database ${folderOf(procRoot, entry.pid) ?? ""}`.trim() };
+    if (backend) {
+      const label = `${DATABASE_NAMES[backend]} database ${folderOf(procRoot, entry.pid) ?? ""}`.trim();
+      return { kind: "database", label, name: label };
+    }
   }
-  return { kind: "command", label: labelOf(entry.argv) };
+  return { kind: "command", label: labelOf(entry.argv), name: programName(entry.argv) };
 }
 
 function folderOf(procRoot: string, pid: number): string | null {
@@ -184,7 +211,7 @@ export function findCommands(search: CommandSearch = {}): HeavyCommand[] {
       }
       const what = describe(entry, procRoot);
       const processes = what.kind === "kernel" ? [entry] : tree;
-      commands.push({ scratch, processes, bytes: processes.reduce((sum, member) => sum + member.bytes, 0), ...what });
+      commands.push({ scratch, processes, bytes: processes.reduce((sum, member) => sum + member.bytes, 0), placed: fromServer, ...what });
       // What a cell started ends by itself; the kernel with the chat's variables stays.
       if (what.kind === "kernel") visit(entry.pid, false);
     }

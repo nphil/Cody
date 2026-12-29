@@ -102,6 +102,14 @@ export const MAX_WARM_PROJECTS = 300;
 export const COLD_BUILD = 1.8;
 export const COLD_OTHER = 1.1;
 const BUILDS = /rust|cargo|gradle|swift|ios|xcode|\bzig|\bmake|ninja|build|compile/i;
+/** The small fixed task ({@link MemoryLedger.speeds}) counts as much as this many comparisons of real work ({@link timesAsLong}). */
+export const SPEED_PRIOR = 6;
+/** Work that took less than this on both machines says nothing about their speed. */
+const SPEED_MIN_MS = 15_000;
+/** No machine is taken to need more than this many times as long as another. */
+const SPEED_MAX = 6;
+/** Two runs further apart than this many times did not do the same work: one of them broke off. */
+const SAME_WORK = 20;
 
 /** A command usually takes the median of its last successful runs, this many of them. */
 export const DURATION_RUNS = 5;
@@ -348,18 +356,66 @@ function timedRuns(ledger: MemoryLedger, job: JobIdentity, now: number): [Durati
   return [exact, timed(inProject), timed(anywhere)];
 }
 
+/** What {@link timesAsLong} worked out, for as long as the ledger's runs stay as they are. */
+const ratios = new WeakMap<MemoryLedger, Map<string, number>>();
+
+/**
+ * How many times as long the same work takes on `machine` as on `other`. Real
+ * work says it best: everything in the ledger that ran on both. The small fixed
+ * task called the gaming PC 1.2 times as fast as the others, which was 3.3 times
+ * as fast in 30 real comparisons (2026-12-28), so it only counts until there are
+ * enough of them.
+ */
+export function timesAsLong(ledger: MemoryLedger, machine: string, other: string): number {
+  if (machine === other) return 1;
+  let known = ratios.get(ledger);
+  if (!known) ratios.set(ledger, (known = new Map()));
+  const name = `${machine}\n${other}`;
+  const before = known.get(name);
+  if (before !== undefined) return before;
+
+  const compared: number[] = [];
+  for (const runs of [ledger.durations, ledger.kinds]) {
+    for (const [key, list] of Object.entries<ReadonlyArray<DurationRecord | KindRecord>>(runs)) {
+      // Work of one kind from all projects together compares different work.
+      if (key.startsWith("*\n")) continue;
+      const cold = BUILDS.test(key.slice(key.indexOf("\n") + 1)) ? COLD_BUILD : COLD_OTHER;
+      const typical = (place: string): number | null => {
+        const times = list.flatMap((run) => (run.machine === place && run.ms ? [run.warm === false ? run.ms / cold : run.ms] : []));
+        return times.length > 0 ? median(times) : null;
+      };
+      const here = typical(machine);
+      const there = typical(other);
+      if (here === null || there === null || Math.max(here, there) < SPEED_MIN_MS) continue;
+      const times = here / there;
+      if (times <= SAME_WORK && times >= 1 / SAME_WORK) compared.push(Math.log(times));
+    }
+  }
+  const speeds = Object.values(ledger.speeds);
+  const speed = (id: string) => ledger.speeds[id] ?? (speeds.length > 0 ? median(speeds) : 1);
+  const measured = Math.log(speed(machine) / speed(other));
+  const learned = compared.length > 0 ? (compared.length * median(compared) + SPEED_PRIOR * measured) / (compared.length + SPEED_PRIOR) : measured;
+  const ratio = Math.min(SPEED_MAX, Math.max(1 / SPEED_MAX, Math.exp(learned)));
+  known.set(name, ratio);
+  return ratio;
+}
+
+/** The processor time the fixed small task took on a machine, ms. */
+export function recordSpeed(ledger: MemoryLedger, machine: string, ms: number): void {
+  ledger.speeds[machine] = ms;
+  ratios.delete(ledger);
+}
+
 /**
  * How long a run would have taken on `machine`: one from elsewhere is converted
  * with how fast the two machines are, and one that found the project's caches
  * (or not) with what a cold start costs that kind of work.
  */
 function convertTo(ledger: MemoryLedger, job: JobIdentity, machine: string, now: number): (run: DurationRecord) => number {
-  const known = Object.values(ledger.speeds);
-  const speed = (id: string | undefined) => (id !== undefined ? ledger.speeds[id] : undefined) ?? (known.length > 0 ? median(known) : 1);
   const warm = isWarm(ledger, job.project, machine, now);
   const cold = BUILDS.test(job.kind) ? COLD_BUILD : COLD_OTHER;
   return (run) => {
-    const converted = run.machine === undefined ? run.ms : (run.ms * speed(machine)) / speed(run.machine);
+    const converted = run.machine === undefined ? run.ms : run.ms * timesAsLong(ledger, machine, run.machine);
     return run.warm === undefined || run.warm === warm ? converted : warm ? converted / cold : converted * cold;
   };
 }
@@ -367,12 +423,17 @@ function convertTo(ledger: MemoryLedger, job: JobIdentity, machine: string, now:
 /**
  * How long the job would run on one machine with enough free cores, ms, from
  * the closest runs like it ({@link convertTo}); null when there is none.
+ *
+ * Every machine is judged by the same runs, wherever they were. Runs of one kind
+ * of work differ widely (typically by 2.2 times), so judging each machine by its
+ * own few chose between them almost by chance: one broken run of 5 seconds sent
+ * a training of 38 minutes to the slowest machine, while the PC, which needs a
+ * third of that, was free (2026-12-28).
  */
 export function forecastMs(ledger: MemoryLedger, job: JobIdentity, machine: string, now: number): number | null {
   const runs = timedRuns(ledger, job, now).find((list) => list.length > 0);
   if (!runs) return null;
-  const here = runs.filter((run) => run.machine === machine);
-  return Math.round(median((here.length > 0 ? here : runs).map(convertTo(ledger, job, machine, now))));
+  return Math.round(median(runs.map(convertTo(ledger, job, machine, now))));
 }
 
 /**
@@ -414,6 +475,7 @@ export function recordKind(ledger: MemoryLedger, job: JobIdentity, run: { at: nu
   for (const key of kindKeys(job)) ledger.kinds[key] = [...(ledger.kinds[key] ?? []), record].slice(-KIND_RUNS);
   if (run.ms !== null) ledger.durations[job.key] = [...(ledger.durations[job.key] ?? []), { at: run.at, ms: run.ms, machine: run.machine, warm: record.warm }].slice(-DURATION_RUNS);
   (ledger.warm[job.project] ??= {})[run.machine] = run.at;
+  ratios.delete(ledger);
 }
 
 /** What a command needed lately, with the margin, in bytes; null when it has not run lately (unknown: anything will do). */

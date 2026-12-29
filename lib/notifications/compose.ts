@@ -32,6 +32,7 @@ export const EVENT_TITLES: Record<NotificationEventId, string> = {
   accountSignedOut: "Signed out",
   engineDbDamaged: "Engine database",
   memoryHigh: "Memory high",
+  serverBusy: "Server busy",
   workerDiskLow: "Worker disk",
 };
 
@@ -50,6 +51,7 @@ export const EVENT_TAGS: Record<NotificationEventId, string> = {
   accountSignedOut: "key",
   engineDbDamaged: "floppy_disk",
   memoryHigh: "chart_with_upwards_trend",
+  serverBusy: "hourglass_flowing_sand",
   workerDiskLow: "floppy_disk",
 };
 

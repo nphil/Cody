@@ -127,7 +127,7 @@ declare global {
 }
 
 /** Push a note about one of Cody's machines to everyone who keeps that kind on. */
-export async function notifyMachineEvent(event: "memoryHigh" | "workerDiskLow", title: string, message: string): Promise<void> {
+export async function notifyMachineEvent(event: "memoryHigh" | "serverBusy" | "workerDiskLow", title: string, message: string): Promise<void> {
   for (const recipient of recipientsForAccountEvent()) {
     const { prefs } = recipient;
     if (!isConfigured(prefs) || !prefs.events[event].enabled) continue;
@@ -177,9 +177,9 @@ function relieve(state: WatchState, memory: LocalMemory, share: number, now: num
   state.over = 0;
   state.settleUntil = now + SETTLE_MS;
   act.end(command);
-  const text = `Cody ended ${command.label} (${gb(command.bytes)} GB): ${gb(memory.usedBytes)} of ${gb(memory.limitBytes)} GB of memory were in use, and a full server freezes every chat.`;
+  const text = `Cody ended ${command.name} (${gb(command.bytes)} GB): ${gb(memory.usedBytes)} of ${gb(memory.limitBytes)} GB of memory were in use, and a full server freezes every chat.`;
   console.warn(`[memory] ${text}`);
-  act.event({ at: now, machine: "local", kind: "high", text, detail: { what: "stopped", command: command.label, bytes: command.bytes, usedBytes: memory.usedBytes, limitBytes: memory.limitBytes } });
+  act.event({ at: now, machine: "local", kind: "high", text, detail: { what: "stopped", command: command.name, bytes: command.bytes, usedBytes: memory.usedBytes, limitBytes: memory.limitBytes } });
   later("telling the chat", act.stopped(command, memory, now));
   later("the notification", act.notify("Cody ended a program to stay alive", `${text} The chat that ran it has been told.`));
   return true;

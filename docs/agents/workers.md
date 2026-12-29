@@ -77,11 +77,18 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   how long such a job runs on that machine × how few cores are free there (a job wants 6, `WANT_CORES`; at most 6 times as
   long). The run time comes from the ledger: the same command in the project, else the same KIND of work in the project
   (`jobKind`: "Rust tests", "ios-check", a script by its own file name, plus the tools asked for), else that kind anywhere; agents rarely write a command
-  twice. The machine's own runs count alone; runs elsewhere are converted by the machines' speeds (the worker check times
-  a fixed small task in processor time once a week, `<work root>/.speed`) and by whether the project was built there within
-  a week (a cold build counts `COLD_BUILD`, 1.8 times as long), so a project tends to stay where its caches are until
-  that machine is clearly busier. Nothing known: 90 s everywhere, so free cores decide. The result's Timing line says what
-  was expected there and on the next best machine.
+  twice. The middle of those runs counts, WHEREVER they were; each is converted to the machine in question by how fast the
+  two are (`timesAsLong`) and by whether the project was built there within a week (a cold build counts `COLD_BUILD`, 1.8
+  times as long). Nothing known: 90 s everywhere, so free cores decide. The result's Timing line says what was expected
+  there and on the next best machine.
+  - *All machines are judged by the same runs.* Until 0.113.0 each was judged by its own few. Runs of one kind differ by 2.2
+    times typically (caches, broken commands that end in `| tail` and exit 0), so the choice was close to chance: a broken run of
+    5.6 s made Cody expect 5 s on this server and 16 min on the PC for a training that then took 38 min here (2026-12-28).
+    Replayed on 922 jobs of three days, the PC was called the slower machine in 28% of them before and in 7% after. A cleverer
+    forecast (similar commands, other percentiles) did not get below that 2.2, so do not try that again; keep the noise out of the CHOICE.
+  - *Speed is learned from real work*: everything in the ledger that ran on both machines (the middle of the ratios, those
+    beyond 20 times left out, 6 times at most). The fixed small task of the worker check (once a week, `<work root>/.speed`) weighs
+    as much as 6 of them (`SPEED_PRIOR`). Alone it called the PC 1.2 times as fast as the others; real work says 3.3.
 - **Promised memory** (`spareMemoryMB`). Every job Cody has on a worker counts with what it will need at its peak (1 GB when
   unknown), not with what it holds now: two 6 GB builds asked for in one moment never share a 10 GB machine. A job that
   fits nowhere for now, but would once something ends, waits: 4 min for full room, then until that much is free at the
@@ -115,6 +122,15 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   Nothing on this path may load a module late: loading the session manager while memory was gone added 20 s of silence
   in the proof. Measured with a real `memory.high` of 3 GB on the Proxmox worker (12 programs filling it): 97 to 114 s
   without an answer before, 0.2 s after; up to 14 s when they take 3 GB within 2 s.
+- **Programs that hog this server** (`lib/machines/cpu-watch.ts`). The gate and the nudge know builds and test suites; an emulator, a
+  training or a renderer in an agent's own shell they do not. Every 30 s three kernel files say how much of the time something of Cody's
+  waited for a core (`cpu.pressure`: what the chats feel, unlike a busy processor). From 20% of the last minute the processes are read
+  too (9 ms), and a chat whose commands took a fifth of the cores (two at least) on average over 6 looks reads once in 30 min that it
+  should use `run_on_worker` or run fewer (`moveNote`). A job Cody itself put here (`placed`) does not count. 30% of five minutes for
+  ten minutes: one `serverBusy` push, at most every two hours, that says which chat uses how many cores and how much everything outside
+  Cody takes. It only reads and ends nothing. **Others are named by program (`programName`), never by command line**, which can hold a
+  password; that holds for the memory guard's push as well. What runs outside Cody is one figure: naming it would need Docker access.
+  A process that ends moves its whole time to its parent's account (`usageSince` takes off what was counted already).
 - **Queue and fallback** (`scheduler.ts`). One dispatcher per server; a freed slot goes to the oldest job that can use it,
   except that chats take turns (`turns`: fewest jobs running or ahead, then served longest ago; after 5 min only age counts). 16 jobs wait at most, 30 min each. It re-looks every 5 s while anything waits. Knowledge
   of a worker, newest wins: live meter (6 s fresh), ssh probe (cached 15 s, a failure 30 s, dropped when a job ends
@@ -341,6 +357,9 @@ Cody. With no page set up there is no timer, no request and nothing else changes
 - That holds for the worker beside Cody as well: while the server is busy a job waits up to `HOST_BUSY_WAIT_MS` (5 min) for a place on another
   machine that is full but could take it, before it goes there. One known to run for a minute at most waits 30 s
   (`SHORT_WAIT_MS`): on a full day 64 jobs waited out the five minutes, many for seconds of work.
+- **While it is busy, this server runs one job at a time**, in Cody and on the worker beside it together (up to 6 fitted before, 5 ran
+  at once on 2026-12-28 and slowed each other). The next one waits up to `HOST_SHARE_WAIT_MS` (10 min; a short one 30 s) and then goes
+  anyway, so that nobody is refused for it.
 - Two jobs that need more memory than a worker has can crawl for a quarter of an hour before the kernel stops one. The job script therefore
   watches the control group's `memory.pressure` ("full", 10 s): 40% or more for about a minute with an older job alive beside it, and the newer
   job stops itself, reports a kill (`.choked`) and is run elsewhere (`CHOKED_PERCENT`, `CHOKED_ROUNDS`, `OLDER_FUNCTION` in `remote.ts`).

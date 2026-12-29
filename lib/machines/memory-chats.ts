@@ -70,8 +70,12 @@ export async function tellSession(session: EngineSession | undefined, text: stri
   }
 }
 
+/** The open chat that runs in this scratch folder. */
+export function sessionOfScratch(scratch: string): EngineSession | undefined {
+  return [...(globalThis.__ompSessions?.values() ?? [])].find((live) => live.scratchDir && path.basename(live.scratchDir) === scratch);
+}
+
 /** {@link tellSession} for the chat that runs in this scratch folder. */
 export async function tellChat(scratch: string, text: string, now: number): Promise<void> {
-  const session = [...(globalThis.__ompSessions?.values() ?? [])].find((live) => live.scratchDir && path.basename(live.scratchDir) === scratch);
-  await tellSession(session, text, `memory-${scratch}-${now}`);
+  await tellSession(sessionOfScratch(scratch), text, `memory-${scratch}-${now}`);
 }

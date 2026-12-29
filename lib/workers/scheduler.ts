@@ -49,7 +49,9 @@ import type { PlacementRequest, ProbeOutcome, Refusal, WorkerCandidate, WorkerLo
  *
  * A busy server is the last choice also for the worker beside Cody: a job waits
  * up to {@link HOST_BUSY_WAIT_MS} for a place on another machine that is full now
- * (a short one {@link SHORT_WAIT_MS}).
+ * (a short one {@link SHORT_WAIT_MS}). And it runs one job at a time while it is
+ * busy, here and on that worker together: side by side they only slow each other
+ * down. The next one waits up to {@link HOST_SHARE_WAIT_MS}, never until refused.
  */
 
 /** At most this many jobs wait at once; the next one is told to try later. */
@@ -76,6 +78,8 @@ export const TIGHT_MAX_WAIT_MS = 25 * 60_000;
 export const HOST_BUSY_WAIT_MS = 5 * 60_000;
 /** ... but one known to run for no longer than {@link SHORT_RUN_MS} only this long: it is over before it could slow anybody, and 5 minutes for 15 seconds of work were the rule on a full day. */
 export const SHORT_WAIT_MS = 30_000;
+/** While this server's own machine is busy and already runs a job, the next one for it waits at most this long (a short one {@link SHORT_WAIT_MS}). */
+export const HOST_SHARE_WAIT_MS = 10 * 60_000;
 export const SHORT_RUN_MS = 60_000;
 /** Memory a job of unknown size is taken to need, MB. */
 export const UNKNOWN_NEED_MB = 1024;
@@ -418,17 +422,20 @@ export class WorkerScheduler {
       const placement = place(candidates, wanted);
       if (this.wakeFor(waiter, candidates, wanted, now)) continue;
 
+      /** This server's own machine is busy: a job here would slow every chat. */
+      const hostBusy = candidates.some(lastResort);
+      const short = candidates.some((candidate) => lastResort(candidate) && (request.runMs?.(candidate.id) ?? Infinity) <= SHORT_RUN_MS);
+      const busyWaitMs = short ? SHORT_WAIT_MS : HOST_BUSY_WAIT_MS;
+      const hostJobs = this.localRunning + candidates.reduce((sum, candidate) => sum + (candidate.sameHost ? candidate.running : 0), 0);
+      const hostTaken = hostBusy && hostJobs > 0 && waitedMs < (short ? SHORT_WAIT_MS : HOST_SHARE_WAIT_MS) ? "this server is busy and already runs a job, so this one waits for that to end" : null;
       // Running here, if this server may take another job now: the lease is counted at once, so two jobs in one pass cannot both take the last slot.
       const hold: { reason: string | null } = { reason: null };
       const goLocal = (why: string): boolean => {
-        hold.reason = this.localHold(waitedMs);
+        hold.reason = hostTaken ?? this.localHold(waitedMs);
         if (hold.reason) return false;
         waiter.settle({ kind: "local", why, waitedMs, release: this.takeLocal() });
         return true;
       };
-      /** This server's own machine is busy: a job here would slow every chat. */
-      const hostBusy = candidates.some(lastResort);
-      const busyWaitMs = candidates.some((candidate) => lastResort(candidate) && (request.runMs?.(candidate.id) ?? Infinity) <= SHORT_RUN_MS) ? SHORT_WAIT_MS : HOST_BUSY_WAIT_MS;
 
       let why: string;
       const machine = placement.kind === "placed" ? machines.find((candidate) => candidate.id === placement.id) : undefined;
@@ -441,10 +448,11 @@ export class WorkerScheduler {
         const later = placement.tight && request.needMB && waitedMs < (placement.roomNow ? TIGHT_WAIT_MS : TIGHT_MAX_WAIT_MS)
           ? candidates.find((candidate) => candidate.running > 0 && candidate.healthy && (candidate.onCall === undefined || candidate.onCall === "ready") && couldTake(candidate, wanted))
           : undefined;
-        const other = candidates.some((candidate) => candidate.id === placement.id && lastResort(candidate)) && waitedMs < busyWaitMs
+        const onHost = candidates.some((candidate) => candidate.id === placement.id && lastResort(candidate));
+        const other = onHost && waitedMs < busyWaitMs
           ? candidates.find((candidate) => !lastResort(candidate) && candidate.running > 0 && candidate.healthy && (candidate.onCall === undefined || candidate.onCall === "ready") && couldTake(candidate, wanted))
           : undefined;
-        if (!later && !other) {
+        if (!later && !other && !(onHost && hostTaken)) {
           const { expectedMs: expected, next } = placement;
           waiter.settle({
             kind: "worker",
@@ -458,7 +466,7 @@ export class WorkerScheduler {
         }
         why = later && request.needMB
           ? `jobs like this one lately needed about ${gigabytes(request.needMB * 1024 * 1024)} GB of memory, and the jobs already on ${later.label} leave less than that for now`
-          : `this server is busy, so it waits for a place on ${other?.label} first`;
+          : other ? `this server is busy, so it waits for a place on ${other.label} first` : (hostTaken ?? "");
       } else {
         why = placement.kind === "none" ? describeRefusals(placement.refusals) : placement.kind === "busy" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
         if (!request.local) {

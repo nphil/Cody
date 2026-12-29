@@ -21,6 +21,7 @@ const { getTerminalManager } = jiti("../lib/terminal-manager.ts");
 const { startEngineHousekeeping, stopEngineHousekeeping } = jiti("../lib/harness/housekeeping.ts");
 const { startQuotaWatch, stopQuotaWatch } = jiti("../lib/notifications/quota-watch.ts");
 const { startMemoryWatch, stopMemoryWatch } = jiti("../lib/machines/memory-watch.ts");
+const { startCpuWatch, stopCpuWatch } = jiti("../lib/machines/cpu-watch.ts");
 const { startScheduledSender, stopScheduledSender } = jiti("../lib/scheduled/scheduler.ts");
 const { startRunRecovery, stopRunRecovery } = jiti("../lib/run-recovery/supervisor.ts");
 const { markServerShuttingDown } = jiti("../lib/run-recovery/shutdown.ts");
@@ -183,6 +184,7 @@ async function main(argv = process.argv.slice(2)) {
     stopEngineHousekeeping();
     stopQuotaWatch();
     stopMemoryWatch();
+    stopCpuWatch();
     stopScheduledSender();
     stopPageReporter();
     stopMachineSampler();
@@ -199,6 +201,7 @@ async function main(argv = process.argv.slice(2)) {
     startEngineHousekeeping();
     startQuotaWatch();
     startMemoryWatch();
+    startCpuWatch();
     startScheduledSender();
     startRunRecovery();
     startPageReporter();

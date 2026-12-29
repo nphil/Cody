@@ -15,6 +15,7 @@ import {
   recordEvent,
   recordKind,
   recordPeak,
+  recordSpeed,
   startCooldown,
   underPressure,
   usualDurationMs,
@@ -122,9 +123,7 @@ export function jobUsualRun(job: JobIdentity, machine: string, now = Date.now())
 /** The processor time the fixed small task took on a machine, ms ({@link MemoryLedger.speeds}). */
 export function noteMachineSpeed(machine: string, ms: number, now = Date.now()): void {
   if (peek((ledger) => ledger.speeds[machine] === ms, now)) return;
-  mutate((ledger) => {
-    ledger.speeds[machine] = ms;
-  }, now);
+  mutate((ledger) => recordSpeed(ledger, machine, ms), now);
 }
 
 /** How long the command usually takes, ms; null when it has not succeeded lately. */

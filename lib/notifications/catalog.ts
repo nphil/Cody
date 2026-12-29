@@ -23,6 +23,7 @@ export const NOTIFICATION_EVENT_IDS = [
   "accountSignedOut",
   "engineDbDamaged",
   "memoryHigh",
+  "serverBusy",
   "workerDiskLow",
 ] as const;
 
@@ -162,6 +163,15 @@ export const NOTIFICATION_EVENTS: readonly NotificationEventSpec[] = [
     scope: "account",
     defaultEnabled: true,
     defaultPriority: 4,
+  },
+  {
+    id: "serverBusy",
+    group: "problems",
+    label: "Server too busy",
+    description: "For ten minutes the chats had to wait for the processor much of the time. Names what uses it. Once until it is calm again.",
+    scope: "account",
+    defaultEnabled: true,
+    defaultPriority: 3,
   },
   {
     id: "workerDiskLow",
