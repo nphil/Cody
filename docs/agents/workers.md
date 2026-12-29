@@ -47,7 +47,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   process there (its scratch path in `/proc/*/environ`) an entry goes only when it is unchanged for 3 h (longer than any job
   lasts) and no such process has it open, runs from it or names it. Sparing the whole chat instead kept 11 GB on Proxmox on
   28 December: it sent a job every few minutes, and the downloads went in its place; (2) `~/.cache` folders jobs made in a
-  mirrored home, and what they wrote at a chat's own data scratch path in the mirror: 14 days, 3 days when short; (3) `keep/*`: 14 days, 12 h when short, 1 h when nearly gone and nothing runs; (4) package downloads (`DOWNLOADS`,
+  mirrored home, and what they wrote at a chat's own data scratch path in the mirror: 14 days, 3 days when short; (3) `keep/*`: 14 days, 12 h when short, when nearly gone 3 h, or 1 h if nothing runs; (4) package downloads (`DOWNLOADS`,
   each removed whole): 14 days, or when nearly gone; (5) docker build data over 5 GB. 2 and 4 only while no job runs.
   "Unchanged" is the change time (`find -cmin`) of everything inside. In 1 and 2 a folder in use as a whole is searched for build
   folders with a `CACHEDIR.TAG` (Cargo, uv and `ios-check` write one; three levels down), each judged by itself; a tagged
@@ -65,9 +65,11 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   job runs there (its space comes back), else refused with the free and needed figures. The scheduler re-reads the disk
   by probe at most once a minute (live meters do not carry it). Settings shows the free space on the machine's row
   (a warning when low), and `workerDiskLow` is pushed once until the worker has twice the floor free again. `tidy.ts` pushes
-  it earlier when under 15% is left although it tidied: then something Cody may not clear fills the disk (on the gaming PC a
-  second iOS version in the simulator, 34 GB, 2026-12-28). The forge's builders on the PC and Proxmox write to those machines
-  too and guard themselves (`scripts/runner-room.sh` in the forge repository).
+  it earlier for a disk over 160 GB that is still short after three tidyings in a row (over an hour): then something Cody may
+  not clear fills it (on the gaming PC a second iOS version in the simulator, 34 GB, 2026-12-28). A small disk is no news:
+  Proxmox's 60 GB are full of what jobs keep warm most of the time, and below the floor it takes no job until that is
+  cleared. The forge's builders on the PC and Proxmox write to those machines too and guard themselves
+  (`scripts/runner-room.sh` in the forge repository).
 - **Placement** (`placement.ts`, pure). Eligible = known healthy worker of the requested `arch` with every requested
   tool, enough disk (above) and a free slot (`running < slots`), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.
   Best = not short of memory, then room for the memory the job will need, then where it is expected to END first, then

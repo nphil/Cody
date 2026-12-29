@@ -18,7 +18,7 @@ import { DEFAULT_WORK_ROOT, type WorkerLoad } from "./types";
  *    or at a chat's own path in the mirror: unchanged for 14 days, 3 days when
  *    space runs short;
  * 3. warm Cargo targets (`keep/`): unused for 14 days, 12 hours when space runs
- *    short, an hour when it is nearly gone;
+ *    short, when it is nearly gone 3 hours, or one if no job runs;
  * 4. package downloads, which come back by themselves: unchanged for 14 days,
  *    or at once when space is nearly gone;
  * 5. docker build data over 5 GB.
@@ -44,9 +44,8 @@ export const TIDY_HARD_PERCENT = 85;
  * may write there too (the gaming PC's disk holds the forge's builds, one of which needs over 33 GB).
  */
 export const ROOMY_KB = 80 * 1024 * 1024;
-/** Less than this left after tidying: what fills the disk is not Cody's to clear, so a person hears of it. */
-const TELL_FREE_PERCENT = 15;
-const TOLD_ENOUGH_PERCENT = 20;
+/** A big disk still short after so many tidyings in a row, more than an hour: no build does that, so a person hears of it. */
+const TELL_AFTER = 3;
 /** One chat's scratch on one worker, beyond which its older entries go sooner. */
 export const CHAT_SCRATCH_KB = 10 * 1024 * 1024;
 /** What no running job can have changed since it started (a job ends after two hours at the latest). */
@@ -140,7 +139,7 @@ export function buildWorkerTidyCommand(options: TidyOptions = {}): string {
     // A job touches its target only when it starts, so while one runs only what is older than a job lasts may go.
     'for d in $(ls -1dtr "$R"/keep/* 2>/dev/null); do',
     '  [ -d "$d" ] || continue',
-    `  m=20160; if more; then m=720; over ${hard} && ! jobs && m=60; fi`,
+    `  m=20160; if more; then m=720; if over ${hard}; then m=${LONGER_THAN_A_JOB_MIN}; jobs || m=60; fi; fi`,
     '  [ -n "$(find "$d" -maxdepth 0 -mmin "+$m" 2>/dev/null)" ] && gone "$d"',
     "done",
 
@@ -163,15 +162,15 @@ interface TidyState {
   /** When each worker was last tidied, and whether something has to be looked at again soon. */
   last: Map<string, { at: number; again: boolean }>;
   running: Set<string>;
-  /** Workers whose disk stayed nearly full, already told about. */
-  told: Set<string>;
+  /** How often in a row a worker's big disk was still short after tidying. */
+  tight: Map<string, number>;
 }
 
 declare global {
   var __codyWorkerTidy: TidyState | undefined;
 }
 
-const state = (): TidyState => (globalThis.__codyWorkerTidy ??= { last: new Map(), running: new Set(), told: new Set() });
+const state = (): TidyState => (globalThis.__codyWorkerTidy ??= { last: new Map(), running: new Set(), tight: new Map() });
 
 type DiskReading = Pick<WorkerLoad, "diskFreeMB" | "diskTotalMB">;
 
@@ -181,14 +180,20 @@ function diskIsShort({ diskFreeMB: free, diskTotalMB: total }: DiskReading): boo
   return free * 1024 < ROOMY_KB && (1 - free / total) * 100 >= TIDY_PRESSURE_PERCENT;
 }
 
-/** One push when tidying could not make room, while builds still work; again only after there was room. */
-function tellStillFull(id: string, name: string, freeMB: number, totalMB: number | undefined, tell: (title: string, message: string) => Promise<void>): void {
-  const { told } = state();
-  const free = totalMB ? (freeMB / totalMB) * 100 : 100;
-  if (free >= TOLD_ENOUGH_PERCENT) told.delete(id);
-  if (free >= TELL_FREE_PERCENT || told.has(id)) return;
-  told.add(id);
-  void tell(`${name}: disk nearly full`, `${name} has ${Math.round(freeMB / 1024)} GB free although Cody cleared what it may. Something else fills it; builds there fail once it is full.`).catch((error: unknown) => {
+/**
+ * One push when tidying cannot make room on a big disk; again only after there was room. A small one is short most of
+ * the time because of what jobs keep there, and below its floor it takes no job until that is cleared.
+ */
+function tellStillFull(id: string, name: string, disk: DiskReading, tell: (title: string, message: string) => Promise<void>): void {
+  const { tight } = state();
+  const { diskFreeMB: free = 0, diskTotalMB: total = 0 } = disk;
+  if (total * 1024 < ROOMY_KB * 2) return;
+  if (free * 1024 >= ROOMY_KB * 1.25) tight.delete(id);
+  if (!diskIsShort(disk)) return;
+  const times = (tight.get(id) ?? 0) + 1;
+  tight.set(id, times);
+  if (times !== TELL_AFTER) return;
+  void tell(`${name}: disk nearly full`, `${name} has had less than ${ROOMY_KB / 1024 / 1024} GB free for over an hour (now ${Math.round(free / 1024)}) although Cody cleared what it may. Something else fills it, and big builds may fail there.`).catch((error: unknown) => {
     console.warn(`[workers] the disk notification failed: ${error instanceof Error ? error.message : String(error)}`);
   });
 }
@@ -223,7 +228,7 @@ export async function tidyWorkerWhenDue(
     last.set(machine.id, { at: now, again: /^@LATER$/m.test(result.stdout) });
     const freedGB = (Number(free[2]) - Number(free[1])) / 1024 / 1024;
     if (freedGB >= 1) console.log(`[workers] tidied ${name}: ${freedGB.toFixed(1)} GB freed`);
-    tellStillFull(machine.id, name, Number(free[2]) / 1024, disk.diskTotalMB, tell);
+    tellStillFull(machine.id, name, { diskFreeMB: Number(free[2]) / 1024, diskTotalMB: disk.diskTotalMB }, tell);
     return true;
   } catch (error) {
     console.warn(`[workers] tidying ${name} failed: ${error instanceof Error ? error.message : String(error)}`);
