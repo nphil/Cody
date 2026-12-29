@@ -6,6 +6,7 @@ import { formatBytes } from "../format-bytes";
 import { pruneHandoffFiles } from "../handoff/store";
 import { pruneJobLogFiles } from "../statistics/joblog";
 import { statisticsDir } from "../statistics/paths";
+import { pruneEmbedChats } from "../embed-chats-store";
 import { sessionExists } from "../threads/messages";
 import { settlePendingSwitches } from "../threads/switch";
 import { pruneThreads } from "../threads/store";
@@ -52,6 +53,8 @@ export interface HousekeepingJobs {
   engineTranscripts?: () => Promise<{ removed: number; bytes: number }>;
   /** Finishes or drops unsettled engine switches, and forgets chats-that-moved-between-engines (lib/threads) whose every session is gone. Returns how many. */
   threads?: () => Promise<number>;
+  /** Forgets embedded-chat records (lib/embed-chats-store) of sessions that are gone. Returns how many. */
+  embedChats?: () => Promise<number>;
   /** Removes Statistics usage logs (background jobs and ACP-engine chat turns) whose month is past retention. Returns how many. */
   statisticsLogs?: () => Promise<number>;
   /** Empties the delete guard's trash (lib/guard/trash.ts): older than 3 days, over 20 GB, or while the disk is under 10% free, oldest first. */
@@ -76,6 +79,7 @@ const DEFAULT_JOBS: HousekeepingJobs = {
   acpTraces: async () => pruneAcpTraces(),
   engineTranscripts: () => pruneEngineTranscripts(),
   threads: async () => (await settlePendingSwitches()) + (await pruneThreads(sessionExists)),
+  embedChats: () => pruneEmbedChats(sessionExists),
   statisticsLogs: async () => pruneJobLogFiles(statisticsDir(), new Date().toISOString().slice(0, 10)).length,
   guardTrash: () => pruneTrash(),
   guardAudit: async () => pruneAuditLog().removedLines,
@@ -158,6 +162,12 @@ async function runOnce(trigger: JanitorTrigger, jobs: HousekeepingJobs): Promise
     if (dropped) console.log(`[Cody] housekeeping: forgot ${dropped} engine-switch record(s) of deleted chats`);
   } catch (error) {
     console.warn(`[Cody] engine-switch record cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const dropped = await jobs.embedChats?.();
+    if (dropped) console.log(`[Cody] housekeeping: forgot ${dropped} embedded-chat record(s) of deleted chats`);
+  } catch (error) {
+    console.warn(`[Cody] embedded-chat record cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
     const removed = await jobs.statisticsLogs?.();

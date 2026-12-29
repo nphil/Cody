@@ -15,6 +15,7 @@ import { checkDiskForNewTurn, commandStartsNewWork } from "@/lib/disk/gate";
 import { engineForSession } from "@/lib/harness/session-engine";
 import { parseSwitchTarget, switchAndSend, ThreadSwitchError } from "@/lib/threads/switch";
 import { currentSegmentId, isSupersededSegment } from "@/lib/threads/store";
+import { withEmbedContext } from "@/lib/embed-context-resource";
 
 /** The browser never sends a prompt over PROMPT_FRAME_BUDGET_BYTES (900 KiB,
  * lib/image-compress.ts — images are compressed to fit it), so a legal body
@@ -76,10 +77,11 @@ async function sendWithAckBound(session: EngineSession, body: Record<string, unk
     return NextResponse.json({ success: true, data: result });
   }
   const clientMessageId = typeof body.clientMessageId === "string" ? body.clientMessageId : undefined;
-  const resultPromise = session.send(body);
+  const embed = withEmbedContext(session, body);
+  const resultPromise = session.send(embed.command);
   // If the bound below wins the race, this route returns before the send
   // settles; keep its eventual rejection from becoming an unhandled one.
-  resultPromise.catch(() => {});
+  resultPromise.then(embed.sent, () => {});
   const TIMED_OUT = Symbol("ack_wait_timeout");
   const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
     const timer = setTimeout(() => resolve(TIMED_OUT), ACK_WAIT_TIMEOUT_MS);

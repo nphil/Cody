@@ -4082,5 +4082,15 @@
   "devices.rockchip.restoreIntro": "Writes a whole backup set back: the partitions first, then the partition tables. It only restores a set taken from this very unit: the chip ID (or the recorded fallback identity) and the disk are compared first. What it overwrites is saved first. The idbloader, vendor storage and security data are never written.",
   "lateJob.count": "Worker jobs that run far longer than usual: {count}",
   "lateJob.silent": "no output for {time}",
-  "lateJob.usually": "usually {time}"
+  "lateJob.usually": "usually {time}",
+  "embed.newChat": "New chat",
+  "embed.chats": "Chats in {name}",
+  "embed.openInCody": "Open in Cody",
+  "embed.sideQuestions": "Side questions open in Cody",
+  "embed.loading": "Loading chat…",
+  "embed.loadFailed": "The chat could not be loaded.",
+  "embed.retry": "Try again",
+  "embed.refused": "This app may not show Cody's chat.",
+  "embed.signIn": "Sign in to Cody",
+  "embed.cookieUnseen": "This frame cannot see your sign-in: the app must be on the same main domain as Cody."
 }

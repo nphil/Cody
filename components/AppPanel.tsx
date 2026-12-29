@@ -8,7 +8,7 @@
  */
 import { ExternalLink, Maximize2, Minimize2, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { BRIDGE_VERSION, HOST_SOURCE, readPanelMessage, type ComposeImage } from "@/lib/app-panel-bridge";
+import { BRIDGE_VERSION, composeImageFile, HOST_SOURCE, readPanelMessage } from "@/lib/app-panel-bridge";
 import { appPanelOrigin, APP_PANELS_ROUTE, type AppPanel as AppPanelEntry } from "@/lib/app-panels";
 import { useI18n } from "@/lib/i18n";
 
@@ -19,10 +19,6 @@ const LOAD_TIMEOUT_MS = 15_000;
 export interface AppPanelTarget {
   url: string;
   token: number;
-}
-
-function toFile({ name, mime, base64 }: ComposeImage): File {
-  return new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], name, { type: mime });
 }
 
 const buttonStyle: CSSProperties = { display: "inline-flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", flexShrink: 0 };
@@ -101,7 +97,7 @@ export function AppPanel({ panel, active, target, themeMode, wide, onToggleWide,
       } else if (message.type === "title") {
         setTitle(message.title);
       } else {
-        const ok = message.type === "compose" && latest.current.onCompose(message.text, message.images.map(toFile));
+        const ok = message.type === "compose" && latest.current.onCompose(message.text, message.images.map(composeImageFile));
         post.current({ type: "composed", id: message.id, ok });
       }
     };

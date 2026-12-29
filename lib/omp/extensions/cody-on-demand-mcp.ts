@@ -35,6 +35,7 @@ import {
   LOAD_TOOLS_SCHEMA,
   ON_DEMAND_COMPUTER_ENV,
   ON_DEMAND_ENTRY_TYPE,
+  ON_DEMAND_PRELOAD_ENV,
   ON_DEMAND_REGISTRY_ENV,
   ON_DEMAND_REGISTRY_FILE,
   ON_DEMAND_SIGNAL_KEY,
@@ -44,6 +45,7 @@ import {
   type OnDemandSignal,
   describeLoadTools,
   emptyRegistry,
+  isLoadRecord,
   onDemandLegacyToolName,
   onDemandToolName,
   parseRegistry,
@@ -533,7 +535,17 @@ export function createOnDemandMcp(deps: Deps): (pi: OmpApi) => void {
     const reconcile = (ctx: Context): Promise<unknown> =>
       enqueue(async () => {
         const branch = ctx.sessionManager?.getBranch?.();
-        const wanted = new Set(replayLoaded(Array.isArray(branch) ? branch : []));
+        const entries = Array.isArray(branch) ? branch : [];
+        const wanted = new Set(replayLoaded(entries));
+        // Toolsets Cody asks for from the start of this chat (a host app's panel): recorded like a load,
+        // so a later spawn restores them in the same order, and left alone once the chat has said
+        // anything about them (an unload stays unloaded).
+        for (const server of (deps.env[ON_DEMAND_PRELOAD_ENV] ?? "").split(",")) {
+          if (!server || wanted.has(server) || !registryEntry(readRegistry().registry, server)) continue;
+          if (entries.some((entry) => isLoadRecord(entry, server))) continue;
+          pi.appendEntry(ON_DEMAND_ENTRY_TYPE, { server, action: "load" });
+          wanted.add(server);
+        }
         for (const server of [...mounted.keys()]) {
           if (!wanted.has(server)) await stop(server, "this part of the conversation had not loaded it");
         }

@@ -53,7 +53,8 @@ function persistAccountTheme(themeId: string): void {
   }).catch(() => {});
 }
 
-function applyTheme(themeId: ThemeId): void {
+/** Put a theme on this page without saving it: the embedded chat takes its host's light or dark. */
+export function applyThemeForThisPage(themeId: ThemeId): void {
   const theme = getTheme(themeId);
   const root = document.documentElement;
   root.dataset.theme = theme.id;
@@ -64,13 +65,17 @@ function applyTheme(themeId: ThemeId): void {
   document.querySelectorAll('meta[name="theme-color"]').forEach((element) => {
     element.setAttribute("content", theme.preview.surface);
   });
+  listeners.forEach((cb) => cb());
+}
+
+function applyTheme(themeId: ThemeId): void {
+  applyThemeForThisPage(themeId);
   try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme.id);
+    localStorage.setItem(THEME_STORAGE_KEY, themeId);
   } catch {
     // Theme selection remains usable when storage is unavailable.
   }
-  persistAccountTheme(theme.id);
-  listeners.forEach((cb) => cb());
+  persistAccountTheme(themeId);
 }
 
 function getServerSnapshot(): ThemeId {

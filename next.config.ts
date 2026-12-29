@@ -49,7 +49,6 @@ const nextConfig = (phase: string): NextConfig => {
     async headers() {
       const securityHeaders = [
         { key: "X-Content-Type-Options", value: "nosniff" },
-        { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "no-referrer" },
         { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
       ];
@@ -57,6 +56,12 @@ const nextConfig = (phase: string): NextConfig => {
         {
           source: "/:path*",
           headers: securityHeaders,
+        },
+        {
+          // /embed/* is framed by the app panels an admin allows: there the CSP's
+          // exact `frame-ancestors` (proxy.ts) decides, which this header cannot say.
+          source: "/((?!embed/).*)",
+          headers: [{ key: "X-Frame-Options", value: "DENY" }],
         },
         {
           // Hashed build output never changes, so browsers/proxies may cache it
@@ -78,7 +83,7 @@ const nextConfig = (phase: string): NextConfig => {
 
       // Dev chunks have stable URLs whose content changes in place; caching
       // them immutably would serve stale module factories after a restart.
-      if (isDev) return [headers[0], headers[2]];
+      if (isDev) return [headers[0], headers[1], headers[3]];
 
       return headers;
     },

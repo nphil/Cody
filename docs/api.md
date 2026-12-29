@@ -558,7 +558,7 @@ anyone, on an open instance). Never cached (`Cache-Control: no-store`).
 The web apps registered as tabs of the right panel, instance-wide, in
 `<agent dir>/cody-app-panels.json` (`{version: 1, panels}`).
 
-- `GET` (any signed-in person) → `{"panels": [{"id","name","url","icon"}], "canEdit"}`.
+- `GET` (any signed-in person) → `{"panels": [{"id","name","url","icon","chat"?,"chatCwd"?,"tools"?}], "canEdit"}`.
 - `GET ?check=<id>` (any signed-in) → `{"answered": bool}`: the server asked that
   panel's registered address (5 s; a network error or 502/503/504 is `false`).
   `404 not_found` for an unknown id.
@@ -566,11 +566,33 @@ The web apps registered as tabs of the right panel, instance-wide, in
   the one with that `id`. `id` is a slug, `name` at most 24 characters, `url`
   absolute http(s) without credentials and with a plain host name or IPv4
   address, `icon` one of `box|chart|map|music|image|app` (default `app`).
-  At most 6. → the same shape as `GET`.
+  At most 6. Optional: `chat` (boolean; the app may show Cody's chat),
+  `chatCwd` (absolute folder for those chats), `tools` (up to 10 on-demand
+  toolset names; a name not in the registry is `400 invalid_panel`). Leaving one
+  out removes it. → the same shape as `GET`.
 - `DELETE ?id=<id>` (admin, or an open instance) → the same shape as `GET`.
 
 Errors: `400 invalid_panel`, `409 panel_limit`, `409 corrupt_file` (the file
 cannot be read as version 1; it is left as it is and `GET` answers no panels).
+
+## `/api/embed/chats` — Incidental
+
+Which chats belong to which part of a host app, for the embedded chat
+(`/embed/chat`, `docs/agents/display-preview.md`). Only for a panel with `chat`;
+a person sees and records only their own (admins too).
+
+- `GET ?app=&key=` → `{"cwd", "chats": [SessionInfo]}`: the panel's chat folder
+  (created on first use) and that thing's chats, newest first.
+- `POST {"app","key","title","note"?,"sessionId"?}` → `{"ok": true}`: records
+  what the host says about the thing and, with `sessionId`, that the chat belongs
+  to it.
+
+Errors: `401`, `403 chat_not_allowed`, `404 not_found` (a session that is not
+yours), `400 invalid_request`, `500 chat_folder_unavailable`.
+
+`POST /api/agent/new` takes `embed: {app, key, title, note?}` for a chat started
+there: the server sets `cwd` to the panel's chat folder, whatever was sent
+(`403 chat_not_allowed` otherwise).
 
 ## `GET /api/engines` — Stable
 

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isApiRequestOriginAllowed, shouldCheckApiRequestOrigin } from "@/lib/request-security";
 import { getUserForCredentials, isAuthRequired } from "@/lib/auth/guard";
-import { buildContentSecurityPolicy } from "@/lib/display/csp";
+import { buildContentSecurityPolicy, embedFrameAncestor } from "@/lib/display/csp";
 
 /**
  * The auth perimeter. Every request passes through here; a browser signs in on
@@ -20,6 +20,9 @@ import { buildContentSecurityPolicy } from "@/lib/display/csp";
  * routes that power it, and the hashed build assets it renders with. */
 const PUBLIC_PREFIXES = ["/_next/static", "/_next/image", "/login", "/api/accounts/state", "/api/accounts/login", "/api/accounts/signup"];
 const PUBLIC_EXACT = new Set([
+  // The framed chat answers a signed-out visitor itself (a sign-in button, never
+  // a login form in a frame); it shows nothing of anyone's without a session.
+  "/embed/chat",
   "/favicon.ico",
   "/icon.svg",
   "/apple-icon.png",
@@ -83,7 +86,7 @@ export function proxy(request: NextRequest) {
   // frame-ancestors 'none' would block the same-origin iframes that
   // deliberately frame them (the top-bar history panel, the file viewer).
   if (!pathname.startsWith("/api/")) {
-    response.headers.set("Content-Security-Policy", buildContentSecurityPolicy());
+    response.headers.set("Content-Security-Policy", buildContentSecurityPolicy(embedFrameAncestor(pathname, request.nextUrl.searchParams)));
   }
   return response;
 }

@@ -1,3 +1,4 @@
+import { replayedUserContent } from "../embed-chats";
 import { closeMessage, contentBlockText, translateSessionUpdate, type AcpStreamState, type AcpToolInfo, type AcpTranslateOptions } from "./acp-translate";
 
 /**
@@ -45,7 +46,7 @@ export class AcpHistoryBuilder {
     if (!Object.hasOwn(HISTORY_KINDS, kind)) return false;
 
     if (kind === "user_message_chunk") {
-      const text = contentBlockText(frame.content);
+      const text = contentBlockText(replayedUserContent(frame.content));
       if (!text) return true;
       this.closeAssistant();
       const messageId = typeof frame.messageId === "string" && frame.messageId ? frame.messageId : undefined;

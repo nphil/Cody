@@ -8,7 +8,7 @@
  */
 import { Plus } from "lucide-react";
 import { useState } from "react";
-import { ConfirmDialog, Field, TextInput } from "@/components/ui/field";
+import { Check, ConfirmDialog, Field, TextInput } from "@/components/ui/field";
 import { Select } from "@/components/ui/Select";
 import { setSettingsRouteData, useSettingsRoute } from "@/hooks/useSettingsData";
 import {
@@ -25,6 +25,7 @@ import { Drawer } from "./Drawer";
 type Draft = AppPanel;
 
 const NEW_PANEL: Draft = { id: "", name: "", url: "", icon: "app" };
+const PANEL_FIELDS = ["name", "url", "icon", "chat", "chatCwd", "tools"] as const;
 
 export function AppPanelsSection() {
   const route = useSettingsRoute<AppPanelsPayload>(APP_PANELS_ROUTE);
@@ -35,7 +36,11 @@ export function AppPanelsSection() {
   const [error, setError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const saved = panels.find((panel) => panel.id === draft?.id);
-  const dirty = draft !== null && (["name", "url", "icon"] as const).some((key) => draft[key] !== (saved ?? NEW_PANEL)[key]);
+  const dirty = draft !== null && PANEL_FIELDS.some((key) => String(draft[key] ?? "") !== String((saved ?? NEW_PANEL)[key] ?? ""));
+  // The on-demand toolsets to choose from; an engine without them answers an error and no choice is shown.
+  const mcp = useSettingsRoute<{ onDemand?: { servers: { name: string }[] } }>("/api/mcp", { enabled: draft?.chat === true });
+  // A toolset since removed stays listed while it is chosen, so it can be unticked.
+  const toolsets = [...new Set([...(mcp.data?.onDemand?.servers.map((server) => server.name) ?? []), ...(draft?.tools ?? [])])];
 
   const open = (next: Draft) => {
     setError(null);
@@ -119,6 +124,29 @@ export function AppPanelsSection() {
                 width="160px"
               />
             </Field>
+            <Field label="Chat" hint="The app can then show this Cody's chat inside itself, for whoever is signed in here. Only allow apps you trust.">
+              <Check label="May show Cody's chat" checked={draft.chat === true} onChange={(chat) => setDraft({ ...draft, chat: chat || undefined })} disabled={busy} />
+            </Field>
+            {draft.chat && (
+              <Field label="Chat folder" hint="Chats started in the app work in this folder. Empty: apps/<name> in the home folder, made on first use.">
+                <TextInput value={draft.chatCwd ?? ""} onChange={(chatCwd) => setDraft({ ...draft, chatCwd })} mono disabled={busy} autoComplete="off" spellCheck={false} placeholder="/path/to/folder" />
+              </Field>
+            )}
+            {draft.chat && toolsets.length > 0 && (
+              <Field label="Toolsets on from the start" hint="Loaded in chats started in the app, instead of when first asked for.">
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px" }}>
+                  {toolsets.map((name) => (
+                    <Check
+                      key={name}
+                      label={name}
+                      checked={draft.tools?.includes(name) === true}
+                      onChange={(on) => setDraft({ ...draft, tools: on ? [...(draft.tools ?? []), name] : draft.tools?.filter((tool) => tool !== name) })}
+                      disabled={busy}
+                    />
+                  ))}
+                </div>
+              </Field>
+            )}
             {error && <p role="alert" style={{ margin: 0, fontSize: 12, color: "var(--status-error)" }}>{error}</p>}
             {saved && (
               <DangerZone rows={[{

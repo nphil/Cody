@@ -92,6 +92,12 @@ interface Props {
   /** Bring up the Side Bar's "This chat" view once a `/btw` typed in the
    * composer was taken; `focus` also puts the cursor in its question box. */
   onOpenSideQuestions?: (focus: boolean) => void;
+  /** Whether this chat is working, and whether it waits for a person (an approval or a question). The embedded chat tells its host app. */
+  onActivityChange?: (activity: { running: boolean; waiting: boolean }) => void;
+  /** Extra fields for `/api/agent/new` when this unstarted chat spawns. Must be referentially stable. */
+  newSessionSpawnExtra?: Record<string, unknown>;
+  /** Keeps an unstarted chat's saved draft apart from other unstarted chats in the same folder. */
+  draftScope?: string;
 }
 
 /** Token traffic one model produced in the loaded conversation. */
@@ -572,7 +578,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
     </>
   );
 });
-export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResult, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions }: Props) {
+export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, capabilities: pageCapabilities = ALL_CAPABILITIES, engine = null, activityDisplayMode = "compact", thinkingDefaultExpanded = false, onAgentEnd, onSessionNamed, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onModelUsageChange, onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResult, onSessionModelsChange, sideQuestionsBridge, onOpenSideQuestions, onActivityChange, newSessionSpawnExtra, draftScope }: Props) {
 /** Memoized: AppShell holds ~60 state values (git badge polls, update checks,
  *  the context-usage tick ChatWindow itself pushes up), and each of those
  *  re-renders would otherwise rebuild this whole tree. */
@@ -676,6 +682,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsPanelOpen,
     onOpenFile, onOpenPreview, onPreviewUrlsSeen, onToolResult,
     newSessionPresetId: presetState.newSessionPresetId,
+    newSessionSpawnExtra,
     sideQuestionsCapable,
   });
   // The engine this chat runs on: its own facts once read, else the app-wide answer.
@@ -707,6 +714,10 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
   }, [chatInputRef, rewoundDraft]);
   resolveSpawnedSessionIdRef.current = () => sessionIdRef.current;
   const sessionBusy = agentRunning || bashRunning;
+  const waitingOnPerson = pendingInputs.length > 0 || extensionCustomUi !== null;
+  useEffect(() => {
+    onActivityChange?.({ running: sessionBusy, waiting: waitingOnPerson });
+  }, [onActivityChange, sessionBusy, waitingOnPerson]);
   // The REAL Smart-pin implementation (see the ref's own comment above):
   // only while this chat is actually on Smart, in DIRECT response to the
   // preset PUT that just succeeded — never a reactive re-apply. Reassigned
@@ -1222,7 +1233,7 @@ export const ChatWindow = memo(function ChatWindow({ session, newSessionCwd, cap
       onSideQuestion={sideQuestionsCapable ? askSideQuestion : undefined}
       sideQuestionsAvailable={sideQuestions.available}
       onAudioUnlock={unlockAudio}
-      draftKey={session?.id ?? (newSessionCwd ? `new:${newSessionCwd}` : undefined)}
+      draftKey={session?.id ?? (newSessionCwd ? `new:${newSessionCwd}${draftScope ? `#${draftScope}` : ""}` : undefined)}
       cwd={session?.cwd ?? newSessionCwd}
     />
   );

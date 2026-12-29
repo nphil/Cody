@@ -21,6 +21,8 @@ export const LOAD_TOOLS_NAME = "load_tools";
 export const ON_DEMAND_ENTRY_TYPE = "cody-on-demand-mcp";
 /** The built-in toolset that is not an MCP server: omp's own desktop control. Its switch lives in Cody, not here. */
 export const COMPUTER_SERVER = "computer";
+/** Set by Cody on a chat's engine: comma-separated toolsets to mount from the start (a host app's panel, lib/embed-chats-store). */
+export const ON_DEMAND_PRELOAD_ENV = "CODY_ON_DEMAND_PRELOAD";
 /** Set by Cody on a chat's engine: `off` = offered by `load_tools`, `on` = switched on for this chat; unset = not an on-demand toolset here. */
 export const ON_DEMAND_COMPUTER_ENV = "CODY_ON_DEMAND_COMPUTER";
 export const COMPUTER_PURPOSE = "See and control the desktop: windows, screenshots, clicks (ready next turn)";
@@ -205,6 +207,11 @@ export function replayLoaded(entries: readonly unknown[]): string[] {
     }
   }
   return loaded;
+}
+
+/** Whether a session entry records a load or unload of this server. */
+export function isLoadRecord(entry: unknown, server: string): boolean {
+  return isRecord(entry) && entry.type === "custom" && entry.customType === ON_DEMAND_ENTRY_TYPE && isRecord(entry.data) && entry.data.server === server;
 }
 
 /** What a `load_tools` result asks Cody to do (only the built-in `computer` toolset needs Cody: it changes the engine's own tool docs, which only a restart can). */

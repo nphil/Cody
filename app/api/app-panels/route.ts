@@ -3,6 +3,7 @@ import { AppPanelsError, type AppPanelsPayload } from "@/lib/app-panels";
 import { putAppPanel, readAppPanels, removeAppPanel } from "@/lib/app-panels-store";
 import { jsonError, requireAdminOrOpenInstance, requireUserOrOpenInstance } from "@/lib/auth/http";
 import { parseJsonWithinLimit } from "@/lib/bounded-form-data";
+import { unknownPanelTools } from "@/lib/embed-chats-store";
 
 /**
  * The web apps registered as right-panel tabs. GET answers any signed-in person
@@ -60,6 +61,8 @@ export async function PUT(request: Request) {
   } catch {
     return jsonError("Invalid request body", 400, "invalid_request");
   }
+  const unknown = unknownPanelTools(body);
+  if (unknown.length > 0) return jsonError(`Not an on-demand toolset: ${unknown.join(", ")}`, 400, "invalid_panel");
   try {
     return answer(request, putAppPanel(body));
   } catch (error) {

@@ -1,6 +1,7 @@
 // App panels: web apps an admin registers as tabs of the right workspace panel.
 // Browser-safe types and the one validator the store, the route and the Settings
 // form share. The server half (the file) is lib/app-panels-store.ts.
+import { ON_DEMAND_SERVER_NAME } from "./on-demand-mcp/registry";
 import { isRecord } from "./type-guards";
 
 export const APP_PANEL_ICONS = ["box", "chart", "map", "music", "image", "app"] as const;
@@ -10,6 +11,8 @@ export const MAX_APP_PANELS = 6;
 export const MAX_APP_PANEL_NAME = 24;
 const MAX_ID = 40;
 const MAX_URL = 2_000;
+const MAX_CHAT_CWD = 1_000;
+export const MAX_APP_PANEL_TOOLS = 10;
 
 export const APP_PANELS_ROUTE = "/api/app-panels";
 
@@ -19,7 +22,16 @@ export interface AppPanel {
   /** Absolute http(s) address without credentials. */
   url: string;
   icon: AppPanelIcon;
+  /** May frame Cody's chat (app/embed/chat). Set by an admin; off unless true. */
+  chat?: true;
+  /** Absolute workspace folder for chats started there; unset = `apps/<id>` in the home folder. */
+  chatCwd?: string;
+  /** On-demand toolsets mounted from the start of a chat started there. */
+  tools?: string[];
 }
+
+/** The fields of an entry that are absent rather than false or empty, so a save without them removes them. */
+export const APP_PANEL_OPTIONAL_FIELDS = ["chat", "chatCwd", "tools"] as const;
 
 export interface AppPanelsPayload {
   panels: AppPanel[];
@@ -74,5 +86,21 @@ export function parseAppPanel(value: unknown): { panel: AppPanel } | { error: st
   if (!raw || raw.length > MAX_URL || !appPanelOrigin(raw)) return { error: "url must be an http(s) address without a user name or password" };
   const icon = value.icon === undefined ? "app" : value.icon;
   if (!APP_PANEL_ICONS.includes(icon as AppPanelIcon)) return { error: `icon must be one of ${APP_PANEL_ICONS.join(", ")}` };
-  return { panel: { id, name, url: new URL(raw).href, icon: icon as AppPanelIcon } };
+  const panel: AppPanel = { id, name, url: new URL(raw).href, icon: icon as AppPanelIcon };
+  if (value.chat !== undefined && typeof value.chat !== "boolean") return { error: "chat must be true or false" };
+  if (value.chat) panel.chat = true;
+  if (value.chatCwd !== undefined && typeof value.chatCwd !== "string") return { error: "chatCwd must be a folder path" };
+  const chatCwd = value.chatCwd?.trim();
+  if (chatCwd) {
+    if (chatCwd.length > MAX_CHAT_CWD || !/^(\/|[A-Za-z]:[\\/])/.test(chatCwd) || /[\0\r\n]/.test(chatCwd)) return { error: "chatCwd must be an absolute folder path" };
+    panel.chatCwd = chatCwd;
+  }
+  if (value.tools !== undefined) {
+    const tools: unknown = value.tools;
+    if (!Array.isArray(tools) || tools.length > MAX_APP_PANEL_TOOLS || !tools.every((name) => typeof name === "string" && ON_DEMAND_SERVER_NAME.test(name))) {
+      return { error: `tools must be at most ${MAX_APP_PANEL_TOOLS} on-demand toolset names` };
+    }
+    if (tools.length > 0) panel.tools = [...new Set(tools as string[])];
+  }
+  return { panel };
 }

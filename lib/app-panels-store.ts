@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { AppPanelsError, MAX_APP_PANELS, parseAppPanel, type AppPanel } from "./app-panels";
+import { APP_PANEL_OPTIONAL_FIELDS, AppPanelsError, MAX_APP_PANELS, parseAppPanel, type AppPanel } from "./app-panels";
 import { getAgentDir } from "./omp/paths";
 import { isRecord } from "./type-guards";
 
@@ -78,7 +78,10 @@ export function putAppPanel(value: unknown): AppPanel[] {
     if (panelsOf(file).length >= MAX_APP_PANELS) throw new AppPanelsError(`At most ${MAX_APP_PANELS} app panels`, "panel_limit");
     file.panels.push(panel);
   } else {
-    file.panels[index] = { ...(file.panels[index] as Record<string, unknown>), ...panel };
+    // Fields this version does not know are kept; the optional ones it does know are exactly what was sent.
+    const kept = { ...(file.panels[index] as Record<string, unknown>) };
+    for (const field of APP_PANEL_OPTIONAL_FIELDS) delete kept[field];
+    file.panels[index] = { ...kept, ...panel };
   }
   return save(file);
 }

@@ -422,6 +422,11 @@ html {
   scrollbar-gutter: stable;
 }
 
+/* The framed chat (app/embed/chat) fills its frame: its root never scrolls, so no gutter. */
+html:has([data-embed-frame]) {
+  scrollbar-gutter: auto;
+}
+
 html, body {
   height: 100%;
   margin: 0;

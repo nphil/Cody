@@ -55,7 +55,8 @@ may be any http(s) host.
 
 - **Registration**: Settings › Extensions › App panels →
   `PUT|DELETE /api/app-panels` (admin or open instance) → `<agent dir>/cody-app-panels.json`
-  `{version: 1, panels: [{id, name, url, icon}]}`, at most 6. Writes are atomic,
+  `{version: 1, panels: [{id, name, url, icon, chat?, chatCwd?, tools?}]}`, at most
+  6 (`chat`, `chatCwd`, `tools`: the embedded chat below). Writes are atomic,
   keep unknown fields and entries, and never overwrite a file that is not
   readable version 1. Host names are limited to plain names and IPv4: the
   origin goes into the CSP, where `*` or `;` would widen it.
@@ -98,6 +99,66 @@ may be any http(s) host.
   (`viewerResultsOfLastTurn`; opening an old chat that has moved on changes
   nothing), and the time above lets each count once per device, also after a
   reload. Results read before the list of apps has loaded wait for it.
+
+### Embedded chat (`app/embed/chat`, `components/embed/`)
+
+The other direction: a registered app shows Cody's own chat in an iframe. It is
+the real `ChatWindow` (transcript, composer, model and reasoning pickers, images,
+approvals, questions, stop, queue) under a slim header: the title is a menu of
+this part's chats and "New chat", and a link opens the same chat in Cody. What
+needs the whole app (files, settings, side questions) opens Cody in a new tab;
+the Preview panel is left out. Nothing in it knows which app is framing it. What
+AppShell and this page both need lives in hooks (`useEngineInfo`,
+`useChatDisplayPrefs`), not in either.
+
+- **Registration**: an admin ticks "May show Cody's chat" on the panel (`chat`,
+  off by default). `chatCwd` is the folder its chats work in (default
+  `apps/<panel id>` in the home folder, made on first use; the server picks it,
+  never the request). `tools` names on-demand toolsets mounted from the start of
+  those chats (omp: `CODY_ON_DEMAND_PRELOAD`, read by `cody-on-demand-mcp.ts`
+  and recorded like a `load_tools`, so an unload stays unloaded); names not in
+  the on-demand registry are refused at save time and skipped at spawn, and
+  engines without that extension ignore them.
+- **Framing**: ONLY `/embed/chat?app=<id>` may be framed, by that panel's exact
+  origin (`frame-ancestors`, `embedFrameAncestor` in `lib/display/csp.ts`,
+  applied by `proxy.ts`); every other page, and an unknown or switched-off app,
+  keeps `'none'`. `next.config.ts` sends `X-Frame-Options: DENY` everywhere but
+  `/embed/`. Exact origins mean a nested chain (Cody → the app → Cody, as in the
+  app's own panel tab) shows a blank frame.
+- **Signed out**: `/embed/chat` is public in `proxy.ts` and answers a sign-in
+  button (opens Cody in a new tab, continues by itself on page wake or a poll),
+  never a login form. The session cookie is `SameSite=Lax`, so the app must be on
+  the same main domain as Cody; a cross-site frame says so in a sentence.
+  `lib/request-security.ts` is unchanged: the framed page's API calls are
+  same-origin, the host's are still refused.
+- **Bridge** (`lib/embed-chat-bridge.ts`), `{source, v: 1, type}`, heard only
+  from `window.parent` AND the registered origin, sent only to that origin:
+  - page → host (`source: "cody-chat"`): `ready`; `state {running, waiting,
+    title}` (waiting: an approval or question needs a person); `composed
+    {id, ok}`; `opened {key, chat}` (`chat` null for a chat not started yet).
+  - host → page (`source: "cody-chat-host"`): `open {key, title, note?}` shows
+    that thing's newest chat or an empty new one (key "" = the app as a whole,
+    also what a host that says nothing gets after 1.5 s; the same key again only
+    updates title and note); `compose {id, text?, images?}` with the panel
+    bridge's limits fills the message box and focuses it, never sends; `look
+    {mode: "dark"|"light", colors?: {page, panel, text, textMuted, border,
+    accent, accentText}}` recolours this page only (`#rrggbb[aa]`; a text or
+    accent colour under 4.5:1 is dropped for the theme's; a see-through `page`
+    shows the host's surface, which needs the iframe element's `color-scheme` to
+    match `mode`).
+  - The host sizes the frame to the visible viewport (the on-screen keyboard is
+    its business); the page shrinks with it.
+- **Chats** are ordinary ones, in the sidebar too. `<agent dir>/cody-embed-chats.json`
+  (`lib/embed-chats-store.ts`, `/api/embed/chats`) records per panel, key and
+  account which chats belong to a thing and what the host last said; threads
+  resolve to the current segment, and housekeeping drops deleted chats.
+- **Where the person writes from**: "The person writes from <app>, with <title>
+  (<key>) open. <note>" reaches the agent with the first message, and again only
+  when it changes or compaction drops it, always at the tail, never in the system
+  prompt. omp and pi: the `cody-embed-context.ts` extension asks Cody before each
+  prompt and adds a hidden `cody-embed-context` message (pi loads it only for
+  embedded chats); ACP engines: an embedded resource `cody://embed-context` on
+  the message, kept out of the transcript and replay.
 
 ### Preview screenshots (`lib/preview-screenshot.ts`)
 - `preview_screenshot` is a SERVER-implemented host tool (rpc-manager
@@ -342,6 +403,7 @@ may be any http(s) host.
   discards `http://192.168.*.*:*` as an invalid source, which would collapse
   `frame-src` and block every direct preview. Other public origins stay
   unframeable.
+  `frame-ancestors` is `'none'` except on `/embed/chat` (Embedded chat above).
   The page CSP is applied to rendered pages only, NOT `/api/` responses: the
   two HTML-serving API routes (session export, docx preview) author their own
   stricter document CSP with `frame-ancestors 'self'` so the app can iframe

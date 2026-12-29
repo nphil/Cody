@@ -134,10 +134,11 @@ export default async function RootLayout({
       <body translate="no" className="notranslate" style={{ height: "var(--app-height, 100dvh)", display: "flex", flexDirection: "column" }}>
         {children}
         {/* Register the no-op service worker after load: Chromium's PWA
-            install prompt requires one; it caches nothing (see public/sw.js). */}
+            install prompt requires one; it caches nothing (see public/sw.js).
+            A page framed by another app (/embed/*) is not one to install. */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){})})}`,
+            __html: `if("serviceWorker" in navigator&&!location.pathname.startsWith("/embed/")){window.addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){})})}`,
           }}
         />
       </body>

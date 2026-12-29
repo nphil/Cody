@@ -110,6 +110,7 @@ app/api/
   sessions/[id]/scheduled/[itemId]/send-now/route.ts  POST send now
   sessions/[id]/btw/route.ts  GET /btw topics (omp only)
   preview/screenshot/route.ts  POST loopback URL screenshot
+  embed/chats/route.ts  GET/POST a host app thing's chats (embedded chat)
   agent/new/route.ts  POST start agent
   agent/[id]/route.ts  GET state / POST RPC command
   agent/[id]/events/route.ts  GET SSE stream
@@ -280,6 +281,9 @@ lib/
   preview-autoopen.ts  when a mentioned URL auto-opens Preview
   app-panels.ts, app-panels-store.ts  registered app panels: validator; `<agent dir>/cody-app-panels.json`
   app-panel-bridge.ts, app-panel-autoopen.ts  iframe message validator; a result's `Viewer: <address>` line opens its panel
+  embed-chats.ts, embed-chats-store.ts  the embedded chat's shapes; `<agent dir>/cody-embed-chats.json`
+  embed-chat-bridge.ts, embed-context-resource.ts  its postMessage validator and colours; the ACP form of "where the person writes from"
+  session-list.ts  the session list a person sees (sidebar and embedded chat)
   panel-focus.ts  each chat's own Preview/app tab; what this device missed
   preview-screenshot.ts  server-side Chromium capture of loopback apps
   server-host-tools.ts  preview_screenshot/read_app_logs/forge: one definition + handler for omp AND the ACP bridge
@@ -292,6 +296,7 @@ lib/
   on-demand-mcp/  load-on-demand registry + small MCP client (extension-side, Node built-ins only)
   omp/on-demand-mcp.ts, omp/on-demand-chats.ts  on-demand registry store; per-chat computer flag
   omp/extensions/cody-on-demand-mcp.ts  `load_tools` extension
+  omp/extensions/cody-embed-context.ts  hidden "where the person writes from" line
   omp/agent-roster.ts  which helper agents exist (built-in unpacked from the binary + agent files); omp/agent-model-overrides.ts  `task.agentModelOverrides` read/write; omp/agent-switch.ts  move one running helper
   omp/extensions/cody-agent-switch.ts  one-shot model for the next helper start (`before_subagent_spawn`, omp 18.19+)
   omp/extensions/cody-left-jobs.ts  a job started with `&` that outlives the turn: status line, a turn for the agent when it ends
@@ -420,6 +425,7 @@ components/
   TasksPanel.tsx  runner for .cody/tasks.json
   PreviewPanel.tsx  right-panel Preview (iframe or stream)
   AppPanel.tsx  a registered web app as a right-panel tab (iframe + bridge)
+  embed/  Cody's chat framed by a registered app (app/embed/chat)
   StreamedDisplay.tsx  streamed-display client
   DisplayWindow.tsx  /display/<sessionId> pop-out
   InfoPanel.tsx  right-panel Info tool
@@ -496,6 +502,7 @@ hooks/
   claude-credits-notices.ts  pure plan-limit to API-credits notices
   useAudio.ts  completion sound, AudioContext unlock
   useDragDrop.ts  shared drag/drop state
+  useEngineInfo.ts, useChatDisplayPrefs.ts  engine and chat display state (AppShell and embed)
   useDisplayRequests.ts  display-request SSE to request state
   usePageWake.ts  run a callback when the page wakes
   useSnapshotHealth.ts  GET /api/snapshots on mount, every 10 min, on page wake
@@ -674,6 +681,7 @@ Details: docs/agents/display-preview.md
 
 ### App panels (`lib/app-panels*.ts`, `components/AppPanel.tsx`)
 - An admin registers a web app; it is a right-panel tab. Its exact origin joins CSP `frame-src` ONLY, never `connect-src`.
+- With `chat: true` it may frame `/embed/chat` (the real `ChatWindow`): ONLY `/embed/*` is ever framable, by exact origin. No second chat UI, nothing app-specific in code.
 - A bridge message counts only from that iframe AND that origin; `compose` fills the message box, never sends.
 - Auto-open: only LIVE tool results (`message_end`); same address never reopens. A result missed while the page was cut off (newest turn, once per device) selects the app's tab, never opens the panel. Only a line `Viewer: <address>` counts: an address merely mentioned put the app over Preview.
 - Preview and app tabs belong to a chat (`lib/panel-focus.ts`): switching chats selects its own; a display request missed while the phone slept selects Preview once, never opens the panel.

@@ -84,12 +84,27 @@ export function useAudio() {
     if (!enabledRef.current) return;
     const ctx = getCtx();
     if (!ctx) return;
-    const play = () => {
+    const chime = () => {
       try {
         playTone(ctx);
       } catch {
         // AudioContext not available
       }
+    };
+    // Two pages of this origin can show the same chat (the embedded chat in another app and Cody
+    // itself): whoever takes the lock chimes, and holds it long enough that the other stays quiet.
+    const play = () => {
+      if (!navigator.locks) {
+        chime();
+        return;
+      }
+      void navigator.locks.request("cody:done-sound", { ifAvailable: true }, async (lock) => {
+        if (!lock) return;
+        chime();
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 1_500);
+        await promise;
+      });
     };
     if (ctx.state === "suspended") {
       ctx.resume().then(play).catch(() => {});

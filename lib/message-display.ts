@@ -78,6 +78,7 @@ const HIDDEN_CUSTOM_TYPES: Record<string, true> = {
   "xdev-mount-notice": true,
   "tool-command-mount-notice": true,
   "cody-local-time": true,
+  "cody-embed-context": true,
   "cody-disk-low": true,
   "cody-disk-rule": true,
   "cody-safety-rule": true,
@@ -139,6 +140,7 @@ export function isToolMountNotice(source: unknown, message: string): boolean {
  */
 const MODEL_ONLY_CUSTOM_TYPES: Record<string, true> = {
   "cody-local-time": true,
+  "cody-embed-context": true,
   "cody-disk-low": true,
   "cody-disk-rule": true,
   "cody-safety-rule": true,

@@ -20,7 +20,9 @@ app/api/
   sessions/[id]/scheduled/[itemId]/send-now/route.ts  POST send it now (a failed one's Retry)
   sessions/[id]/btw/route.ts      GET side-question (/btw) topics: the live engine's get_btw_history (3 s bound) else omp's sidecar on disk; omp only, owner-checked, never spawns
   preview/screenshot/route.ts     POST server-side screenshot of a loopback URL
-  agent/new/route.ts              POST { cwd, message, toolNames?, provider?, modelId? }
+  agent/new/route.ts              POST { cwd, message, toolNames?, provider?, modelId?, embed? }
+  embed/chats/route.ts            GET ?app=&key= one host-app thing's chats | POST record the thing and its chat (panels with `chat`)
+  ../embed/chat/page.tsx          Cody's chat for a registered app to frame (the only framable page)
   agent/[id]/route.ts             GET state | POST any RPC command
   agent/[id]/events/route.ts      GET SSE stream
   agent/[id]/recover-model/route.ts POST {provider, modelId} reopen a chat whose saved model is gone
@@ -488,6 +490,11 @@ lib/
   app-panels.ts        registered app panels: types and the one entry validator (browser-safe)
   app-panels-store.ts  `<agent dir>/cody-app-panels.json` (also read by the CSP)
   app-panel-bridge.ts  validator for what an app panel's iframe may post (compose, ready, title)
+  embed-chats.ts       the embedded chat's browser-safe shapes: limits, payload, the ACP context resource and its replay strip
+  embed-chats-store.ts `<agent dir>/cody-embed-chats.json`: which chats belong to which part of a host app; the "where the person writes from" line; pruning
+  embed-chat-bridge.ts validator for what a host app may post to the embedded chat, and its colours onto Cody's variables
+  embed-context-resource.ts  attaches that line to an ACP engine's message
+  session-list.ts      the session list a person sees (/api/sessions and /api/embed/chats)
   app-panel-autoopen.ts  a live tool result with a `Viewer: <address>` line of a registered app opens its panel; one this page missed selects its tab
   panel-focus.ts  which Preview or app tab each chat shows, and which preview or app page this device missed
   preview-screenshot.ts server-side headless-Chromium capture of loopback apps
@@ -746,6 +753,8 @@ components/
   TasksPanel.tsx      embedded Commands runner for .cody/tasks.json
   AppPanel.tsx        one registered app as a right-panel tab: sandboxed iframe + the message bridge
   settings/AppPanelsSection.tsx  Settings › Extensions › App panels (add, edit, remove)
+  embed/EmbedChat.tsx  the embedded chat: header, bridge wiring, ChatWindow
+  embed/EmbedGate.tsx  its refused and sign-in pages
   PreviewPanel.tsx    right-panel Preview: walks the display candidate ladder —
                       direct/gateway iframe, else the streamed surface below —
                       plus clipboard/pop-out controls and manual URL mode
@@ -925,6 +934,8 @@ hooks/
                            plan's own warning, when the plan is back
   useAudio.ts              completion sound + browser AudioContext unlock
   useDragDrop.ts           shared drag/drop state
+  useEngineInfo.ts         active engine and its capabilities (AppShell and the embedded chat)
+  useChatDisplayPrefs.ts   activity and thinking display choices (same two)
   useDisplayRequests.ts    display-request SSE → snapshot/live request state
   useMoreSideways.ts       marks a sideways scroller (`data-more`, `data-scrolled`) for the CSS edge fade: chat tables, device tabs
   useMachineMeters.ts      the machines SSE as a page-wide store (useSyncExternalStore):

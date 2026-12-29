@@ -26,9 +26,8 @@ export interface ComposeImage {
 export type PanelMessage =
   | { type: "ready" }
   | { type: "title"; title: string }
-  | { type: "compose"; id: string | number; text: string; images: ComposeImage[] }
-  /** A compose that broke a limit: it is answered `ok: false`. */
-  | { type: "rejected"; id: string | number };
+  /** A compose, or one that broke a limit: that one is answered `ok: false`. */
+  | ComposeMessage;
 
 function parseImage(value: unknown): ComposeImage | null {
   if (!isRecord(value)) return null;
@@ -58,10 +57,18 @@ export function readPanelMessage(
   if (data.type === "title") {
     return typeof data.title === "string" ? { type: "title", title: data.title.trim().slice(0, MAX_TITLE) } : null;
   }
-  if (data.type !== "compose") return null;
+  return data.type === "compose" ? readComposeMessage(data) : null;
+}
+
+export type ComposeMessage =
+  | { type: "compose"; id: string | number; text: string; images: ComposeImage[] }
+  | { type: "rejected"; id: string | number };
+
+/** The body of a `compose` message, with its limits. Shared with lib/embed-chat-bridge. */
+export function readComposeMessage(data: Record<string, unknown>): ComposeMessage | null {
   const id = data.id;
   if (!(typeof id === "number" && Number.isFinite(id)) && !(typeof id === "string" && id.length <= MAX_ID)) return null;
-  const rejected: PanelMessage = { type: "rejected", id };
+  const rejected: ComposeMessage = { type: "rejected", id };
   const { text = "", images: raw = [] } = data;
   if (typeof text !== "string" || text.length > MAX_COMPOSE_TEXT) return rejected;
   if (!Array.isArray(raw) || raw.length > MAX_COMPOSE_IMAGES) return rejected;
@@ -73,4 +80,9 @@ export function readPanelMessage(
   }
   if (!text && images.length === 0) return rejected;
   return { type: "compose", id, text, images };
+}
+
+/** A composed image as the composer takes it. */
+export function composeImageFile({ name, mime, base64 }: ComposeImage): File {
+  return new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], name, { type: mime });
 }

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "child_process";
+import { EMBED_CONTEXT_URI } from "../embed-chats";
 import { existsSync } from "fs";
 import { randomUUID } from "crypto";
 import { Readable, Writable } from "stream";
@@ -1816,7 +1817,8 @@ export class AcpEngineSession implements EngineSession {
    */
   private echoUserMessage(content: AcpPromptContent[]): void {
     for (const event of closeMessage(this.stream, this.translateOptions())) this.emitTranslated(event);
-    this.emitTranslated({ type: "message_end", message: { role: "user", content, timestamp: Date.now() } });
+    const shown = content.filter((block) => block.type !== "resource" || block.resource.uri !== EMBED_CONTEXT_URI);
+    this.emitTranslated({ type: "message_end", message: { role: "user", content: shown, timestamp: Date.now() } });
   }
 
   // --------------------------------------------------------------------------

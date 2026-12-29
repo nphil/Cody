@@ -943,6 +943,8 @@ export interface UseAgentSessionOptions {
    *  settings pick. Read via `opts.newSessionPresetId` inside
    *  ensureNewSession rather than destructured above: nothing else needs it. */
   newSessionPresetId?: string | null;
+  /** Extra fields a brand-new chat's `/api/agent/new` carries (the embedded chat names its panel and thing). */
+  newSessionSpawnExtra?: Record<string, unknown>;
 }
 
 export type ThinkingLevelOption = string;
@@ -2827,6 +2829,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             ...(thinkingLevel !== "auto" && spawn.sendThinkingLevel ? { thinkingLevel } : {}),
             ...(newSessionLocalOnlyRef.current ? { localOnly: true } : {}),
             ...(opts.newSessionPresetId !== undefined && spawn.sendPresetId ? { presetId: opts.newSessionPresetId } : {}),
+            ...opts.newSessionSpawnExtra,
             ...deviceTimeZoneField(),
           }),
         });
@@ -2860,7 +2863,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       } finally {
         ensuringNewSessionRef.current = null;
       }
-    }, [adoptSessionPromptCapabilities, contextSessionId, isNew, newSessionCwd, opts.newSessionPresetId, sessionKind, newSessionModel, newSessionDefaultModel, setSmartModelProvenance, thinkingLevel, toolPreset, updateSessionControlScope]);
+    }, [adoptSessionPromptCapabilities, contextSessionId, isNew, newSessionCwd, opts.newSessionPresetId, opts.newSessionSpawnExtra, sessionKind, newSessionModel, newSessionDefaultModel, setSmartModelProvenance, thinkingLevel, toolPreset, updateSessionControlScope]);
 
   const selectLocalOnly = useCallback(async (): Promise<boolean> => {
     if (localOnly.pending || !localOnly.supported) return false;

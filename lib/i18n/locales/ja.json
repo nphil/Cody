@@ -4082,5 +4082,15 @@
   "devices.rockchip.restoreIntro": "バックアップセット全体を書き戻します。先にパーティション、次にパーティションテーブルです。復元できるのはこのユニットから取ったセットだけで、チップ ID（または記録済みの代替 ID）とディスクを先に照合します。上書きされる内容は先に保存されます。idbloader、ベンダーストレージ、セキュリティデータには書き込みません。",
   "lateJob.count": "通常より大幅に長く実行中のジョブ: {count}",
   "lateJob.silent": "{time} 出力なし",
-  "lateJob.usually": "通常 {time}"
+  "lateJob.usually": "通常 {time}",
+  "embed.newChat": "新しいチャット",
+  "embed.chats": "{name} のチャット",
+  "embed.openInCody": "Cody で開く",
+  "embed.sideQuestions": "サイド質問は Cody で開いてください",
+  "embed.loading": "チャットを読み込み中…",
+  "embed.loadFailed": "チャットを読み込めませんでした。",
+  "embed.retry": "再試行",
+  "embed.refused": "このアプリは Cody のチャットを表示できません。",
+  "embed.signIn": "Cody にサインイン",
+  "embed.cookieUnseen": "このフレームではサインイン状態を確認できません。アプリは Cody と同じメインドメインである必要があります。"
 }

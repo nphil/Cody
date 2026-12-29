@@ -37,7 +37,7 @@ import { getInitialNavigation, getInitialSettingsTab } from "@/lib/initial-navig
 import { comparableProjectPath } from "@/lib/comparable-path";
 import { showCompletionNotification } from "@/lib/browser-notifications";
 import type { GitStatusResponse } from "@/lib/git-types";
-import type { ActivityDisplayMode, SessionInfo, SessionTreeNode } from "@/lib/types";
+import type { SessionInfo, SessionTreeNode } from "@/lib/types";
 import type { ChatInputHandle } from "./ChatInput";
 import { ProviderIcon } from "./ProviderIcon";
 import { MachineMeters } from "./machines/MachineMeters";
@@ -48,10 +48,11 @@ import { setDraft } from "@/lib/draft-store";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { START_CHAT_EVENT, type StartChatRequest } from "@/lib/start-chat";
 import { formatEditRejections } from "@/lib/session-usage";
-import { ALL_CAPABILITIES, normalizeCapabilities, type ActiveEngineInfo, type EngineCapabilities, type SettingsTab } from "./SettingsTabs";
+import type { SettingsTab } from "./SettingsTabs";
 import type { SettingsRequest } from "./SettingsConfig";
 import { SettingsOpenerContext, type SettingsOpenOptions } from "./settings/shell-context";
-import { loadEngineInfo } from "@/lib/engine-capabilities";
+import { useEngineInfo } from "@/hooks/useEngineInfo";
+import { useChatDisplayPrefs } from "@/hooks/useChatDisplayPrefs";
 import { forkChatWithFeedback, useForkAvailable } from "@/hooks/useForkChat";
 import { createSideQuestionsBridge, NO_SIDE_QUESTIONS_REQUEST, type SideQuestionsRequest } from "@/hooks/useSideQuestionsBridge";
 import type { EnginesPayload } from "./settings/EngineRoster";
@@ -138,9 +139,6 @@ function UpdateNoticeBody({ current, next, onOpen }: { current: string | null; n
 // Resizable desktop sidebar: the width is stored on the container as the
 // --sidebar-width CSS variable (globals.css) and persisted between sessions.
 const SIDEBAR_WIDTH_STORAGE_KEY = STORAGE_KEYS.sidebarWidth;
-const ACTIVITY_DISPLAY_MODE_STORAGE_KEY = STORAGE_KEYS.activityDisplayMode;
-const TOOL_CALLS_COLLAPSED_STORAGE_KEY = STORAGE_KEYS.toolCallsCollapsed;
-const THINKING_EXPANDED_STORAGE_KEY = STORAGE_KEYS.thinkingExpanded;
 const SIDEBAR_MIN_WIDTH = 200;
 const SIDEBAR_MAX_WIDTH = 520;
 const SIDEBAR_DEFAULT_WIDTH = 260;
@@ -276,8 +274,7 @@ export function AppShell() {
   const [hasAwaitingInput, setHasAwaitingInput] = useState(false);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
-  const [activityDisplayMode, setActivityDisplayMode] = useState<ActivityDisplayMode>("compact");
-  const [thinkingDefaultExpanded, setThinkingDefaultExpanded] = useState(false);
+  const { activityDisplayMode, thinkingDefaultExpanded, setActivityDisplayMode, setThinkingDefaultExpanded } = useChatDisplayPrefs();
   const [sidebarResizing, setSidebarResizing] = useState(false);
   // Active drag handlers so an unmount mid-drag can detach them.
   const sidebarResizeHandlersRef = useRef<{ onMove: (ev: PointerEvent) => void; onUp: () => void } | null>(null);
@@ -286,31 +283,6 @@ export function AppShell() {
   const pendingSidebarWidthRef = useRef<number>(SIDEBAR_DEFAULT_WIDTH);
   useEffect(() => {
     setSidebarWidth(loadSidebarWidth());
-    try {
-      const storedMode = window.localStorage.getItem(ACTIVITY_DISPLAY_MODE_STORAGE_KEY);
-      if (storedMode === "compact" || storedMode === "full" || storedMode === "hidden") setActivityDisplayMode(storedMode);
-      else setActivityDisplayMode(window.localStorage.getItem(TOOL_CALLS_COLLAPSED_STORAGE_KEY) === "false" ? "full" : "compact");
-      setThinkingDefaultExpanded(window.localStorage.getItem(THINKING_EXPANDED_STORAGE_KEY) === "true");
-    } catch {
-      // Keep the compact default when storage is unavailable.
-    }
-  }, []);
-  const handleActivityDisplayModeChange = useCallback((mode: ActivityDisplayMode) => {
-    setActivityDisplayMode(mode);
-    try {
-      window.localStorage.setItem(ACTIVITY_DISPLAY_MODE_STORAGE_KEY, mode);
-      window.localStorage.setItem(TOOL_CALLS_COLLAPSED_STORAGE_KEY, String(mode !== "full"));
-    } catch {
-      // The preference still applies for this page load.
-    }
-  }, []);
-  const handleThinkingDefaultExpandedChange = useCallback((expanded: boolean) => {
-    setThinkingDefaultExpanded(expanded);
-    try {
-      window.localStorage.setItem(THINKING_EXPANDED_STORAGE_KEY, String(expanded));
-    } catch {
-      // The preference still applies for this page load.
-    }
   }, []);
   // Persist the committed width (after each change; skipped mid-drag, then
   // written once the drag ends). The first run is skipped so the mount-time
@@ -330,12 +302,7 @@ export function AppShell() {
   }, [sidebarWidth, sidebarResizing]);
   const [appUpdateAvailable, setAppUpdateAvailable] = useState(false);
   const [ompUpdateAvailable, setOmpUpdateAvailable] = useState(false);
-  // What the active engine can serve, and who it is. Everything defaults to
-  // enabled: a server that does not report capabilities (or reports a partial
-  // set) keeps the full omp-era UI, and gating only bites on an explicit false.
-  const [capabilities, setCapabilities] = useState<EngineCapabilities>(ALL_CAPABILITIES);
-  const [activeEngine, setActiveEngine] = useState<ActiveEngineInfo | null>(null);
-  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
+  const { capabilities, activeEngine, capabilitiesLoaded } = useEngineInfo();
   const forkAvailable = useForkAvailable(activeEngine?.id);
   // Onboarding is ONE flow driven by readiness (lib/setup-status.ts), not a
   // picker overlay followed by an unrelated dialog. `setupDone` only stops
@@ -344,23 +311,6 @@ export function AppShell() {
   const [engineRoster, setEngineRoster] = useState<EnginesPayload | null>(null);
   const [setupWizardOpen, setSetupWizardOpen] = useState(false);
   const { readiness: setupReadiness, refresh: refreshSetupStatus, engines: setupEngines } = useSetupStatus();
-  useEffect(() => {
-    let cancelled = false;
-    // One memoized /api/info read for the whole page (lib/engine-capabilities):
-    // what the engine can serve and who it is, threaded down as props from
-    // here. An unreachable /api/info yields no flags at all, which
-    // normalizeCapabilities turns back into the permissive omp-era defaults —
-    // gating must never bite on a failed request.
-    void loadEngineInfo().then(({ capabilities: flags, engine }) => {
-      if (cancelled) return;
-      setCapabilities(normalizeCapabilities(flags));
-      if (engine) setActiveEngine(engine);
-      setCapabilitiesLoaded(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   useEffect(() => {
     // The roster the wizard's engine step reuses. `useSetupStatus` already
     // read it; this mirrors it into shell state so the existing consumers
@@ -2540,7 +2490,7 @@ export function AppShell() {
         capabilities={capabilities}
         engine={activeEngine}
         sessionModels={sessionModels}
-        prefs={{ activityDisplayMode, setActivityDisplayMode: handleActivityDisplayModeChange, thinkingDefaultExpanded, setThinkingDefaultExpanded: handleThinkingDefaultExpandedChange }}
+        prefs={{ activityDisplayMode, setActivityDisplayMode, thinkingDefaultExpanded, setThinkingDefaultExpanded }}
         callbacks={settingsCallbacks}
       />
     )}

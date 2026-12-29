@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { appPanelOrigin } from "../app-panels";
 import { appPanelsPath, readAppPanels } from "../app-panels-store";
+import { EMBED_CHAT_PATH } from "../embed-chats";
 
 /**
  * The `Content-Security-Policy` every response carries (applied in `proxy.ts`).
@@ -92,6 +93,20 @@ function previewFrameSource(): string | null {
   }
 }
 
+const FRAME_NOBODY = "frame-ancestors 'none'";
+
+/**
+ * The one origin that may frame this page: `/embed/chat?app=<id>` by the exact
+ * origin of that app panel, and only while an admin lets it show Cody's chat.
+ * Every other page, and an unknown or switched-off app, may be framed by nobody.
+ */
+export function embedFrameAncestor(pathname: string, params: URLSearchParams): string | null {
+  if (pathname !== EMBED_CHAT_PATH) return null;
+  const id = params.get("app");
+  const panel = readAppPanels().find((entry) => entry.id === id && entry.chat);
+  return panel ? appPanelOrigin(panel.url) : null;
+}
+
 function composePolicy(): string {
   // Shared by frame-src and connect-src: the client probes a candidate with a
   // no-cors fetch before committing to it, and a framed dev server's HMR
@@ -105,7 +120,7 @@ function composePolicy(): string {
     "default-src 'self'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'none'",
+    FRAME_NOBODY,
     `frame-src 'self' ${hosts}${apps}`,
     "object-src 'none'",
     "worker-src 'self'",
@@ -131,7 +146,12 @@ function appPanelsStamp(): string {
   return stats ? `${stats.ino}:${stats.mtimeMs}:${stats.size}` : "";
 }
 
-export function buildContentSecurityPolicy(): string {
+export function buildContentSecurityPolicy(frameAncestor: string | null = null): string {
+  const value = sharedPolicy();
+  return frameAncestor ? value.replace(FRAME_NOBODY, `frame-ancestors ${frameAncestor}`) : value;
+}
+
+function sharedPolicy(): string {
   const now = Date.now();
   const panels = appPanelsStamp();
   if (cached && cached.expiresAt > now && cached.panels === panels) return cached.value;

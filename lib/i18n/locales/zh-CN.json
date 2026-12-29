@@ -4082,5 +4082,15 @@
   "devices.rockchip.restoreIntro": "把整个备份集写回：先写分区，再写分区表。只会恢复取自这台设备的备份集：会先比对芯片 ID（或记录的备用标识）和磁盘。被覆盖的内容会先保存。idbloader、vendor storage 和安全数据从不写入。",
   "lateJob.count": "运行时间远超平时的任务：{count}",
   "lateJob.silent": "{time} 无输出",
-  "lateJob.usually": "通常 {time}"
+  "lateJob.usually": "通常 {time}",
+  "embed.newChat": "新对话",
+  "embed.chats": "{name} 中的对话",
+  "embed.openInCody": "在 Cody 中打开",
+  "embed.sideQuestions": "旁支提问请在 Cody 中打开",
+  "embed.loading": "正在加载对话…",
+  "embed.loadFailed": "无法加载对话。",
+  "embed.retry": "重试",
+  "embed.refused": "此应用不允许显示 Cody 的对话。",
+  "embed.signIn": "登录 Cody",
+  "embed.cookieUnseen": "此框架无法读取你的登录状态：该应用必须与 Cody 位于同一主域名下。"
 }

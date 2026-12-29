@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { apiErrorResponse, getStateBounded } from "@/lib/api-utils";
-import { existsSync } from "fs";
+import { existsSync, mkdirSync } from "fs";
 import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
 import { invalidateSessionListCache } from "@/lib/session-reader";
@@ -21,6 +21,11 @@ import { sendOptionalSetup } from "@/lib/harness/optional-command";
 import { configuredLocalRoutingModels, renameSessionLocalRouting, setSessionLocalOnly } from "@/lib/local-model-routing";
 import { checkDiskForNewTurn } from "@/lib/disk/gate";
 import { forgetSessionPreset, setSessionPreset } from "@/lib/model-presets/overlay";
+import type { AppPanel } from "@/lib/app-panels";
+import { cleanEmbedText, MAX_EMBED_KEY, MAX_EMBED_NOTE, MAX_EMBED_TITLE } from "@/lib/embed-chats";
+import { chatPanel, embedChatCwd, forgetEmbedChat, noteEmbedThing, renameEmbedChat } from "@/lib/embed-chats-store";
+import { withEmbedContext } from "@/lib/embed-context-resource";
+import { isRecord } from "@/lib/type-guards";
 import { getPreset, setLastUsedPreset } from "@/lib/model-presets/store";
 
 /** Same bound as /api/agent/[id]: the browser's prompt frame is capped at
@@ -61,7 +66,18 @@ function newSessionErrorResponse(error: unknown) {
 export async function POST(req: Request) {
   try {
     const body = await parseJsonWithinLimit<{ cwd?: string; [key: string]: unknown }>(req, MAX_NEW_AGENT_REQUEST_BYTES);
-    const { cwd, ...command } = body;
+    const { cwd: requestedCwd, embed, ...command } = body;
+
+    // A chat started from a host app (app/embed/chat) runs in that panel's own folder, whatever was sent.
+    let cwd = requestedCwd;
+    let embedPanel: AppPanel | null = null;
+    if (embed !== undefined) {
+      embedPanel = isRecord(embed) && typeof embed.app === "string" ? chatPanel(embed.app) : null;
+      if (!embedPanel) return NextResponse.json({ error: "That app may not show Cody's chat", code: "chat_not_allowed" }, { status: 403 });
+      cwd = embedChatCwd(embedPanel);
+      mkdirSync(cwd, { recursive: true });
+      allowFileRoot(cwd);
+    }
 
     if (!cwd || typeof cwd !== "string") {
       return NextResponse.json({ error: "cwd is required", code: "cwd_required" }, { status: 400 });
@@ -155,6 +171,19 @@ export async function POST(req: Request) {
     const timeZone = zoneForMessage(actor, command.timeZone);
     promptCommand.timeZone = timeZone;
 
+    // Filed under the temporary key before the spawn, so the child starts with
+    // the panel's toolsets and knows where it is from its first message.
+    if (embedPanel && isRecord(embed)) {
+      noteEmbedThing({
+        app: embedPanel.id,
+        key: cleanEmbedText(embed.key, MAX_EMBED_KEY),
+        title: cleanEmbedText(embed.title, MAX_EMBED_TITLE),
+        note: cleanEmbedText(embed.note, MAX_EMBED_NOTE, true),
+        owner: actor?.id ?? null,
+        sessionId: tempKey,
+      });
+    }
+
     let started: Awaited<ReturnType<typeof startRpcSession>>;
     try {
       started = await startRpcSession(
@@ -174,10 +203,12 @@ export async function POST(req: Request) {
     } catch (error) {
       // No session came of it, so its pre-spawn binding must not linger.
       if (presetForLaunch !== null) forgetSessionPreset(tempKey);
+      if (embedPanel) forgetEmbedChat(tempKey);
       throw error;
     }
     const { session, realSessionId } = started;
     if (localIntent) renameSessionLocalRouting(tempKey, realSessionId);
+    if (embedPanel) renameEmbedChat(tempKey, realSessionId);
 
     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
     // in sync so the new cwd is immediately readable via /api/files. Without this,
@@ -236,7 +267,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: true, sessionId: realSessionId, data: null, engine, ...(state ? { state } : {}) });
     }
 
-    const result = await session.send(promptCommand);
+    const context = withEmbedContext(session, promptCommand);
+    const result = await session.send(context.command);
+    context.sent();
 
     return NextResponse.json({ success: true, sessionId: realSessionId, data: result, engine, ...(state ? { state } : {}) });
   } catch (error) {

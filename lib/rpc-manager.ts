@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import path from "path";
 import { getSessionOwner, renameSessionOwner, setSessionOwner } from "./auth/session-owners";
+import { embedContextFor, embedPreloadTools, renameEmbedChat } from "./embed-chats-store";
 import { replayApprovals } from "./approvals/broker";
 import { ensureSessionScratch, listSessionScratch, noteScratchAlias, removeScratchDir, removeSessionScratch, touchSessionScratch } from "./disk/scratch";
 import { aliasDisplaySession, publishDisplayRequest } from "./display/bus";
@@ -49,7 +50,7 @@ import { codyLaunchDefaultsEnv } from "./omp/cody-launch-defaults";
 import { findOmpPackageRoot, ompPackageVersion } from "./omp/package-source";
 import { copySessionToolsets, onDemandLaunch, renameSessionToolsets, setSessionToolset } from "./omp/on-demand-chats";
 import { LEFT_JOBS_STATUS } from "./omp/extensions/cody-left-jobs";
-import { COMPUTER_SERVER, onDemandSignalFromEvent } from "./on-demand-mcp/registry";
+import { COMPUTER_SERVER, ON_DEMAND_PRELOAD_ENV, onDemandSignalFromEvent } from "./on-demand-mcp/registry";
 import { selectPromptProfileId, type PromptProfileId } from "./local-model-profile";
 import { PRESET_FULL } from "./tool-presets";
 import { isRecord } from "./type-guards";
@@ -130,6 +131,9 @@ const REFUSAL_DECISION_TITLE_PREFIX = "CODY_REFUSAL_DECISION ";
  *  "which zone is this message from?". Answered here from memory (answerTimeZoneRequest),
  *  never shown to a person. */
 const TIME_ZONE_REQUEST_TITLE = "CODY_TIME_ZONE";
+/** The question lib/omp/extensions/cody-embed-context.ts asks before every prompt:
+ *  "where is this chat being written from?". Answered from lib/embed-chats-store. */
+const EMBED_CONTEXT_REQUEST_TITLE = "CODY_EMBED_CONTEXT";
 /** How long a fallback announcement waits for the refusal guard's question,
  *  which omp sends a few milliseconds later when the fallback is a refusal. */
 const FALLBACK_NOTICE_HOLD_MS = 1_000;
@@ -730,6 +734,8 @@ export function buildEngineRpcLaunch(
      * Never part of `relaunch`, so a later restart reads the model the
      * recovery wrote into the session instead of forcing this one again. */
     restoreModel?: { provider: string; modelId: string };
+    /** The chat belongs to a host app's embedded panel (lib/embed-chats-store). */
+    embedded?: boolean;
   },
 ): RpcProcessLaunch {
   const spec = harness.rpcUi;
@@ -776,6 +782,10 @@ export function buildEngineRpcLaunch(
     args.push("--model", `${provider}/${modelId}`);
   }
   if (opts.profile?.systemPromptPath) args.push("--system-prompt", opts.profile.systemPromptPath);
+  // pi takes the same extension API. It gets no other Cody extension, so this one only in the chats that need it.
+  if (harness.id === "pi" && opts.embedded) {
+    args.push("--extension", path.join(process.env.CODY_PACKAGE_DIR || process.cwd(), "lib", "omp", "extensions", "cody-embed-context.ts"));
+  }
   // Main omp sessions load Cody's extensions: the refusal guard, local-time
   // context, the HomeLabber gate procedure, the scratch/disk-budget rule, the safety rule, the
   // helper-agent context budget line, the one-time helper model switch and the watch over jobs a turn leaves behind (all also inherited by subagents).
@@ -791,6 +801,7 @@ export function buildEngineRpcLaunch(
     if (!(args.includes("--no-tools") && engineRefusesExtensionsWithNoTools(bin))) {
       args.push("--extension", path.join(extensions, "cody-refusal-guard.ts"));
       args.push("--extension", path.join(extensions, "cody-local-time.ts"));
+      args.push("--extension", path.join(extensions, "cody-embed-context.ts"));
       args.push("--extension", path.join(extensions, "cody-homelabber-gate.ts"));
       args.push("--extension", path.join(extensions, "cody-disk-budget.ts"));
       args.push("--extension", path.join(extensions, "cody-safety-rule.ts"));
@@ -984,6 +995,10 @@ function withClaudeCreditsOverlay(profile: LocalModelProfileLaunch | undefined):
 function withOnDemandOverlay(profile: LocalModelProfileLaunch | undefined, sessionId: string): LocalModelProfileLaunch {
   const launch = onDemandLaunch(sessionId, process.env.CODY_PACKAGE_DIR || process.cwd());
   const env: Record<string, string> = { ...profile?.env, ...launch.env };
+  // The toolsets the host app's panel asks for, mounted from the start of its chats (cody-on-demand-mcp.ts).
+  const preload = embedPreloadTools(sessionId);
+  if (preload.length > 0) env[ON_DEMAND_PRELOAD_ENV] = preload.join(",");
+  else delete env[ON_DEMAND_PRELOAD_ENV];
   const inherited = profile?.env?.PI_CONFIG_FILES ?? process.env.PI_CONFIG_FILES;
   const layers = (inherited ?? "").split(path.delimiter).filter((layer) => layer.length > 0);
   const carried = layers.includes(launch.computerLayer);
@@ -2771,6 +2786,11 @@ export class AgentSessionWrapper {
     }
     if (method === "input" && typeof event.title === "string" && event.title.startsWith(TIME_ZONE_REQUEST_TITLE)) {
       this.answerTimeZoneRequest(event);
+      return true;
+    }
+    if (method === "input" && typeof event.title === "string" && event.title.startsWith(EMBED_CONTEXT_REQUEST_TITLE)) {
+      const id = typeof event.id === "string" ? event.id : "";
+      if (id) this.proc.sendFrame({ type: "extension_ui_response", id, value: embedContextFor(this.sessionId) ?? "" });
       return true;
     }
     if (method === "cancel") {
@@ -4951,6 +4971,7 @@ async function startEngineSession(
     // the session becomes "unowned" — visible to every account — as soon as
     // the engine announces its real id (Codex thread ids arrive mid-turn).
     renameSessionOwner(oldId, newId);
+    renameEmbedChat(oldId, newId);
     moveSessionItems(oldId, newId);
     aliasDisplaySession(oldId, newId);
     noteScratchAlias(oldId, newId);
@@ -5055,7 +5076,8 @@ export async function startRpcSession(
     const initialProfile = initialResolution ? materializeLocalModelProfile(initialResolution) : undefined;
     const launchProfile = launchWithSessionOverlays(initialProfile, sessionId);
     const holder: { wrapper?: AgentSessionWrapper; renamed: boolean } = { renamed: false };
-    const launch = buildEngineRpcLaunch(harness, { cwd, sessionFile, toolNames, advisor, profile: launchProfile, kind, restoreModel });
+    const embedded = embedContextFor(sessionId) !== null;
+    const launch = buildEngineRpcLaunch(harness, { cwd, sessionFile, toolNames, advisor, profile: launchProfile, kind, restoreModel, embedded });
     // Main chats only: a sidebar chat has no tools to leave files with. Made
     // once the launch is built, so an engine that is not installed leaves no
     // stray dir behind.
@@ -5089,6 +5111,7 @@ export async function startRpcSession(
         // a binding that is still filed under the temp key.
         profile: launchWithSessionOverlays(profile, holder.renamed ? (holder.wrapper?.sessionId || sessionId) : sessionId),
         kind,
+        embedded,
       }),
       kind,
       // The sidebar's child runs from a bare cwd, so its context tools need
@@ -5170,6 +5193,7 @@ export async function startRpcSession(
         renameSessionLocalRouting(sessionId, realSessionId);
         renameSessionPreset(sessionId, realSessionId);
         renameSessionToolsets(sessionId, realSessionId);
+        renameEmbedChat(sessionId, realSessionId);
         aliasDisplaySession(sessionId, realSessionId);
         noteScratchAlias(sessionId, realSessionId);
       }
