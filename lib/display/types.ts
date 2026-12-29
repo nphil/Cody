@@ -108,6 +108,8 @@ export type DisplayClientControl =
    * array means "no video decode" and pins the session to JPEG.
    */
   | { type: "capabilities"; decoders: string[] }
+  /** Whether anybody can see this viewer now (its tab is in front). Nothing is captured while no viewer is seen. */
+  | { type: "watching"; on: boolean }
   /** Re-arm request after a decoder error: stop my deltas until the next IDR. */
   | { type: "keyframe" }
   | { type: "reload" };

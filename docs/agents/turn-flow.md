@@ -56,8 +56,9 @@ characters; a tool entry is `tool (intent · command) => head … tail of the
 result`, engine boilerplate removed) and asks omp's `smol`, then `tiny`, then
 the engine default (through `runOneShotModel` in the isolated one-shot agent
 dir, 45 s limit) which open tasks the log proves finished. Pace: 2 s debounce,
-30 s between model calls during a turn, an immediate pass at turn end, never two
-at once, one retry after a failed call. The model answers
+30 s between model calls during a turn (120 s while the load is above the number
+of processors: each call is a cold engine start of about 4 processor seconds), an
+immediate pass at turn end, never two at once, one retry after a failed call. The model answers
 `{done:[{id,entry,quote}], subtasks, subtasksDone, labels, summaries}`; tasks
 are named by id (`T1`…), and `evidence.ts` decides what is applied: the id or
 one clearly closest rewording, the quote found in the log (the cited entry

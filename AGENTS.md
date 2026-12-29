@@ -695,6 +695,7 @@ Details: docs/agents/display-preview.md
 ### The shared browser (`lib/display/shared-browser.ts`)
 - `shared_browser` hands the agent the DevTools endpoint of the Chromium the human watches; published `mode: "stream"` (one candidate), never auto.
 - Raster, never H.264 — H.264 can degrade into a different Chromium, stranding the agent's endpoint.
+- Nothing is captured while no viewer is seen (no socket, or only tabs in the background, which say `watching: false`): screencast and encoder stop, the page and the agent go on (`viewers.test.mjs`).
 - One definition (`lib/display/shared-browser-definition.ts`, no imports), two doors: the omp EXTENSION `lib/omp/extensions/cody-shared-browser.ts` (main chat and helpers; `discoverable`, so one catalog line, never a schema; off for agents with neither `bash` nor `eval`; no `tool_call`/`tool_result` handler, it would veto `task.speculativeLaunch`) and `bin/cody-display-mcp.js` for ACP (`bin/cody-display-mcp.test.mjs` fails on drift). Both POST `/api/internal/display` with `shared: true` and read the route's `text` (`sharedBrowserText`); the chat comes from the scratch token, never the body.
 - omp's `tab.screenshot()` returns a PATH string (omp behaviour, undocumented in its prompt): the extension appends `OMP_SCREENSHOT_NOTE` to each result; never write its return value to a file.
 Details: docs/agents/display-preview.md

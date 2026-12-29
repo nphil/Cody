@@ -376,6 +376,17 @@ that never moves, which was the complaint that produced this.
   the agent's browser does. A shared request is published with
   `mode: "stream"`, so there is exactly one candidate and it is the one Cody
   renders.
+- **No viewer, no pictures** (both rungs, not only the shared browser). A page
+  with one spinner costs 0.8 of a core while it is streamed and 0.2 while it is
+  not, and a shared browser is mostly driven with nobody looking. So
+  `syncScreencast` (raster) and `syncEncoder` (H.264) run the capture only while
+  some viewer is seen: its socket is open and its tab is in front. The page says
+  `{type:"watching", on}` when its visibility changes, and after `hello` when it
+  starts in the background; a page of an older Cody says nothing and counts as
+  seen. The remote page is never paused: timers, animations and the agent's own
+  screenshots go on. Coming back starts the capture again, which sends a fresh
+  picture at once, also of a page that stands still. A resize while nobody looks
+  changes the viewport and starts nothing.
 - **Raster, never H.264.** The H.264 rung degrades into a *different*
   Chromium when a client turns out to have no decoder — which would strand
   the agent on a browser nobody streams any more, with a CDP endpoint that

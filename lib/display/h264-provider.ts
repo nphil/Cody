@@ -511,6 +511,8 @@ interface ClientState {
    * spend bandwidth on bytes it must throw away.
    */
   blocked: boolean;
+  /** Its tab is in the background: nobody sees what it is sent. */
+  away: boolean;
   onMessage: (raw: unknown, isBinary: boolean) => void;
   onClose: () => void;
 }
@@ -725,6 +727,7 @@ export class H264WebProvider implements DisplayProvider {
     const state: ClientState = {
       needsKey: true,
       blocked: false,
+      away: false,
       onMessage: (raw: unknown, isBinary: boolean) => {
         if (isBinary) return;
         const payload = Array.isArray(raw) ? Buffer.concat(raw as Buffer[]) : Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
@@ -736,6 +739,7 @@ export class H264WebProvider implements DisplayProvider {
       onClose: () => this.detach(socket),
     };
     this.clients.set(socket, state);
+    this.syncEncoder();
     sendJson(socket, { type: "hello", version: 1, renderer: "h264", media: "video/H264", input: ["pointer", "keyboard", "resize", "reload", "clipboard"], requestId: this.request.id });
     sendJson(socket, { type: "state", state: this.rect ? "ready" : "connecting" });
     // A client joining a running stream needs the decoder config before its
@@ -832,6 +836,7 @@ export class H264WebProvider implements DisplayProvider {
       // sized against whichever viewport was current when `applyViewport` ran.
       // Honour the newer one now rather than streaming a stale size all session.
       if (this.viewportStale) await this.reconfigure();
+      this.syncEncoder();
     } catch (error) {
       this.degrade(error instanceof Error ? error.message : "the H.264 pipeline did not start");
     }
@@ -1359,9 +1364,29 @@ export class H264WebProvider implements DisplayProvider {
       await this.startEncoder(device);
     })().catch((error: unknown) => {
       this.degrade(error instanceof Error ? error.message : "the encoder could not be restarted");
-    }).finally(() => { this.restarting = null; });
+    }).finally(() => {
+      this.restarting = null;
+      if (!this.watched()) this.syncEncoder();
+    });
     this.restarting = run;
     return run;
+  }
+
+  /** Somebody can see this preview: a viewer whose tab is in front. */
+  private watched(): boolean {
+    for (const state of this.clients.values()) if (!state.away) return true;
+    return false;
+  }
+
+  /**
+   * The encoder runs only while somebody can see it: it grabs the screen 60
+   * times a second whether anything moves or not. The page goes on without it.
+   * {@link start} ends here too, for a viewer that left meanwhile.
+   */
+  private syncEncoder(): void {
+    if (!this.rect || this.disposed || this.raster || this.restarting) return;
+    if (!this.watched()) void this.stopEncoder();
+    else if (!this.encoder) void this.restartEncoder();
   }
 
   private async stopEncoder(): Promise<void> {
@@ -1451,6 +1476,12 @@ export class H264WebProvider implements DisplayProvider {
         return;
       }
       this.maybeStart();
+      return;
+    }
+    if (frame.type === "watching") {
+      const state = this.clients.get(socket);
+      if (state) state.away = !frame.on;
+      this.syncEncoder();
       return;
     }
     const page = this.page;
@@ -1546,6 +1577,7 @@ export class H264WebProvider implements DisplayProvider {
 
   private detach(socket: WebSocket): void {
     this.clients.delete(socket);
+    this.syncEncoder();
     if (this.clients.size > 0 || this.idleTimer || this.raster) return;
     this.idleTimer = setTimeout(() => { void this.dispose(); }, IDLE_DISPOSE_MS);
   }

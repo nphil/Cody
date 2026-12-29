@@ -181,6 +181,12 @@ export class RasterWebProvider implements DisplayProvider {
   private page: Page | null = null;
   private cdp: CDPSession | null = null;
   private clients = new Set<WebSocket>();
+  /** Viewers whose tab is in the background. */
+  private readonly away = new Set<WebSocket>();
+  /** Whether the screencast runs. */
+  private casting = false;
+  /** Starts and stops of the screencast, one after the other. */
+  private castChange: Promise<void> = Promise.resolve();
   private latestFrame: Buffer | null = null;
   private starting: Promise<void> | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
@@ -205,6 +211,8 @@ export class RasterWebProvider implements DisplayProvider {
    */
   private captureScale = 1;
   private startTimer: NodeJS.Timeout | null = null;
+  /** The page has been opened: from here on a viewer can be shown pictures. */
+  private navigated = false;
   /** Screencast frame awaiting an ack that backpressure is holding back. */
   private pendingAck: number | null = null;
   /** True once an agent has been handed this browser's DevTools endpoint. */
@@ -237,6 +245,7 @@ export class RasterWebProvider implements DisplayProvider {
     if (this.starting === null && this.startTimer === null) {
       this.startTimer = setTimeout(() => { this.startTimer = null; this.starting ??= this.start(); }, START_GRACE_MS);
     }
+    void this.syncScreencast();
   }
 
   /** See DisplayProvider.ensureStarted. Shares the one `starting` promise, so
@@ -333,7 +342,8 @@ export class RasterWebProvider implements DisplayProvider {
       // the protocol handling, in lib/logs/capture.
       this.detachLogs = await attachAppLogCapture(this.sessionId, this.page);
       await this.page.goto(this.request.source.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await this.startScreencast();
+      this.navigated = true;
+      await this.syncScreencast();
       for (const client of this.clients) sendJson(client, { type: "state", state: "ready" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unable to start preview renderer";
@@ -422,6 +432,29 @@ export class RasterWebProvider implements DisplayProvider {
     }, ACK_DRAIN_MS);
   }
 
+  /**
+   * The screencast runs only while somebody can see it. One small spinner on a
+   * page is 60 pictures a second and 0.6 of a processor core (over 2 without a
+   * graphics chip), and a shared browser often has no viewer at all: an agent
+   * drives it, or the person looks at another tab. The page itself is not touched: its timers and
+   * animations go on, and so does whatever an agent does in it. Starting again
+   * sends a fresh picture at once. `restart` is for a new size.
+   */
+  private syncScreencast(restart = false): Promise<void> {
+    this.castChange = this.castChange.then(async () => {
+      if (!this.navigated || this.disposed) return;
+      const watched = [...this.clients].some((client) => client.readyState === client.OPEN && !this.away.has(client));
+      if (watched === this.casting && !(watched && restart)) return;
+      const running = this.casting;
+      this.casting = false;
+      if (running) await this.cdp?.send("Page.stopScreencast").catch(() => { /* starting again replaces it */ });
+      if (!watched) return;
+      await this.startScreencast();
+      this.casting = true;
+    }).catch(() => { /* the page is closing; a later change tries again */ });
+    return this.castChange;
+  }
+
   private async startScreencast(): Promise<void> {
     const { width, height, deviceScaleFactor } = this.viewport;
     // maxWidth/maxHeight only ever SHRINK the frame — Chromium clamps its own
@@ -507,8 +540,13 @@ export class RasterWebProvider implements DisplayProvider {
       // static page produces no further damage on its own; restart so every
       // client gets a fresh frame at the new size — and so the capture bounds
       // pick up the new dimensions.
-      await this.cdp?.send("Page.stopScreencast").catch(() => {});
-      await this.startScreencast().catch(() => {});
+      await this.syncScreencast(true);
+      return;
+    }
+    if (frame.type === "watching") {
+      if (frame.on) this.away.delete(socket);
+      else this.away.add(socket);
+      await this.syncScreencast();
       return;
     }
     if (!page) return;
@@ -545,6 +583,8 @@ export class RasterWebProvider implements DisplayProvider {
 
   private detach(socket: WebSocket): void {
     this.clients.delete(socket);
+    this.away.delete(socket);
+    void this.syncScreencast();
     if (this.clients.size > 0 || this.idleTimer) return;
     // A plain preview nobody is watching is free to go. A SHARED one is being
     // driven by an agent that may be mid-run, and the human closing the panel

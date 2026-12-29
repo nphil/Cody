@@ -1,3 +1,4 @@
+import { availableParallelism, loadavg } from "node:os";
 import { engineForSession } from "../harness/session-engine";
 import { runOneShotModel } from "../model-plan/one-shot";
 import { getOneShotAgentDir } from "../omp/isolated-agent-dir";
@@ -54,6 +55,10 @@ const DEBOUNCE_MS = 2_000;
  * minute of its evidence, and a long busy turn costs two calls a minute, not
  * one per tool. The pass at the end of a turn does not wait for it. */
 const MODEL_INTERVAL_MS = 30_000;
+/** The same while the server has more to do than processors for it. Every call
+ * is a cold engine start, about 4 processor seconds: ten busy chats at two a
+ * minute kept a whole core of an overloaded server busy with check marks. */
+const BUSY_MODEL_INTERVAL_MS = 120_000;
 /** Generous enough for a cold engine spawn, short enough that a wedged child
  * is abandoned while the answer is still useful (lib/session-namer.ts uses
  * the same reasoning for its own one-shot call). */
@@ -100,6 +105,8 @@ const HIDDEN_EVIDENCE: Record<string, "job" | "agent"> = {
 export interface PlanKeeperClock {
   now(): number;
   schedule(fn: () => void | Promise<void>, ms: number): () => void;
+  /** The server has more running than it has processors. Absent: never. */
+  busy?(): boolean;
 }
 
 const REAL_CLOCK: PlanKeeperClock = {
@@ -110,6 +117,7 @@ const REAL_CLOCK: PlanKeeperClock = {
     }, ms);
     return () => clearTimeout(timer);
   },
+  busy: () => loadavg()[0] > availableParallelism(),
 };
 
 // --------------------------------------------------------------- runner ---
@@ -373,7 +381,7 @@ export class PlanKeeper {
   private pendingRerun = false;
   private lastModelCallAt: number | null = null;
   /** The turn has ended with something in the log still unjudged: the next
-   * model call does not wait out MODEL_INTERVAL_MS. */
+   * model call does not wait out the interval. */
   private turnOver = false;
   /** The log position a failed model call has already been retried for. */
   private retriedSeq = 0;
@@ -735,7 +743,7 @@ export class PlanKeeper {
     const judging = open.length > 0 && this.seq > this.judgedSeq;
     if (!judging && groups.length === 0) return;
 
-    const wait = this.turnOver || this.lastModelCallAt === null ? 0 : MODEL_INTERVAL_MS - (this.clock.now() - this.lastModelCallAt);
+    const wait = this.turnOver || this.lastModelCallAt === null ? 0 : this.modelInterval() - (this.clock.now() - this.lastModelCallAt);
     if (wait > 0) {
       this.scheduleRun(wait);
       return;
@@ -769,7 +777,7 @@ export class PlanKeeper {
       // gets ONE more try; after that it waits for new activity.
       if (this.retriedSeq !== upTo) {
         this.retriedSeq = upTo;
-        this.scheduleRun(MODEL_INTERVAL_MS);
+        this.scheduleRun(this.modelInterval());
       }
       return;
     }
@@ -778,6 +786,10 @@ export class PlanKeeper {
     // Only once applied: a write the engine refused must not cost the
     // evidence its hearing.
     if (judging) this.judgedSeq = upTo;
+  }
+
+  private modelInterval(): number {
+    return this.clock.busy?.() ? BUSY_MODEL_INTERVAL_MS : MODEL_INTERVAL_MS;
   }
 
   private async apply(run: PlanKeeperRun, answer: PlanKeeperAnswer): Promise<void> {

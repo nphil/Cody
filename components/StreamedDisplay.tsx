@@ -597,6 +597,9 @@ export const StreamedDisplay = forwardRef<StreamedDisplayHandle, StreamedDisplay
     // its device scale from it to pick the remote surface's render density, and
     // it only waits a moment before falling back to 1x. Announcing on open is
     // the earliest this client can possibly speak.
+    // Nothing is captured for a tab in the background (lib/display/provider.ts).
+    const tellWatching = () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "watching", on: !document.hidden })); };
+    document.addEventListener("visibilitychange", tellWatching);
     socket.onopen = () => applyViewport(true);
 
     socket.onmessage = (event) => {
@@ -623,6 +626,7 @@ export const StreamedDisplay = forwardRef<StreamedDisplayHandle, StreamedDisplay
           const input: readonly string[] = frame.input ?? [];
           setClipboardReady(input.includes("clipboard"));
           capabilityHandler.current?.(request.id, input);
+          if (document.hidden) tellWatching();
           // A second `hello` is the provider re-establishing the rung, so it
           // tears any live stream down: that is how a mid-session drop back to
           // JPEG is followed instead of decoding stills as H.264.
@@ -655,7 +659,7 @@ export const StreamedDisplay = forwardRef<StreamedDisplayHandle, StreamedDisplay
     };
     socket.onerror = () => { settleRead(null); setState("error"); setMessage(t("preview.connectionFailed")); };
     socket.onclose = () => { settleRead(null); setState((current) => current === "error" ? current : "idle"); };
-    return () => { settleRead(null); socket.close(); socketRef.current = null; pendingFrame.current = null; releaseVideo(); videoTrack.current = null; };
+    return () => { document.removeEventListener("visibilitychange", tellWatching); settleRead(null); socket.close(); socketRef.current = null; pendingFrame.current = null; releaseVideo(); videoTrack.current = null; };
   }, [active, applyViewport, drawNewest, pushVideoUnit, releaseVideo, request.id, sessionId, settleRead, startVideo, stopVideo, t]);
 
   useEffect(() => { if (reloadToken > 0) send({ type: "reload" }); }, [reloadToken, send]);
