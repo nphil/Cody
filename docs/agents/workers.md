@@ -40,15 +40,17 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   mounts leave root-owned files the ssh user cannot delete: where the worker has docker, `wipe` (`WIPE_FUNCTION` in
   `remote.ts`, also used by a job's own cleanup) empties them with a throwaway container from an image already there.
 - **Tidying a worker's disk** (`tidy.ts`). After a good check of a worker (monitor, "Check" button, the scheduler's look
-  before a job) `tidyWorkerWhenDue` runs one low-priority script there: every 6 h, every 30 min while space is short, 10 min
-  later when something of a chat at work had to stay (`@LATER`). "Short" = 70% used and under 80 GB free (two of the biggest builds); it goes on to 60%; "nearly
+  before a job) `tidyWorkerWhenDue` runs one low-priority script there: every 6 h, every 30 min while space is short, every
+  10 min while it is nearly gone or something of a chat at work had to stay (`@LATER`). "Short" = 70% used and under 80 GB free (two of the biggest builds); it goes on to 60%; "nearly
   gone" = 85%. In order: (1) a chat's scratch ENTRY BY ENTRY (a busy chat never leaves its folder alone; one had 51 GB of
   build folders less than a day old): unchanged for 24 h, 3 h in a chat over 10 GB, 1 h when short. While that chat has a
   process there (its scratch path in `/proc/*/environ`) an entry goes only when it is unchanged for 3 h (longer than any job
   lasts) and no such process has it open, runs from it or names it. Sparing the whole chat instead kept 11 GB on Proxmox on
   28 December: it sent a job every few minutes, and the downloads went in its place; (2) `~/.cache` folders jobs made in a
   mirrored home, and what they wrote at a chat's own data scratch path in the mirror: 14 days, 3 days when short; (3) `keep/*`: 14 days, 12 h when short, when nearly gone 3 h, or 1 h if nothing runs; (4) package downloads (`DOWNLOADS`,
-  each removed whole): 14 days, or when nearly gone; (5) docker build data over 5 GB. 2 and 4 only while no job runs.
+  each removed whole): 14 days, or when nearly gone; (5) docker build data over 5 GB. 2 and 4 wait for a moment without a job;
+  a busy worker has none (Proxmox crept to 2.8 GB free that way on 2026-12-29), so when space is nearly gone they take what is
+  unchanged for 3 days and neither open in, run from nor named by any process there (`spare`).
   "Unchanged" is the change time (`find -cmin`) of everything inside. In 1 and 2 a folder in use as a whole is searched for build
   folders with a `CACHEDIR.TAG` (Cargo, uv and `ios-check` write one; three levels down), each judged by itself; a tagged
   virtualenv stays, as one in daily use never changes. Everything is renamed into `<work root>/.gone` before it is deleted, so
@@ -64,11 +66,11 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Disk.** A worker with less than `MIN_FREE_DISK_MB` (3 GB) plus the job's copy free takes no new job: `busy` while a
   job runs there (its space comes back), else refused with the free and needed figures. The scheduler re-reads the disk
   by probe at most once a minute (live meters do not carry it). Settings shows the free space on the machine's row
-  (a warning when low), and `workerDiskLow` is pushed once until the worker has twice the floor free again. `tidy.ts` pushes
+  (a warning when low), and `workerDiskLow` is pushed when the disk stays that full for 45 min (`DISK_LOW_PATIENCE_MS`: it clears itself once
+  jobs end), once until the worker has twice the floor free again. `tidy.ts` pushes
   it earlier for a disk over 160 GB that is still short after three tidyings in a row (over an hour): then something Cody may
   not clear fills it (on the gaming PC a second iOS version in the simulator, 34 GB, 2026-12-28). A small disk is no news:
-  Proxmox's 60 GB are full of what jobs keep warm most of the time, and below the floor it takes no job until that is
-  cleared. The forge's builders on the PC and Proxmox write to those machines too and guard themselves
+  Proxmox's 80 GB are full of what jobs keep warm most of the time. The forge's builders on the PC and Proxmox write to those machines too and guard themselves
   (`scripts/runner-room.sh` in the forge repository).
 - **Placement** (`placement.ts`, pure). Eligible = known healthy worker of the requested `arch` with every requested
   tool, enough disk (above) and a free slot (`running < slots`), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.

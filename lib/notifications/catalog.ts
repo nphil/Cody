@@ -177,7 +177,7 @@ export const NOTIFICATION_EVENTS: readonly NotificationEventSpec[] = [
     id: "workerDiskLow",
     group: "problems",
     label: "Worker disk nearly full",
-    description: "A build worker's disk is too full for new jobs, or a big one stays short of room although Cody cleared what it may. Once until it has room again.",
+    description: "A build worker's disk stays too full for new jobs, or a big one short of room, although Cody cleared what it may. Once until it has room again.",
     scope: "account",
     defaultEnabled: true,
     defaultPriority: 3,

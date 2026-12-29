@@ -28,6 +28,8 @@ export const PROBE_TIMEOUT_MS = 15_000;
 export const MONITOR_INTERVAL_MS = 60_000;
 /** Checks run at once (the button, the monitor): one ssh connection each. */
 export const MAX_CONCURRENT_CHECKS = 2;
+/** A disk too full for jobs is cleared by itself in this time (tidy.ts); one that stays so needs a person. */
+export const DISK_LOW_PATIENCE_MS = 45 * 60_000;
 
 export interface ProbeOptions {
   shell?: RemoteShell;
@@ -67,6 +69,7 @@ export function recordProbe(
   outcome: ProbeOutcome,
   startedAt: number,
   at: number,
+  tell: (title: string, message: string) => Promise<void> = (title, message) => notifyMachineEvent("workerDiskLow", title, message),
 ): WorkerCheckResult {
   let result: WorkerCheckResult;
   if (outcome.ok) {
@@ -80,8 +83,14 @@ export function recordProbe(
     const disk = free === undefined ? {} : { diskFreeMB: free, ...(low ? { diskLow: true as const } : {}) };
     // Told again only after clear room on both, so a disk hovering at the floor does not notify over and over.
     const roomy = (work ?? Infinity) >= MIN_FREE_DISK_MB * 2 && (system ?? Infinity) >= MIN_FREE_SYSTEM_MB * 2;
-    if (roomy) health().diskTold.delete(machine.id);
-    else if (low && free !== undefined) tellDiskLow(machine, free, workLow ? "work" : "system");
+    const { diskLow } = health();
+    const since = diskLow.get(machine.id);
+    if (roomy || (!low && since?.told === false)) diskLow.delete(machine.id);
+    else if (low && !since) diskLow.set(machine.id, { at, told: false });
+    else if (low && since && !since.told && at - since.at >= DISK_LOW_PATIENCE_MS && free !== undefined) {
+      since.told = true;
+      tellDiskLow(machine, free, workLow ? "work" : "system", tell);
+    }
     recordWorkerCheck(machine.id, { ok: true, at, ...disk });
     const size = outcome.load?.diskTotalMB;
     if (work !== undefined && size !== undefined) recordWorkerDisk(machine.id, { freeBytes: work * 1024 * 1024, totalBytes: size * 1024 * 1024 });
@@ -102,13 +111,10 @@ export function recordProbe(
   return result;
 }
 
-/** One push when a worker's disk first gets too full for jobs; again only after it had room. */
-function tellDiskLow(machine: { id: string; name?: string }, freeMB: number, which: "work" | "system"): void {
-  const told = health().diskTold;
-  if (told.has(machine.id)) return;
-  told.add(machine.id);
+/** One push when a worker's disk stays too full for jobs; again only after it had room. */
+function tellDiskLow(machine: { name?: string }, freeMB: number, which: "work" | "system", tell: (title: string, message: string) => Promise<void>): void {
   const name = machine.name ?? "A build worker";
-  void notifyMachineEvent("workerDiskLow", `${name}: disk nearly full`, `${name} has ${gigabytes(freeMB * 1024 * 1024)} GB free on its ${which} disk, so Cody sends it no new jobs until there is room.`).catch((error: unknown) => {
+  void tell(`${name}: disk full`, `${name} has only ${gigabytes(freeMB * 1024 * 1024)} GB free on its ${which} disk although Cody cleared what it may. It gets no new jobs until there is room.`).catch((error: unknown) => {
     console.warn(`[workers] the disk notification failed: ${error instanceof Error ? error.message : String(error)}`);
   });
 }
@@ -145,8 +151,8 @@ export class WorkerCheckBusyError extends Error {
 
 interface HealthState {
   checks: Map<string, Promise<WorkerCheckResult>>;
-  /** Machines whose full disk was already pushed. */
-  diskTold: Set<string>;
+  /** Machines whose disk is too full for jobs: since when, and whether that was pushed. */
+  diskLow: Map<string, { at: number; told: boolean }>;
   monitor: { users: number; timer: NodeJS.Timeout | undefined; cycling: boolean };
 }
 
@@ -155,7 +161,7 @@ declare global {
 }
 
 function health(): HealthState {
-  globalThis.__codyWorkerHealth ??= { checks: new Map(), diskTold: new Set(), monitor: { users: 0, timer: undefined, cycling: false } };
+  globalThis.__codyWorkerHealth ??= { checks: new Map(), diskLow: new Map(), monitor: { users: 0, timer: undefined, cycling: false } };
   return globalThis.__codyWorkerHealth;
 }
 

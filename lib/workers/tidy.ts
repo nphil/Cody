@@ -23,8 +23,10 @@ import { DEFAULT_WORK_ROOT, type WorkerLoad } from "./types";
  *    or at once when space is nearly gone;
  * 5. docker build data over 5 GB.
  *
- * 2 and 4 need a moment with no job running. "Unchanged" looks inside, at the
- * change time, which copying cannot fake. In 1 and 2 a folder that is in use as
+ * 2 and 4 wait for a moment with no job running. A busy worker has none, so when
+ * space is nearly gone they take what is unchanged for 3 days and not in use by
+ * any process there. "Unchanged" looks inside, at the change time, which copying
+ * cannot fake. In 1 and 2 a folder that is in use as
  * a whole may hold build folders of their own (marked CACHEDIR.TAG, as Cargo, uv
  * and ios-check do): each is judged by itself. Everything is renamed before it
  * is deleted, so a job starting just then finds a whole folder or none. Mirrored tools are never touched:
@@ -53,7 +55,7 @@ const LONGER_THAN_A_JOB_MIN = 180;
 
 const TIDY_EVERY_MS = 6 * 60 * 60_000;
 const TIDY_PRESSED_EVERY_MS = 30 * 60_000;
-/** Something of a chat at work had to stay for now: look again soon. */
+/** Something of a chat at work had to stay for now, or space is nearly gone: look again soon. */
 const TIDY_AGAIN_MS = 10 * 60_000;
 const TIDY_TIMEOUT_MS = 30 * 60_000;
 const SAFE_PATH = /^\/[A-Za-z0-9_./-]*$/;
@@ -103,8 +105,11 @@ export function buildWorkerTidyCommand(options: TidyOptions = {}): string {
     'parts() { find "$1" -mindepth 2 -maxdepth 4 -name CACHEDIR.TAG -type f 2>/dev/null | sed "s|/[^/]*$||" | while IFS= read -r p; do [ -e "$p/pyvenv.cfg" ] || printf "%s\\n" "$p"; done; }',
     // For the chat whose scratch is $s: it is at work when a process has that path in its environment.
     'at_work() { grep -qsF "$s/" /proc/[0-9]*/environ; }',
-    // Open in, run from or named by one of its processes. A job sees the same folder as /tmp, so only the path below it counts.
-    'used() { u_=/${1#"$s"/*/}; for f_ in $(grep -lsF "$s/" /proc/[0-9]*/environ); do f_=${f_%/environ}; ls -l "$f_/cwd" "$f_/exe" "$f_/fd" 2>/dev/null; tr "\\0" "\\n" 2>/dev/null < "$f_/cmdline"; cat "$f_/maps" 2>/dev/null; done | grep -qF -- "$u_"; }',
+    // Open in, run from or named by one of the processes on stdin (/proc/123). The path is not in the search's own command line.
+    'holds() { while IFS= read -r f_; do ls -l "$f_/cwd" "$f_/exe" "$f_/fd"; tr "\\0" "\\n" < "$f_/cmdline"; cat "$f_/maps"; done 2>/dev/null | P_="$1" awk \'index($0, ENVIRON["P_"]) { f = 1; exit } END { exit !f }\'; }',
+    // A job sees its chat's scratch as /tmp and this home as its own, so only the path below them counts.
+    'used() { grep -lsF "$s/" /proc/[0-9]*/environ | sed "s|/environ$||" | holds "/${1#"$s"/*/}"; }',
+    `spare() { over ${hard} && still "$1" 4320 && ! { ls -d /proc/[0-9]* | holds "$2"; }; }`,
     `spent() { still "$1" "$m" || return 1; at_work || return 0; still "$1" ${LONGER_THAN_A_JOB_MIN} && ! used "$1" && return 0; [ "$m" -lt 1440 ] && echo "@LATER"; return 1; }`,
     'echo "@BEFORE $(free_kb)"',
     `short=; over ${pressure} && short=1`,
@@ -130,7 +135,7 @@ export function buildWorkerTidyCommand(options: TidyOptions = {}): string {
     "    n=${e##*/}",
     '    grep -qxF -- "$n" "$R/.mirrored" && continue',
     '    case " $DOWNLOADS " in *" .cache/$n "*) continue ;; esac',
-    "    jobs && break 2",
+    '    if jobs; then spare "$e" "/${c##*/}/$n" && gone "$e"; continue; fi',
     '    if dated "$e"; then gone "$e"; continue; fi',
     '    parts "$e" | while IFS= read -r p; do jobs && break; dated "$p" && gone "$p"; done',
     "  done",
@@ -147,7 +152,7 @@ export function buildWorkerTidyCommand(options: TidyOptions = {}): string {
     '  ours "$h" || continue',
     "  for n in $DOWNLOADS; do",
     '    e=$h/$n; [ -d "$e" ] && [ ! -L "$e" ] || continue',
-    "    jobs && break 2",
+    '    if jobs; then spare "$e" "/$n" && gone "$e"; continue; fi',
     `    if over ${hard} || still "$e" 20160; then gone "$e"; fi`,
     "  done",
     "done",
@@ -174,10 +179,10 @@ const state = (): TidyState => (globalThis.__codyWorkerTidy ??= { last: new Map(
 
 type DiskReading = Pick<WorkerLoad, "diskFreeMB" | "diskTotalMB">;
 
-/** Whether this reading of the work disk counts as short of space. */
-function diskIsShort({ diskFreeMB: free, diskTotalMB: total }: DiskReading): boolean {
+/** Whether this reading of the work disk counts as short of space, or as nearly full with {@link TIDY_HARD_PERCENT}. */
+function diskIsShort({ diskFreeMB: free, diskTotalMB: total }: DiskReading, percent = TIDY_PRESSURE_PERCENT): boolean {
   if (free === undefined || !total) return false;
-  return free * 1024 < ROOMY_KB && (1 - free / total) * 100 >= TIDY_PRESSURE_PERCENT;
+  return free * 1024 < ROOMY_KB && (1 - free / total) * 100 >= percent;
 }
 
 /**
@@ -200,8 +205,8 @@ function tellStillFull(id: string, name: string, disk: DiskReading, tell: (title
 
 /**
  * Tidy a worker that has just answered a check, when it is time to: every 6
- * hours, every half hour while space is short, sooner when a chat that holds
- * too much was at work. Never rejects, nobody waits for
+ * hours, every half hour while space is short, every ten minutes while it is
+ * nearly gone or a chat that holds too much was at work. Never rejects, nobody waits for
  * it; true when it ran to its end.
  */
 export async function tidyWorkerWhenDue(
@@ -213,7 +218,7 @@ export async function tidyWorkerWhenDue(
 ): Promise<boolean> {
   const { last, running } = state();
   const previous = last.get(machine.id);
-  const every = previous?.again ? TIDY_AGAIN_MS : diskIsShort(disk) ? TIDY_PRESSED_EVERY_MS : TIDY_EVERY_MS;
+  const every = previous?.again || diskIsShort(disk, TIDY_HARD_PERCENT) ? TIDY_AGAIN_MS : diskIsShort(disk) ? TIDY_PRESSED_EVERY_MS : TIDY_EVERY_MS;
   if (running.has(machine.id) || (previous && now - previous.at < every)) return false;
   running.add(machine.id);
   last.set(machine.id, { at: now, again: false });
