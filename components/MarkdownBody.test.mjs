@@ -92,3 +92,55 @@ test("does not normalize escaped delimiters or link destinations", () => {
   assert.equal(normalizeDisplayMath(escaped), escaped);
   assert.equal(normalizeDisplayMath(link), link);
 });
+
+const mathIn = (html) => (html.match(/class="katex"/g) ?? []).length;
+
+test("prices are no formula, in a paragraph or in a table", async () => {
+  await loadMathMarkdownPlugins();
+  const table = renderMarkdown("| App | Price |\n|---|---|\n| Kora | Free; Pro is $12.99 a year or $24.99 once |");
+  assert.equal(mathIn(table), 0);
+  assert.match(table, /Free; Pro is \$12\.99 a year or \$24\.99 once/);
+  for (const prices of [
+    "It costs $5 now and $10 later, or $20–$30 with both.",
+    "Pay $12 (or $ 15 elsewhere) and keep $3.",
+    "From $5/month: that is $60 a year.\nLast year it was $4.",
+    "A lone $ sign, and $PATH stays.",
+  ]) {
+    const html = renderMarkdown(prices);
+    assert.equal(mathIn(html), 0, prices);
+    assert.equal((html.match(/\$/g) ?? []).length, (prices.match(/\$/g) ?? []).length, prices);
+  }
+  assert.match(renderMarkdown("**$12.99** a year, **$24.99** once"), /<strong>\$12\.99<\/strong> a year, <strong>\$24\.99<\/strong>/);
+});
+
+test("formulas next to prices are still formulas", async () => {
+  await loadMathMarkdownPlugins();
+  for (const [text, count] of [
+    ["The mass $m$ and $E = mc^2$, both.", 2],
+    ["It costs $5, and $x+1$ is math.", 1],
+    ["Inline $$a + b$$ with two dollars, even $$ c $$2.", 2],
+    [String.raw`Spaced \( x + y \) and \(n\)2 written the LaTeX way.`, 2],
+    ["A formula $a +\nb$ over two lines.", 1],
+  ]) assert.equal(mathIn(renderMarkdown(text)), count, text);
+  assert.match(renderMarkdown("$$\nx = 1\n$$"), /katex-display/);
+});
+
+test("a table column is never narrower than its words or a short line of its text", () => {
+  const html = renderMarkdown([
+    "| App | On iPhone since | What it does | Path |",
+    "|---|:-:|---|---|",
+    "| [Kora](https://x.y) | Aug 27, 2026 | Reads the watch over **Bluetooth** without an account | `components/settings/panels/PreferencesPanel.tsx` |",
+    "| A<br>B | | Yes | |",
+  ].join("\n"));
+  const cell = (text) => html.match(new RegExp(`<t[dh]([^>]*)>(?:<[^>]+>)*${text}`))[1];
+  assert.match(cell("Kora"), /min-width:calc\(5ch \+ 20px\)/);
+  assert.match(cell("Aug 27"), /text-align:center;min-width:calc\(12ch \+ 20px\)/);
+  assert.match(cell("Reads"), /min-width:calc\(18ch \+ 20px\)/);
+  assert.match(cell("components"), /min-width:calc\(24ch \+ 20px\)/);
+  assert.match(cell("A<br/>"), /min-width:calc\(3ch \+ 20px\)/);
+  assert.match(html, /<td style="text-align:center"><\/td>/);
+  assert.doesNotMatch(html, /<t[dh][^>]*\snode=/);
+  assert.match(html, /class="markdown-table-wrap markdown-table-names"/);
+  const longNames = renderMarkdown("| File | Change |\n|---|---|\n| `components/settings/PreferencesPanel.tsx` | a switch |");
+  assert.match(longNames, /class="markdown-table-wrap"/, "a wide first column would leave no room beside it");
+});

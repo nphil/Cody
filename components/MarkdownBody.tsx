@@ -1,7 +1,8 @@
 "use client";
 
 import { Children, cloneElement, isValidElement, useMemo, type ComponentProps, type MouseEvent, type ReactElement, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
+import { useMoreSideways } from "@/hooks/useMoreSideways";
 import { resolveLocalFileHref } from "@/lib/file-links";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { normalizeDisplayMath, useMarkdownPlugins } from "../lib/markdown";
@@ -14,6 +15,52 @@ interface MarkdownBodyProps {
   isStreaming?: boolean;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
+}
+
+type Element = NonNullable<ExtraProps["node"]>;
+
+function cellText(node: Element["children"][number]): string {
+  if (node.type === "text") return node.value;
+  if (node.type !== "element") return "";
+  return node.tagName === "br" ? " " : node.children.map(cellText).join("");
+}
+
+/** A column is as wide as its text, but this many characters are enough for a line. */
+const CELL_LINE = 18;
+/** Words up to this long never break; paths and hashes may. */
+const CELL_WORD = 24;
+/** A first column up to this wide leaves room beside it on a phone, so it stays in place while the others scroll. */
+const ROW_NAME = 16;
+
+/**
+ * The least width of a table cell, in characters. The chat's text may break
+ * inside words, so a table that does not fit would be squeezed to one letter
+ * per line; with this it scrolls sideways instead.
+ */
+function cellCharacters(node: Element | undefined): number {
+  const text = node?.children.map(cellText).join("").trim();
+  if (!text) return 0;
+  const longestWord = text.split(/\s+/).reduce((longest, word) => Math.max(longest, word.length), 0);
+  return Math.max(Math.min(text.length, CELL_LINE), Math.min(longestWord + 1, CELL_WORD));
+}
+
+function cellMinWidth(node: Element | undefined): string | undefined {
+  const characters = cellCharacters(node);
+  return characters > 0 ? `calc(${characters}ch + 20px)` : undefined;
+}
+
+function hasRowNames(node: Element | undefined): boolean {
+  const elements = (parent: Element | undefined) => (parent?.children ?? []).filter((child): child is Element => child.type === "element");
+  return elements(node).flatMap(elements).every((row) => cellCharacters(elements(row)[0]) <= ROW_NAME);
+}
+
+function MarkdownTable({ rowNames, children }: { rowNames: boolean; children?: ReactNode }) {
+  const wrap = useMoreSideways<HTMLDivElement>();
+  return (
+    <div ref={wrap} className={rowNames ? "markdown-table-wrap markdown-table-names" : "markdown-table-wrap"}>
+      <table>{children}</table>
+    </div>
+  );
 }
 
 export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile }: MarkdownBodyProps) {
@@ -114,12 +161,14 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
         return imageParts.length > 0 ? <>{anchor}{imageParts}</> : anchor;
       },
       img: imgComponent,
-      table({ children }) {
-        return (
-          <div className="markdown-table-wrap">
-            <table>{children}</table>
-          </div>
-        );
+      table({ node, children }) {
+        return <MarkdownTable rowNames={hasRowNames(node)}>{children}</MarkdownTable>;
+      },
+      th({ node, children, style }) {
+        return <th style={{ ...style, minWidth: cellMinWidth(node) }}>{children}</th>;
+      },
+      td({ node, children, style }) {
+        return <td style={{ ...style, minWidth: cellMinWidth(node) }}>{children}</td>;
       },
     };
   }, [isStreaming, cwd, onOpenFile]);

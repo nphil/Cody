@@ -622,14 +622,21 @@ pre, code {
   margin: 8px 0;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 7px;
+}
+/* Rows that scroll sideways fade where more is hidden (hooks/useMoreSideways.ts). */
+.markdown-table-wrap[data-more], .dv-tabs[data-more] {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
 }
 .markdown-body table {
   border-collapse: separate;
   border-spacing: 0;
   min-width: 100%;
-  font-size: 13px;
+  font-size: max(13px, 0.93em);
 }
 .markdown-body th, .markdown-body td {
   border: 0;
@@ -645,6 +652,13 @@ pre, code {
   font-weight: 650;
 }
 .markdown-body tbody tr:nth-child(even) td { background: var(--bg-subtle); }
+/* A short first column names the rows: it stays while the others scroll under it, so its cells are opaque. */
+.markdown-body .markdown-table-names tr > :first-child { position: sticky; left: 0; z-index: 1; }
+.markdown-body .markdown-table-names td:first-child { background: var(--bg); }
+.markdown-body .markdown-table-names tbody tr:nth-child(even) td:first-child {
+  background: linear-gradient(var(--bg-subtle), var(--bg-subtle)), var(--bg);
+}
+.markdown-table-names[data-scrolled] tr > :first-child { box-shadow: 1px 0 0 var(--border); }
 .markdown-body hr {
   border: none;
   height: 1px;
@@ -3715,10 +3729,9 @@ span.linenumber {
   .dv-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 16px; }
 }
 /* One row of tabs that never wraps: the row scrolls sideways and fades where more is hidden. */
-.dv-tabs { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; scrollbar-width: none; margin-inline: -12px; padding-inline: 12px; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+.dv-tabs { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; scrollbar-width: none; margin-inline: -12px; padding-inline: 12px; }
 .dv-tabs::-webkit-scrollbar { display: none; }
 .dv-tabs > button { flex: 0 0 auto; }
-.dv-tabs[data-end] { -webkit-mask-image: none; mask-image: none; }
 .dv-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .dv-devhead { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .dv-devhead__main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--radius-control); }

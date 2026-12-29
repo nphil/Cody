@@ -248,6 +248,17 @@ draws the plan. The turn that is running, or being read, stays unfolded.
   the viewer is hidden or the row unmounts. There is no module cache. Live
   (streamed) messages are never stubbed.
 
+### Tables and prices in chat text
+- Chat text may break inside words (`word-break: break-word`), so a table's columns could shrink to one letter each on a
+  phone. `cellCharacters` gives every cell a least width in `ch`: its whole text up to 18 characters, and any word up to
+  24, so only long paths and hashes break. What does not fit scrolls sideways in `.markdown-table-wrap`; the page never does.
+- `useMoreSideways` sets `data-more` (CSS fades the right edge) and `data-scrolled` on the box. A first column of at most
+  16 characters stays in place while the others scroll (`.markdown-table-names`); a wider one would leave no room at 320 px.
+  Its cells are opaque, which is why the box has the page's background of its own.
+- `lib/markdown-math.ts` wraps remark-math's inline construct with a look-ahead: a single dollar opens a formula only if no
+  space follows it and its closing dollar has no space before and no digit after it. "$12.99 a year or $24.99 once" is
+  text. `\(…\)` is turned into `$$…$$`, which is math whatever stands next to it.
+
 ### Completion sound
 - `hooks/useAudio.ts` stores the toggle in `localStorage` and reuses one `AudioContext`.
 - Browser autoplay policy means sound must be unlocked from a user gesture; `ChatInput` calls the unlock hook from interactive controls, and `ChatWindow` plays the tone from `onAgentEnd`.

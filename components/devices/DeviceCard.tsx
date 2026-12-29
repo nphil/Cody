@@ -1,7 +1,8 @@
 "use client";
 
 import { Activity, ArchiveRestore, Bluetooth, Cable, FolderOpen, Info, Network, ShieldCheck, ShieldOff, Smartphone, Terminal, Unplug, Usb, Zap } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
+import { useMoreSideways } from "@/hooks/useMoreSideways";
 import type { DeviceOperationManager, DeviceOperationSnapshot } from "@/lib/devices/operations";
 import type { DeviceActivity, DeviceInfo } from "@/lib/devices/protocol";
 import type { DeviceTrustLevel } from "@/lib/devices/trust";
@@ -127,20 +128,7 @@ export function TrustDetails({ level, onForget, busy, error, device, t }: { leve
 /** One row of tabs that never wraps. The row scrolls sideways and fades only while more is hidden past its edge. */
 function TabStrip({ label, groups, tab, onSelect, idFor, panelFor }: { label: string; groups: readonly ActionGroup[]; tab: ActionGroup; onSelect: (group: ActionGroup) => void; idFor: (group: ActionGroup) => string; panelFor: (group: ActionGroup) => string }) {
   const { t } = useI18n();
-  const strip = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = strip.current;
-    if (!element) return;
-    const sync = (): void => {
-      if (element.scrollLeft + element.clientWidth >= element.scrollWidth - 2) element.setAttribute("data-end", "");
-      else element.removeAttribute("data-end");
-    };
-    sync();
-    element.addEventListener("scroll", sync, { passive: true });
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
-    observer?.observe(element);
-    return () => { element.removeEventListener("scroll", sync); observer?.disconnect(); };
-  }, [groups.length]);
+  const strip = useMoreSideways<HTMLDivElement>(groups.length);
   return (
     <div
       ref={strip}

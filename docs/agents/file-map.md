@@ -471,6 +471,7 @@ lib/
                        for the first asker; cancel rejects every waiter
   file-paths.ts        client/server path encoding helpers
   markdown.ts          shared markdown helpers
+  markdown-math.ts     remark-math with Pandoc's rule for single dollars, so prices are no formula
   message-rate.ts      the ONE place output-token throughput is computed: the
                        engine-measured rate (the provider's output count over
                        the request's own duration, plus ttft and a decode-only
@@ -925,6 +926,7 @@ hooks/
   useAudio.ts              completion sound + browser AudioContext unlock
   useDragDrop.ts           shared drag/drop state
   useDisplayRequests.ts    display-request SSE → snapshot/live request state
+  useMoreSideways.ts       marks a sideways scroller (`data-more`, `data-scrolled`) for the CSS edge fade: chat tables, device tabs
   useMachineMeters.ts      the machines SSE as a page-wide store (useSyncExternalStore):
                            MachineMeters and MachinesPanel subscribe, AppShell does
                            NOT (a frame a second would re-render the whole shell);

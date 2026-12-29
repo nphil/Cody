@@ -270,7 +270,7 @@ lib/
     pi-login.ts  pi OAuth flows via bin/cody-pi-login.mjs
     login-channel.ts  FIFO channel for pasted sign-in values
   file-paths.ts  client/server path encoding helpers
-  markdown.ts  shared markdown helpers
+  markdown.ts  shared markdown helpers; markdown-math.ts prices are no formula
   message-rate.ts  the one output-token throughput computation
   model-display.ts  display-only model-label formatter
   npx.ts  npx runner for skill install
@@ -501,6 +501,7 @@ hooks/
   useSnapshotHealth.ts  GET /api/snapshots on mount, every 10 min, on page wake
   useStoredPref.ts  stored flags / id sets over sidebar-prefs
   useMachineMeters.ts  machines SSE page-wide store
+  useMoreSideways.ts  edge fade of sideways scrollers
   useDailyLimit.ts  daily limit store; useDailyLimitTracker
   useNotificationPresence.ts  POST /api/notifications/presence
   useScheduledMessages.ts  scheduled messages; lib/scheduled/sync.ts
@@ -1103,6 +1104,11 @@ Details: docs/agents/models.md
 - Trap: models.dev returns 200 with a sparkle placeholder for unknown providers — eyeball each mark; keep the source viewBox, never rescale by hand.
 - `ProviderIcon` = provider, `ModelIcon` = VENDOR (`modelBrand()`); a gateway is not a vendor.
 Details: docs/agents/models.md
+
+### Tables and prices in chat text (`components/MarkdownBody.tsx`, `lib/markdown-math.ts`)
+- A table that does not fit scrolls in its own box, never squeezed: each cell's least width comes from its text. Use `useMoreSideways` for any new sideways scroller.
+- Single dollars are math only by Pandoc's rule; `\(…\)` becomes double dollars, which always are.
+Details: docs/agents/chat-ui.md
 
 ### Completion sound
 - `hooks/useAudio.ts` stores the toggle in `localStorage` and reuses one `AudioContext`.

@@ -32,7 +32,7 @@ let mathMarkdownPluginsPromise: Promise<MarkdownPlugins> | null = null;
 /**
  * Cheap gate deciding whether the KaTeX pipeline could matter for a document.
  * False positives (e.g. dollar amounts) only cost loading the math chunk;
- * remark-math then decides what is actually math.
+ * the parser then decides what is actually math (lib/markdown-math.ts).
  */
 export function containsMathSyntax(markdown: string): boolean {
   return markdown.includes("$") || markdown.includes("\\(") || markdown.includes("\\[");
@@ -43,7 +43,7 @@ export function loadMathMarkdownPlugins(): Promise<MarkdownPlugins> {
   if (!mathMarkdownPluginsPromise) {
     mathMarkdownPluginsPromise = (async () => {
       const [remarkMath, rehypeKatex] = await Promise.all([
-        import("remark-math").then((m) => m.default),
+        import("./markdown-math").then((m) => m.default),
         import("rehype-katex").then((m) => m.default),
       ]);
       if (typeof window !== "undefined") {
@@ -234,7 +234,8 @@ function normalizeInlineLatexMath(line: string): string {
 
   return line.replace(
     /(?<!\\)\\\(([^`\r\n$]+?)(?<!\\)\\\)/g,
-    (match, math: string) => (math.trim() ? `$${math}$` : match),
+    // Two dollars, which are math whatever stands next to them (lib/markdown-math.ts).
+    (match, math: string) => (math.trim() ? `$$$$${math.trim()}$$$$` : match),
   );
 }
 
