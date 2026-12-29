@@ -265,6 +265,8 @@ class RunTracker {
   runActive = false;
   /** The run's turn ended with background work (a job, a helper agent) still going: it is waiting for it, which may take hours. */
   awaitingWork = false;
+  /** The run is over, but a job it started with `&` still runs in the engine (`hasLeftJobs`). Its entry stays: whatever ends the engine ends the job, and the chat is told. */
+  jobsLeft = false;
   /** Cody itself is closing this session to start it again, so its close keeps the journal entry. */
   recycling = false;
   /** A verdict was acted on: this session is about to be replaced. */
@@ -336,7 +338,7 @@ class RunTracker {
           break;
         case "notice":
           // The wrapper's own report that the child died. Its terminal agent_end follows, and must not read as the run finishing.
-          if (event.reason === "engine_exit" && this.runActive) this.crash = { exitedAt: now, reason: readEngineCrashNotice(event.crash)?.reason };
+          if (event.reason === "engine_exit" && (this.runActive || this.jobsLeft)) this.crash = { exitedAt: now, reason: readEngineCrashNotice(event.crash)?.reason };
           break;
         case "tool_execution_start":
           this.toolStarted(event, now);
@@ -350,6 +352,7 @@ class RunTracker {
         default:
           if (typeof type === "string" && type.startsWith(OWN_SIGNAL_PREFIX)) return;
       }
+      this.followLeftJobs(now);
       this.sawProgress(now);
     } catch (error) {
       warnThrottled(this.state, "watching a chat", error);
@@ -384,6 +387,21 @@ class RunTracker {
     safely(this.state, "journal", () => journal.beginRun(id, now));
   }
 
+  /** Jobs can outlive the run that started them, and end long after it: the entry goes with the last of them. */
+  private followLeftJobs(now: number): void {
+    if (this.crash) return;
+    const left = this.session.hasLeftJobs?.() === true;
+    if (left === this.jobsLeft) return;
+    this.jobsLeft = left;
+    if (this.runActive) return;
+    if (!left) return this.forgetEntry();
+    const id = this.session.sessionId;
+    if (!id) return;
+    this.journaledAs = id;
+    this.lastHeartbeatAt = now;
+    safely(this.state, "journal", () => journal.beginRun(id, now));
+  }
+
   /**
    * Cody has just handed this session a recovery prompt: a run is about to
    * begin, whether or not its agent_start ever comes. An engine that wedges
@@ -401,7 +419,7 @@ class RunTracker {
     // The engine died, not the run: the entry stays for the recovery that follows the close.
     if (this.crash) return;
     this.runActive = false;
-    this.forgetEntry();
+    if (!this.jobsLeft) this.forgetEntry();
   }
 
   /** The person pressed Stop: whatever the engine does while it winds down, this run is theirs to restart, and so is what was cut off before it. */
@@ -455,7 +473,11 @@ class RunTracker {
     this.lastProgressAt = now;
     this.probeStartedAt = null;
     // A run Cody gave up on has no entry any more, and a late frame must not write one back.
-    if (!this.runActive || this.gaveUp || !this.journaledAs || now - this.lastHeartbeatAt < this.state.deps.limits.heartbeatMs) return;
+    if (this.runActive && !this.gaveUp) this.beat(now);
+  }
+
+  private beat(now: number): void {
+    if (!this.journaledAs || now - this.lastHeartbeatAt < this.state.deps.limits.heartbeatMs) return;
     const id = this.journaledAs;
     this.lastHeartbeatAt = now;
     safely(this.state, "journal", () => journal.touchRun(id, now));
@@ -467,10 +489,11 @@ class RunTracker {
     this.closed = true;
     this.unobserve();
     this.state.trackers.delete(this);
-    const inFlight = this.runActive;
+    const inFlight = this.runActive || this.jobsLeft;
     this.runActive = false;
+    this.jobsLeft = false;
     this.tools.clear();
-    // A run that ended (or was stopped) already took its entry with it.
+    // A run that ended (or was stopped) and left nothing behind already took its entry with it.
     if (!inFlight) return;
     const { deps } = this.state;
     this.followIdentity(deps.now());
@@ -489,6 +512,12 @@ class RunTracker {
   judge(now: number): Promise<void> | undefined {
     const waited = Math.max(0, now - this.lastJudgedAt);
     this.lastJudgedAt = now;
+    if (!this.closed && !this.runActive) {
+      // The engine says nothing while a job it was left with goes on: this look keeps the entry alive.
+      this.followIdentity(now);
+      this.followLeftJobs(now);
+      if (this.jobsLeft) this.beat(now);
+    }
     if (this.closed || !this.runActive || this.stopped || this.gaveUp || this.actedOn) return undefined;
     // A chat that moved to a new file while the engine said nothing is found here, not at the next frame.
     this.followIdentity(now);
@@ -883,7 +912,7 @@ export function crashRecoveryOutlook(session: EngineSession): EngineCrashRecover
   if (!state?.deps.enabled() || state.deps.isShuttingDown()) return "manual";
   for (const tracker of state.trackers) {
     if (tracker.session !== session) continue;
-    if (!tracker.runActive || tracker.recycling) return "manual";
+    if (!(tracker.runActive || tracker.jobsLeft) || tracker.recycling) return "manual";
     return spentCap(state, tracker.currentId(), { kind: "crash", exitedAt: state.deps.now() }) ? "gave_up" : "automatic";
   }
   return "manual";
@@ -965,7 +994,7 @@ export async function restartEngines(sessions: EngineSession[], updated: boolean
   const state = globalState();
   const { deps } = state;
   const now = deps.now();
-  const working = deps.enabled() ? [...state.trackers].filter((tracker) => tracker.runActive && sessions.includes(tracker.session) && tracker.session.isRunning()) : [];
+  const working = deps.enabled() ? [...state.trackers].filter((tracker) => sessions.includes(tracker.session) && (tracker.jobsLeft || (tracker.runActive && tracker.session.isRunning()))) : [];
   const ids = working.map((tracker) => tracker.currentId());
   for (const [index, tracker] of working.entries()) {
     const sessionId = ids[index];

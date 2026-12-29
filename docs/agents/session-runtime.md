@@ -475,6 +475,30 @@ After the page was away (hidden >= 5 s, offline, bfcache restore, OS resume, clo
   prompt preparation (~4 s, measured: the memory backend's first recall), so
   disposing the chat a user is looking at turned their next message into a
   ~7 s wait before the agent even started.
+- **A job the agent left behind keeps the engine, and its end wakes the chat.**
+  omp has two kinds of background job. One it moved to the background itself
+  holds the turn open (`awaitingAsyncWork`). One started with `command &` does
+  not: the turn ends as finished, and under a host like Cody omp drops the
+  job's result from then on. Agents end their turn to "wait" for such jobs all
+  the same. Ten minutes later idle disposal ended the engine and the job with
+  it, and nobody was told (two chats, 2026-12-29); a
+  saved setting (`restartIdleRpcSessions`) did it at once.
+  `lib/omp/extensions/cody-left-jobs.ts` closes the gap: at the main agent's
+  terminal `agent_end` it reads omp's job list (`getAsyncJobSnapshot`), shows
+  what still runs as the status line `Still running`, looks every 5 s, and
+  gives the agent a turn (an `async-result` message with the job's id, outcome
+  and `proc://` address) when one ends. Not for a turn the person stopped, a
+  cancelled job or a helper. The line is also the signal: `hasLeftJobs()` is
+  true while it stands, and nothing Cody does on its own account (idle disposal,
+  settings save, routing or time zone restart, bringing a project folder up to
+  date) may touch such an engine. A person's choice still does: delete, engine
+  switch, engine update. An engine costs 0.6 to 0.8 GB, so after 12 hours the
+  agent is asked whether it still needs the job, and a line nobody renewed for
+  13 hours counts no more. Run recovery keeps the chat's journal entry
+  meanwhile, so a restart or crash tells it what it lost. A named service
+  (`bash` with `name`) lives in omp's daemon instead: it survives the engine,
+  not a restart of Cody's container. `lib/omp/cody-left-jobs.test.mjs` proves
+  the job, the settings save and the wake on the installed omp.
 - **Every close is announced** (`EngineSession.onClose`, both the omp wrapper
   and `AcpEngineSession`): idle, `restartIdleRpcSessions` after a settings
   save, a crash. The events route ends its stream on it, after sending

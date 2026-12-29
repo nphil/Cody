@@ -294,6 +294,7 @@ lib/
   omp/extensions/cody-on-demand-mcp.ts  `load_tools` extension
   omp/agent-roster.ts  which helper agents exist (built-in unpacked from the binary + agent files); omp/agent-model-overrides.ts  `task.agentModelOverrides` read/write; omp/agent-switch.ts  move one running helper
   omp/extensions/cody-agent-switch.ts  one-shot model for the next helper start (`before_subagent_spawn`, omp 18.19+)
+  omp/extensions/cody-left-jobs.ts  a job started with `&` that outlives the turn: status line, a turn for the agent when it ends
   omp/model-controls.test.mjs + omp/fixtures/model-controls/rpc-lab.mjs  omp 19.1 model-control proofs: recorded frames (`lib/fixtures/omp-19.1.0-{model,queue}-controls.json`, `omp-19.0.0-model-controls.json`) and a real omp child against a fake Anthropic server
   omp/step-aside.ts  stepsAside(): a directly called extension tool gives way when a person writes, its work goes on as a background job
   omp/extensions/cody-safety-rule.ts  the standing safety rule as ONE hidden message (`cody-safety-rule`, ~720 bytes): ask once before destructive work on other machines or changes to the Unraid host
@@ -920,6 +921,7 @@ Details: docs/agents/turn-flow.md
 
 ### A viewed session stays warm, and a closed one never leaves a deaf stream
 - Idle disposal skips sessions with an attached stream (`resetIdleTimer`) — cold child costs ~7 s.
+- omp drops the result of a `command &` job once the turn is over and calls the chat finished; closing its engine kills the job. Before Cody ends or restarts an engine on its own account it asks `isRunning()` AND `hasLeftJobs()` (`cody-left-jobs.ts` reports them, wakes the agent when one ends, asks after 12 h).
 - Every close is announced (`EngineSession.onClose`); events route sends `retry: 1000` and ends, so the browser reconnects and starts the child — else stuck on "Sent".
 - An idle engine on reconnect mostly means the turn ENDED while a phone slept: "Send it again" shows only when `turnWasLost` (`lib/stream-recovery.ts`) finds the turn cut off in the re-read transcript with no engine line explaining it — a wrong one made people send work twice.
 Details: docs/agents/session-runtime.md

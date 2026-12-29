@@ -15,7 +15,8 @@ own subagents, while Cody holds the live child registry AND every transcript
 on disk. Three read-only tools, in every session's tool list:
 `list_sessions` (what exists, what is running, when it last moved),
 `session_status` (one session's live phase plus its newest message; with no
-argument, every running session) and `read_session` (a condensed transcript,
+argument, every session with work going: in a turn, or idle with a background
+job left running) and `read_session` (a condensed transcript,
 paged). A main chat also gets `send_to_chat` and `message_status` (below).
 
 - **Addressed by the NAME the user set.** An exact session id wins, then a
@@ -373,7 +374,8 @@ is the part of Cody that notices both.
   somebody already wrote to gets it in the middle of that turn, worded for it
   (`busy`). `recoveryPrompt` (`text.ts`) says Cody wrote it, what happened and
   when, how long the server was away, and names what was lost: `cut-off.ts`
-  reads the end of the omp transcript for helpers, background jobs, services
+  reads the end of the omp transcript for helpers, background jobs (also those
+  a finished turn left behind), services
   and tool calls with a beginning and no end, and says how to wake a helper
   (`agent://<name>`). Those lines are omp's own and no protocol promises them:
   `real-omp.test.mjs` kills a server under a real omp chat and must pass on every

@@ -55,10 +55,10 @@ async function git(cwd: string, args: string[], timeout: number): Promise<string
   return stdout.trim();
 }
 
-/** Whether a chat is in the middle of a turn, or waits for its background work, in this folder or below it. */
+/** Whether a chat is in the middle of a turn, or its background work goes on, in this folder or below it. */
 function chatWorksIn(folder: string): boolean {
   for (const session of globalThis.__ompSessions?.values() ?? []) {
-    if (!session.cwd || !session.isRunning()) continue;
+    if (!session.cwd || !(session.isRunning() || session.hasLeftJobs?.())) continue;
     let cwd = session.cwd;
     try {
       cwd = realpathSync(cwd);

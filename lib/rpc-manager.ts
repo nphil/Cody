@@ -48,6 +48,7 @@ import { materializeClaudeCreditsOverlay } from "./omp/claude-credits-overlay";
 import { codyLaunchDefaultsEnv } from "./omp/cody-launch-defaults";
 import { findOmpPackageRoot, ompPackageVersion } from "./omp/package-source";
 import { copySessionToolsets, onDemandLaunch, renameSessionToolsets, setSessionToolset } from "./omp/on-demand-chats";
+import { LEFT_JOBS_STATUS } from "./omp/extensions/cody-left-jobs";
 import { COMPUTER_SERVER, onDemandSignalFromEvent } from "./on-demand-mcp/registry";
 import { selectPromptProfileId, type PromptProfileId } from "./local-model-profile";
 import { PRESET_FULL } from "./tool-presets";
@@ -254,6 +255,8 @@ export type ServerDeliveryLedgerSnapshot =
 type EventListener = (event: AgentEvent) => void;
 
 const IDLE_DESTROY_MS = 10 * 60 * 1000;
+/** cody-left-jobs.ts asks the agent after 12 hours whether it still needs its job, and says so again when that turn ends. A line older than this has nobody behind it. */
+const LEFT_JOBS_HOLD_MS = 13 * 60 * 60 * 1000;
 const READY_TIMEOUT_MS = 120_000;
 /** How long a session's hardware tools stay published after its last device
  *  goes away. A browser page reconnecting (reload, sleep, network blip) comes
@@ -775,7 +778,7 @@ export function buildEngineRpcLaunch(
   if (opts.profile?.systemPromptPath) args.push("--system-prompt", opts.profile.systemPromptPath);
   // Main omp sessions load Cody's extensions: the refusal guard, local-time
   // context, the HomeLabber gate procedure, the scratch/disk-budget rule, the safety rule, the
-  // helper-agent context budget line and the one-time helper model switch (all also inherited by subagents).
+  // helper-agent context budget line, the one-time helper model switch and the watch over jobs a turn leaves behind (all also inherited by subagents).
   // Resolve them from the package directory, never the launch cwd. The same
   // sessions get Cody's launch defaults (lib/omp/cody-launch-defaults.yml) as
   // the FIRST config layer, so every overlay keeps its place after it.
@@ -794,6 +797,7 @@ export function buildEngineRpcLaunch(
       args.push("--extension", path.join(extensions, "cody-context-budget.ts"));
       args.push("--extension", path.join(extensions, "cody-on-demand-mcp.ts"));
       args.push("--extension", path.join(extensions, "cody-agent-switch.ts"));
+      args.push("--extension", path.join(extensions, "cody-left-jobs.ts"));
       // run_on_worker and shared_browser are extensions too, so the main chat and every helper agent get them (omp offers host tools to the main chat only); the smallest local profile keeps its two-tool schema.
       if (opts.profile?.profileId !== "minimal") {
         args.push("--extension", path.join(extensions, "cody-run-on-worker.ts"));
@@ -1158,6 +1162,8 @@ export class AgentSessionWrapper {
   private heldFallbackNotice: { event: AgentEvent; timer: ReturnType<typeof setTimeout> } | null = null;
   private uiExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private extensionStatuses = new Map<string, string>();
+  /** When the engine last said that a job outlived the agent's turn. */
+  private leftJobsSaidAt = 0;
   /**
    * A user Stop keeps the MAIN agent stopped until the user sends again.
    * A plain RPC `abort` leaves queued steers in omp's queue and then resumes
@@ -1587,6 +1593,7 @@ export class AgentSessionWrapper {
       promptRunning: this.promptRunning,
       bashRunning: this.bashRunning,
       compacting: this.compacting,
+      ...(this.hasLeftJobs() ? { leftJobs: this.extensionStatuses.get(LEFT_JOBS_STATUS) } : {}),
     };
   }
 
@@ -1631,6 +1638,20 @@ export class AgentSessionWrapper {
 
   isRunning(): boolean {
     return this.isAlive() && (this.promptRunning || this.streaming || this.compacting || this.bashRunning);
+  }
+
+  /**
+   * The turn is over, but a job the agent started with `&` still runs inside
+   * this engine (lib/omp/extensions/cody-left-jobs.ts says so): the chat is
+   * idle, and ending its engine would end the job.
+   */
+  hasLeftJobs(): boolean {
+    return this.isAlive() && this.extensionStatuses.has(LEFT_JOBS_STATUS) && Date.now() - this.leftJobsSaidAt < LEFT_JOBS_HOLD_MS;
+  }
+
+  /** Cody does not end or restart this engine on its own account. */
+  private inUse(): boolean {
+    return this.isRunning() || this.hasLeftJobs();
   }
 
   hasEndedRun(): boolean {
@@ -1682,7 +1703,7 @@ export class AgentSessionWrapper {
     if (!wanted) return false;
     if (this.zoneAlignment) return this.zoneAlignment;
     if (wanted === this.childTimeZone || !this.isAlive()) return false;
-    if (this.restarting || this.isRunning() || this.heldQueue.length > 0 || this.hasUnsettledDelivery()) return false;
+    if (this.restarting || this.inUse() || this.heldQueue.length > 0 || this.hasUnsettledDelivery()) return false;
     const alignment = this.restart(this.localProfileLaunch, wanted).then(() => true).finally(() => {
       this.zoneAlignment = null;
     });
@@ -1758,7 +1779,7 @@ export class AgentSessionWrapper {
   /** Restart onto the current persisted overlays now if idle, else as soon as
    * the running turn ends. Never interrupts provider or tool work. */
   async restartForRoutingWhenIdle(): Promise<{ restarted: boolean; active: boolean }> {
-    if (this.isRunning()) {
+    if (this.inUse()) {
       this.routingRestartPending = true;
       return { restarted: false, active: true };
     }
@@ -1836,9 +1857,10 @@ export class AgentSessionWrapper {
     } catch {
       // No readable model: the engine's full default profile is the safe base.
     }
-    // A prompt may have started while get_state was in flight. Defer to the
-    // turn-end restart instead of killing a turn already underway.
-    if (this.isRunning()) {
+    // A prompt may have started while get_state was in flight, or the turn that
+    // just ended left a job behind. Defer to the next turn's end instead of
+    // killing work already underway.
+    if (this.inUse()) {
       this.routingRestartPending = true;
       return false;
     }
@@ -2799,6 +2821,7 @@ export class AgentSessionWrapper {
       const text = event.statusText as string | undefined;
       if (text === undefined) this.extensionStatuses.delete(key);
       else this.extensionStatuses.set(key, text);
+      if (key === LEFT_JOBS_STATUS) this.leftJobsSaidAt = Date.now();
       return false;
     }
     if (method === "setWidget") {
@@ -3087,7 +3110,7 @@ export class AgentSessionWrapper {
       // A session someone has open stays warm. Disposing it under an attached
       // viewer meant their next message paid a cold spawn plus omp's first-
       // prompt preparation (measured ~7 s) before the agent even started.
-      if (this.isRunning() || this.listeners.length > 0) {
+      if (this.inUse() || this.listeners.length > 0) {
         this.resetIdleTimer();
         return;
       }
@@ -4685,7 +4708,7 @@ export function getLocalModelProfileApplication(sessionId: string): { provider: 
 export async function restartSessionForRouting(sessionId: string): Promise<{ restarted: boolean; active: boolean }> {
   const session = getRegistry().get(sessionId);
   if (!(session instanceof AgentSessionWrapper)) return { restarted: false, active: false };
-  if (session.isRunning()) return { restarted: false, active: true };
+  if (session.isRunning() || session.hasLeftJobs()) return { restarted: false, active: true };
   const restarted = await session.restartForRouting();
   return { restarted, active: !restarted };
 }
@@ -4824,12 +4847,12 @@ export async function restartAllRpcSessions(why: "updated" | "restarted" | "swit
 
 /** Stop live omp children that are NOT mid-run, so they come back with freshly
  * saved config (model roles, fallback chains) on the next command. Running
- * sessions are left alone — killing an active turn to apply settings would be
- * worse than one turn on the previous config — and they pick the change up
- * when their run ends and the child is next restarted. */
+ * sessions, and idle ones whose job still runs, are left alone — killing work
+ * to apply settings would be worse than one turn on the previous config — and
+ * they pick the change up when the child is next restarted. */
 export async function restartIdleRpcSessions(): Promise<{ restarted: number; active: number }> {
   const sessions = [...new Set(getRegistry().values())];
-  const idle = sessions.filter((session) => !session.isRunning());
+  const idle = sessions.filter((session) => !session.isRunning() && !session.hasLeftJobs?.());
   await Promise.all(idle.map((session) => session.destroyAndWait()));
   return { restarted: idle.length, active: sessions.length - idle.length };
 }

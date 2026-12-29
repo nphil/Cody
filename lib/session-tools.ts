@@ -48,6 +48,8 @@ export interface SessionLivePhase {
   promptRunning: boolean;
   bashRunning: boolean;
   compacting: boolean;
+  /** What still runs in the background although the turn is over. */
+  leftJobs?: string;
 }
 
 /** What a caller's host-tool dispatch supplies to every handler here. */
@@ -174,7 +176,13 @@ function formatCandidates(query: string, matches: SessionInfo[]): string {
 
 function formatState(id: string, ctx: SessionToolContext): string {
   if (!ctx.runningSessionIds) return "unknown";
-  return ctx.runningSessionIds.has(id) ? "running" : "idle";
+  if (ctx.runningSessionIds.has(id)) return "running";
+  return ctx.livePhases?.get(id)?.leftJobs ? "idle, background job running" : "idle";
+}
+
+/** In a turn, or idle with a background job still going: closing its engine would cut something off. */
+function hasWorkGoing(id: string, ctx: SessionToolContext): boolean {
+  return ctx.runningSessionIds?.has(id) === true || ctx.livePhases?.get(id)?.leftJobs !== undefined;
 }
 
 /** What a running session is doing right now, in the engine's own terms. */
@@ -185,6 +193,7 @@ function formatPhase(id: string, ctx: SessionToolContext): string {
   if (phase.bashRunning) return "running a shell command";
   if (phase.streaming) return "streaming a reply";
   if (phase.promptRunning) return "working on a turn (between model calls)";
+  if (phase.leftJobs) return `waiting for a background job: ${phase.leftJobs}`;
   return "idle with a live process";
 }
 
@@ -195,7 +204,7 @@ async function listSessions(args: SessionToolArgs, ctx: SessionToolContext): Pro
     ? sessions.filter((session) => session.cwd === workspace || session.projectRoot === workspace)
     : sessions;
   const onlyRunning = args.running === true;
-  const shown = onlyRunning ? filtered.filter((session) => ctx.runningSessionIds?.has(session.id)) : filtered;
+  const shown = onlyRunning ? filtered.filter((session) => hasWorkGoing(session.id, ctx)) : filtered;
   if (shown.length === 0) return onlyRunning ? "(no running sessions)" : "(no sessions)";
 
   const capped = shown.slice(0, MAX_SESSION_LIST);
@@ -217,7 +226,7 @@ async function sessionStatus(args: SessionToolArgs, ctx: SessionToolContext): Pr
   const sessions = await visibleSessions(ctx);
   const query = stringArg(args, "session");
   if (!query) {
-    const running = sessions.filter((session) => ctx.runningSessionIds?.has(session.id));
+    const running = sessions.filter((session) => hasWorkGoing(session.id, ctx));
     if (running.length === 0) return "No session has a live engine process right now.";
     const reports = await Promise.all(running.slice(0, MAX_SESSION_LIST).map((session) => statusLine(session, ctx)));
     return reports.join("\n\n");

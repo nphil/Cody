@@ -409,6 +409,8 @@ export interface EngineSession {
   /** True once this process has seen a run of its own end: a page that comes
    *  back to an idle chat then knows the turn it waited for was not lost. */
   hasEndedRun?(): boolean;
+  /** Idle, but a job the agent started still runs inside this engine: ending the engine would end it. */
+  hasLeftJobs?(): boolean;
   /** True while this session has a user response outstanding. */
   hasPendingInput?(): boolean;
   /**
@@ -475,6 +477,7 @@ export interface EngineSession {
     promptRunning: boolean;
     bashRunning: boolean;
     compacting: boolean;
+    leftJobs?: string;
   };
   /**
    * The most recent successful get_state result this session has captured,

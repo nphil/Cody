@@ -7,8 +7,10 @@ import { readTail } from "./burn-trail";
  *
  * omp writes a line when a tool call starts (`tool_execution_start`), one with
  * its result, and for work that goes on in the background a result that names
- * the job (`details.async`), then `job_result` / `async-result` when the job is
- * over. A service has the same pair (`details.service`, `launch-completion`, or
+ * the job (`details.async`, or `details.backgroundJobs` for what `command &`
+ * left behind), then `job_result` / `async-result` when the job is over (for
+ * the second kind Cody's own extension writes it once the turn has ended).
+ * A service has the same pair (`details.service`, `launch-completion`, or
  * the answer to the agent that ended it), and a `wait` lists every job that is still going. Whatever has a beginning
  * and no end was cut off. An engine process writes `session_activation` when it
  * opens the chat: nothing from before it can still have been running.
@@ -148,11 +150,15 @@ export function cutOffWork(lines: Iterable<string>, cutAt: number): CutOffWork {
       calls.delete(callId);
       if (services.size > 0) for (const [, name] of line.matchAll(SERVICE_ENDED)) services.delete(name);
       // Quotes inside a text are escaped, so these match only the result's own details.
-      if (!line.includes('"async":{') && !line.includes('"service":{') && !head.includes('"toolName":"wait"')) continue;
+      if (!line.includes('"async":{') && !line.includes('"service":{') && !line.includes('"backgroundJobs":[') && !head.includes('"toolName":"wait"')) continue;
       const message = parse(line)?.message;
       const details = isRecord(message) ? message.details : null;
       if (!isRecord(details)) continue;
       for (const job of records(details.jobs)) noteJob(job);
+      for (const left of records(details.backgroundJobs)) {
+        const name = asString(left.id);
+        if (name) jobs.set(name, { name, type: "bash", what: what ?? clip(asString(left.label)), callId: "" });
+      }
       const { async: job, service } = details;
       if (isRecord(job) && job.state === "running" && typeof job.jobId === "string") {
         jobs.set(job.jobId, { name: job.jobId, type: asString(job.type) ?? "", what, callId });
