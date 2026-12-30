@@ -24,7 +24,9 @@ model is doing the work.
   container, runs the smoke gate, and republishes that host's `:latest` —
   the forge image is what the owner's Unraid server pulls. A v-tag or a
   versioned dispatch additionally tags `:X.Y.Z` and cuts a Release (the
-  changelog ShipLog shows in Unraid's Docker tab).
+  changelog ShipLog shows in Unraid's Docker tab). A release (main and its
+  v-tag pushed together) is built once, by the TAG's run: watch that one
+  (`docs/release.md`).
   Watch forge runs with Cody's own `forge` host tool (`lib/forge/tool.ts`,
   given to every omp session): `forge op=run_watch` after a push polls the
   newest run on the default host (`nateforge`) and reports failing jobs with

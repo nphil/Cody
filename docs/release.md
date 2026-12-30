@@ -34,6 +34,13 @@ Everything is driven by `.github/workflows/docker.yml`:
   container), and republishes `:latest`. A red run means the release did not
   happen — the gate blocks publishing. Unraid's Tailscale hook is the one
   part of the boot path CI cannot run (it lives on the Unraid host).
+- **A release is built once, by its v-tag's run.** `main` and the tag are
+  pushed together; `main`'s run sees the tag and ends green in seconds, so
+  **watch the tag's run**, never `--branch main` (0.115.1 failed on GitHub
+  unnoticed that way). GitHub finds it with `--branch vX.Y.Z`; the forge lists
+  tag runs without a branch, so take the run of the head commit whose branch is
+  empty from `forge op=runs` and pass its id to `run_watch`. While it builds,
+  push nothing else to `main`: the tag moves `:latest` only as `main`'s tip.
 - **A version release** additionally publishes `ghcr.io/nphil/cody:X.Y.Z`,
   creates/updates the `vX.Y.Z` tag, and publishes a GitHub Release.
 
@@ -50,6 +57,11 @@ Everything is driven by `.github/workflows/docker.yml`:
   leaves an image, a builder and a smoke container behind. `Reclaim runner
   disk` prunes unreferenced containers/images/build cache older than the
   window that keeps consecutive builds fast.
+- **The forge's registry has a size limit, and every image counts.** One is
+  0.2 to 0.9 GB of new layers. A clean-up rule on the forge removes images
+  after 14 days (it keeps the newest 25 entries), so bundle small fixes into
+  one release, and push a change that needs no image (workflow, docs) to
+  `main` with `[skip ci]` in its commit message.
 - **`sha-<commit>` tags are pruned to the newest three.** They exist to tie
   `:latest` to a commit, which is a short-lived need; 46 versions of one
   image accumulated on the array before the first sweep. Semver tags and

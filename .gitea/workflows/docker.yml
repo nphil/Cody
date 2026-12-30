@@ -2,7 +2,8 @@ name: Publish container image
 
 # Unraid's update check compares the local image digest against the registry,
 # so the image has to LIVE in a registry for "check for updates" to ever fire.
-# Every push to main republishes :latest; tags publish their version too.
+# Every push to main republishes :latest; tags publish their version too. A
+# release pushes both refs at once and is built ONCE, by the tag's run.
 on:
   push:
     branches: [main]
@@ -60,6 +61,23 @@ jobs:
           [ -n "$v" ] || v=$(node -p "require('./package.json').version")
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
+      # A release pushes main and its v-tag together. Building both stored the
+      # same commit twice (14 of 40 GB in the forge's registry, Dec 2026) and
+      # held a runner twice. The tag's run publishes everything, :latest
+      # included (step "tip"), so main's run ends here when a v-tag names this
+      # commit. Tags that cannot be read mean: build.
+      - name: Does a release tag build this commit
+        id: dup
+        run: |
+          skip=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            # An annotated tag names its commit on the `^{}` line.
+            tags=$(git ls-remote --tags origin 'v*') || tags=""
+            if grep -q "^$GITHUB_SHA" <<<"$tags"; then skip=true; fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "built by its release tag instead: $skip"
+
       # The forge runners are small LXCs with a shared host daemon, and every
       # release leaves an image, a builder and a smoke container behind. A
       # full disk surfaces as a cryptic buildx error mid-release, so the
@@ -68,6 +86,7 @@ jobs:
       # referenced by the registry, and `--filter until=72h` keeps the layer
       # cache that makes consecutive releases fast. Never fatal.
       - name: Reclaim runner disk
+        if: steps.dup.outputs.skip != 'true'
         continue-on-error: true
         run: |
           docker container prune -f --filter until=6h || true
@@ -76,8 +95,10 @@ jobs:
           df -h / | tail -1
 
       - uses: docker/setup-buildx-action@v3
+        if: steps.dup.outputs.skip != 'true'
 
       - uses: docker/login-action@v3
+        if: steps.dup.outputs.skip != 'true'
         with:
           registry: ${{ vars.REGISTRY || 'git.nateshome.net' }}
           username: ${{ vars.USERNAME || 'nphilip89' }}
@@ -88,6 +109,7 @@ jobs:
       # automatically by downstream hosts, so a broken one is a broken server,
       # not a red check. The push step below re-uses this build from cache.
       - name: Build for smoke test
+        if: steps.dup.outputs.skip != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -106,6 +128,7 @@ jobs:
           cache-to: type=gha,mode=max,ignore-error=true
 
       - name: Smoke test the image
+        if: steps.dup.outputs.skip != 'true'
         # The job itself runs in a container on the forge runner while
         # `docker run -p` publishes on the HOST daemon, so the smoke container
         # is never at 127.0.0.1. Which route works depends on the runner: the
@@ -115,8 +138,8 @@ jobs:
         # scheduler picks either — the gate therefore discovers a route that
         # works instead of assuming one, preferring the container's own address
         # on the daemon bridge (always reachable, no published port involved).
-        # Two runs share ONE host daemon (a push to main and its v-tag start
-        # together), so a fixed container name and fixed published ports make
+        # Two runs can share ONE host daemon (releases close together), so a
+        # fixed container name and fixed published ports make
         # the second run fail on `Conflict. The container name "/cody-smoke"
         # is already in use` — the image was fine, the gate collided with
         # itself. The name carries the run id and the host ports are chosen by
@@ -395,10 +418,10 @@ jobs:
           SMOKE_VOLS=""
           echo "half-empty /data verified (folders recreated, empty ~/.ssh and a broken SSH host key tolerated)"
 
-      # A release tag on main's tip moves :latest too, so the update people
-      # pull is the release even when the main-branch build of the same
-      # commit failed. An older tag never moves it backwards.
+      # A release tag on main's tip moves :latest too: main's own run does not
+      # build a tagged commit. An older tag never moves it backwards.
       - name: Is this tag main's tip
+        if: steps.dup.outputs.skip != 'true'
         id: tip
         run: |
           latest=false
@@ -410,6 +433,7 @@ jobs:
           echo "tag on main's tip: $latest"
 
       - name: Build and push
+        if: steps.dup.outputs.skip != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -446,23 +470,23 @@ jobs:
       # the rollback path), drops sha- tags beyond the newest few, and never
       # fails the release.
       - name: Prune old sha- image tags
+        if: steps.dup.outputs.skip != 'true'
         continue-on-error: true
         env:
           FORGE_TOKEN: ${{ secrets.FORGE_REGISTRY_TOKEN }}
           OWNER: ${{ github.repository_owner }}
         run: |
           api="https://git.nateshome.net/api/v1/packages/$OWNER"
-          versions=$(curl -sf -H "Authorization: token $FORGE_TOKEN" "$api?type=container&limit=200" \
-            | node -e '
-              let raw = ""; process.stdin.on("data", (c) => { raw += c; });
-              process.stdin.on("end", () => {
-                const rows = JSON.parse(raw).filter((r) => r.name === "cody" && r.version.startsWith("sha-"));
-                rows.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-                // Keep the newest few so a just-published run can still be
-                // traced; everything older is archaeology.
-                console.log(rows.slice(3).map((r) => r.version).join("\n"));
-              });') || versions=""
-          for v in $versions; do
+          # The forge hands out at most 50 rows a page, whatever `limit` says.
+          rows=""
+          for page in $(seq 1 100); do
+            body=$(curl -sf -H "Authorization: token $FORGE_TOKEN" "$api?type=container&q=cody&limit=50&page=$page") || break
+            [ "$(jq length <<<"$body")" -gt 0 ] || break
+            rows+=$(jq -r '.[] | select(.name == "cody" and (.version | startswith("sha-"))) | "\(.created_at) \(.version)"' <<<"$body")$'\n'
+          done
+          # Keep the newest three so a just-published run can still be traced;
+          # everything older is archaeology.
+          for v in $(sort -r <<<"$rows" | awk 'NF { print $2 }' | tail -n +4); do
             echo "pruning $v"
             curl -s -o /dev/null -X DELETE -H "Authorization: token $FORGE_TOKEN" "$api/container/cody/$v" || true
           done

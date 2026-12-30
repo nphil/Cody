@@ -2,7 +2,8 @@ name: Publish container image
 
 # Unraid's update check compares the local image digest against the registry,
 # so the image has to LIVE in a registry for "check for updates" to ever fire.
-# Every push to main republishes :latest; tags publish their version too.
+# Every push to main republishes :latest; tags publish their version too. A
+# release pushes both refs at once and is built ONCE, by the tag's run.
 on:
   push:
     branches: [main]
@@ -56,9 +57,26 @@ jobs:
           [ -n "$v" ] || v=$(node -p "require('./package.json').version")
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
+      # A release pushes main and its v-tag together. The tag's run publishes
+      # everything, :latest included (step "tip"), so main's run ends here when
+      # a v-tag names this commit. Tags that cannot be read mean: build.
+      - name: Does a release tag build this commit
+        id: dup
+        run: |
+          skip=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            # An annotated tag names its commit on the `^{}` line.
+            tags=$(git ls-remote --tags origin 'v*') || tags=""
+            if grep -q "^$GITHUB_SHA" <<<"$tags"; then skip=true; fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "built by its release tag instead: $skip"
+
       - uses: docker/setup-buildx-action@v3
+        if: steps.dup.outputs.skip != 'true'
 
       - uses: docker/login-action@v3
+        if: steps.dup.outputs.skip != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -69,6 +87,7 @@ jobs:
       # automatically by downstream hosts, so a broken one is a broken server,
       # not a red check. The push step below re-uses this build from cache.
       - name: Build for smoke test
+        if: steps.dup.outputs.skip != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -81,6 +100,7 @@ jobs:
           cache-to: type=gha,mode=max,ignore-error=true
 
       - name: Smoke test the image
+        if: steps.dup.outputs.skip != 'true'
         run: |
           set -euo pipefail
           # Named volumes made by the half-empty-/data checks below; removed with the container on every exit.
@@ -321,10 +341,10 @@ jobs:
           SMOKE_VOLS=""
           echo "half-empty /data verified (folders recreated, empty ~/.ssh and a broken SSH host key tolerated)"
 
-      # A release tag on main's tip moves :latest too, so the update people
-      # pull is the release even when the main-branch build of the same
-      # commit failed. An older tag never moves it backwards.
+      # A release tag on main's tip moves :latest too: main's own run does not
+      # build a tagged commit. An older tag never moves it backwards.
       - name: Is this tag main's tip
+        if: steps.dup.outputs.skip != 'true'
         id: tip
         run: |
           latest=false
@@ -336,6 +356,7 @@ jobs:
           echo "tag on main's tip: $latest"
 
       - name: Build and push
+        if: steps.dup.outputs.skip != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
