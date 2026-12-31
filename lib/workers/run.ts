@@ -15,6 +15,7 @@ import type { LocalFit, LocalRunOptions, LocalRunResult } from "./local";
 import { OutputSink, TAIL_LINES } from "./output";
 import { isLate, lateSuffix, questionText, shouldAsk, type JobActivity, type Usual } from "./overdue";
 import type { JobEnd, JobTicket, MachineGate, PageBoard } from "./page-board";
+import { UNKNOWN_NEED_MB } from "./placement";
 import { Progress } from "./progress";
 import { buildCleanupCommand, buildExecCommand, jobDirectory, mountableExternal, newJobId, newToken, type ExecMap } from "./remote";
 import type { Acquired, WorkerScheduler } from "./scheduler";
@@ -577,6 +578,7 @@ class JobRun {
         ...(outside.mounted.length > 0 ? { external: outside.mounted } : {}),
         ...(ctx.scratchDir ? { scratch: path.basename(ctx.scratchDir) } : {}),
         needs: this.needs,
+        bookedMB: this.needMB ?? UNKNOWN_NEED_MB,
       }),
       token,
       timeoutMs: limitMs,
@@ -662,13 +664,15 @@ class JobRun {
     if (oom) {
       deps.memory?.recordEnd?.(this.identity, { machine: machine.id, ms: null, bytes: (shared && peak) || Math.max(peak ?? 0, (capMB ?? 0) * MIB) || null });
       if (this.reruns === 0) {
+        // Within what was booked for it, it was not the job that filled the machine: any other one will do.
+        const overran = peak === null || peak > (this.needMB ?? UNKNOWN_NEED_MB) * MIB;
         const saved = sink.hasLog && sink.logPath ? ` Its output (${formatCount(sink.lineCount, "line")}) is in ${sink.logPath}.` : "";
         return {
           kind: "again",
           machineId: machine.id,
           rerun: true,
-          ...(capMB !== null ? { minCapMB: capMB } : {}),
-          note: `${oomText}, so that run was lost and no result files were copied.${saved} Cody looked for ${capMB !== null ? `a machine with more than ${gigabytes(capMB * MIB)} GB of memory` : "another machine"} to run it again.`,
+          ...(capMB !== null && overran ? { minCapMB: capMB } : {}),
+          note: `${oomText}, so that run was lost and no result files were copied.${saved} Cody looked for ${capMB !== null && overran ? `a machine with more than ${gigabytes(capMB * MIB)} GB of memory` : "another machine"} to run it again.`,
         };
       }
       return { kind: "done", build: () => this.finished(name, execution.code, ranMs, acquired.waitedMs, copied, null, sink, [`${oomText}. This was already its second run, so Cody did not run it again; no result files were copied.`]) };

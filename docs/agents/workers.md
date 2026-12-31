@@ -100,6 +100,10 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   (`ROOMY_SLOTS`) go there while 6 cores are idle now AND over the last minute and the job's memory is free beside what the
   running ones will still take. Emulator tests use half a core each: four of them kept a machine at 12% while others waited
   10 min for it (2026-12-30). Never on this server's own machine.
+- **Who pays when a worker's memory is gone.** The job that holds more than was booked for it (`needMB`, 1 GB when unknown):
+  its script raises its processes from `oom_score_adj` 500 to 1000 (`OOM_JOB`, `OOM_OVERRUN` in `remote.ts`), and the kernel takes
+  those first. With one score for all it took the biggest process: a batch of emulators that filled 16 GB took another chat's
+  `npm ci` with it (2026-12-31 03:15). A job stopped within its booking is run again on any other machine, not only on a bigger one.
 - **Promised memory** (`spareMemoryMB`). Every job Cody has on a worker counts with what it will need at its peak (1 GB when
   unknown), not with what it holds now: two 6 GB builds asked for in one moment never share a 10 GB machine. A job that
   fits nowhere for now, but would once something ends, waits: 4 min for full room, then until that much is free at the

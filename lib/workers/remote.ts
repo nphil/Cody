@@ -74,6 +74,14 @@ export interface ExecMap {
   anchors: readonly string[];
 }
 
+/** `oom_score_adj` of a job: it goes before everything else on the worker ... */
+export const OOM_JOB = 500;
+/**
+ * ... and of one that holds more memory than was booked for it: that one goes first. With one score for all the kernel
+ * picks the biggest process, and a batch of 640 MB emulators that filled a machine took another chat's `npm ci` with it.
+ */
+export const OOM_OVERRUN = 1000;
+
 /**
  * The script a mapped job runs in (inside its private user and mount
  * namespace): `sh -c` with thirteen arguments: the job directory, the project
@@ -106,12 +114,12 @@ export interface ExecMap {
  * them: 1,900 folders of one chat in a day; its path is kept short, because a
  * browser two folders below it puts a socket there and a socket's path ends at
  * 107 characters), the worker's own `env.sh` (when it
- * has no syntax error), and the command. The job is the first thing the kernel stops when the
- * worker runs out of memory (`oom_score_adj` 1000).
+ * has no syntax error), and the command. When the worker runs out of memory the kernel stops a job
+ * before anything else ({@link OOM_JOB}), first the one that took more than was booked for it ({@link OOM_OVERRUN}).
  */
 const JOB_WRAPPER = [
   "D=$1 M=$2 T=$3 R=$4 W=$5 K=$6 H=$7 NS=$8 NOTE=$9; shift 9; X=$1 C=$2 NEED=$3 MARK=$4",
-  "{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null",
+  `{ echo ${OOM_JOB} > /proc/self/oom_score_adj; } 2>/dev/null`,
   // Empty means nothing but directories (find does not follow links; an error line counts as content): a job that ran
   // docker with bind mounts leaves empty directories at the real paths, and those must not stop later jobs.
   'bare() { [ -z "$(find "$1" ! -type d 2>&1 | head -n 1)" ]; }',
@@ -288,6 +296,8 @@ export function buildExecCommand(options: {
   external?: readonly string[];
   /** Server paths the command needs (toolchains, virtualenvs): without one of them it does not start there. */
   needs?: readonly string[];
+  /** Memory the scheduler booked for the job, MB; while it holds more the kernel stops it before other jobs. */
+  bookedMB?: number;
 }): string {
   const dir = checkedDirectory(options.directory);
   const token = checkedToken(options.token);
@@ -295,6 +305,7 @@ export function buildExecCommand(options: {
   const { project, anchor, note } = placeProject(options.map);
   const external = mountableExternal(options.map, options.external ?? []);
   const needs = (options.needs ?? []).filter(plainPath);
+  const bookedKB = Math.max(1, Math.round(options.bookedMB ?? Number.MAX_SAFE_INTEGER / 1024)) * 1024;
   const wrapped = Boolean(options.map) || scratch !== "" || needs.length > 0;
   const workRoot = dir.slice(0, dir.lastIndexOf("/"));
   const launch = wrapped
@@ -302,7 +313,7 @@ export function buildExecCommand(options: {
       ...(project ? ['U=; NS=0; if unshare --user --map-root-user --mount true >/dev/null 2>&1; then U="unshare --user --map-root-user --mount"; NS=1; fi'] : ["U=; NS=0"]),
       `CODY_JOB_DIR="$D" $S $N $U sh -c ${shQuote(JOB_WRAPPER)} cody-job "$D" ${[project, anchor, project ? options.cwdRel : "", workRoot, scratch, project ? createHash("sha1").update(project).digest("hex").slice(0, 16) : ""].map(shQuote).join(" ")} "$NS" ${shQuote(note)} ${shQuote(external.join(" "))} ${shQuote(options.command)} ${shQuote(needs.join(" "))} ${token} </dev/null 2>&1 3<&- &`,
     ]
-    : [`CODY_JOB_DIR="$D" $S $N sh -c ${shQuote('{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec sh -c "$0"')} ${shQuote(options.command)} </dev/null 2>&1 3<&- &`];
+    : [`CODY_JOB_DIR="$D" $S $N sh -c ${shQuote(`{ echo ${OOM_JOB} > /proc/self/oom_score_adj; } 2>/dev/null; exec sh -c "$0"`)} ${shQuote(options.command)} </dev/null 2>&1 3<&- &`];
   return wrap([
     "umask 077",
     `D=${dir}`,
@@ -322,7 +333,9 @@ export function buildExecCommand(options: {
     "w=$!",
     "( m=0; c=0; while kill -0 $p 2>/dev/null; do f=0; while read a b x; do [ \"$a\" = full ] && f=${b#avg10=}; done 2>/dev/null < /sys/fs/cgroup/memory.pressure; f=${f%%.*}; "
       + `if [ "\${f:-0}" -ge ${CHOKED_PERCENT} ] 2>/dev/null; then c=$((c+1)); else c=0; fi; if [ $c -ge ${CHOKED_ROUNDS} ] && older; then : > "$D/.choked"; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; break; fi; `
-      + "t=$(mine \"$D\" \"${S:+$p}\" | sed \"s|.*|/proc/&/status|\" | xargs cat 2>/dev/null | awk '/^Rss(Anon|Shmem):/{r+=$2} END{print r+0}'); [ \"${t:-0}\" -gt \"$m\" ] 2>/dev/null && m=$t && echo $m > \"$D/.peak\"; sleep 2; done ) >/dev/null 2>&1 3<&- &",
+      + "l=$(mine \"$D\" \"${S:+$p}\"); t=$(echo \"$l\" | sed \"s|.*|/proc/&/status|\" | xargs cat 2>/dev/null | awk '/^Rss(Anon|Shmem):/{r+=$2} END{print r+0}'); "
+      + `[ "\${t:-0}" -gt ${bookedKB} ] 2>/dev/null && for e in $l; do echo ${OOM_OVERRUN} > "/proc/$e/oom_score_adj"; done 2>/dev/null;`
+      + " [ \"${t:-0}\" -gt \"$m\" ] 2>/dev/null && m=$t && echo $m > \"$D/.peak\"; sleep 2; done ) >/dev/null 2>&1 3<&- &",
     "q=$!",
     "wait $p",
     "rc=$?",
