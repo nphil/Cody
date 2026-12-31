@@ -177,15 +177,28 @@ const JOB_WRAPPER = [
 ].join("\n");
 
 /**
- * `reap <job directory>`: end every process of a job, found by the
- * `CODY_JOB_DIR` each one inherits. Ending the job's process group is not
- * enough: a browser, a Gradle daemon or anything else that starts its own
- * session leaves it, and 120 browser processes of one finished job kept four
- * cores of a worker busy for five days. A few rounds, because a process may
- * fork while the list is read.
+ * `mine <job directory> [<its session>]`: the process numbers of everything a
+ * job started, one a line. Three marks, because each can be lost:
+ *
+ * - the mounts: a mapped job runs in a mount namespace of its own in which its
+ *   directory is mounted, and whatever it starts sees that mount, also in its own
+ *   session and after wiping its environment (Chromium writes its title over
+ *   it: 126 such processes of finished tests once held 7 of a worker's 10 GB
+ *   for two days);
+ * - `CODY_JOB_DIR` in the environment, for a job that is not mapped;
+ * - the job's session.
  */
-export const REAP_FUNCTION = 'reap() { r=0; while [ "$r" -lt 5 ]; do l=$(grep -lsF "CODY_JOB_DIR=$1" /proc/[0-9]*/environ 2>/dev/null); [ -n "$l" ] || return 0; '
-  + 'for e in $l; do e=${e#/proc/}; kill -KILL "${e%/environ}" 2>/dev/null; done; r=$((r+1)); sleep 0.2 2>/dev/null || sleep 1; done; }';
+export const MINE_FUNCTION = 'mine() { { grep -lsF "/${1##*/}" /proc/[0-9]*/mountinfo; grep -lsF "CODY_JOB_DIR=$1" /proc/[0-9]*/environ; '
+  + '[ -n "$2" ] && grep -lsE "^NSsid:[[:space:]]*$2([[:space:]]|$)" /proc/[0-9]*/status; } 2>/dev/null | cut -d/ -f3 | sort -u | grep -vx "$$"; }';
+
+/**
+ * `reap <job directory> [<its session>]`: end everything a job started (needs
+ * {@link MINE_FUNCTION}). Ending the job's process group is not enough: a
+ * browser, a Gradle daemon or anything else that starts its own session leaves
+ * it. A few rounds, because a process may fork while the list is read.
+ */
+export const REAP_FUNCTION = 'reap() { r=0; while [ "$r" -lt 5 ]; do l=$(mine "$1" "$2"); [ -n "$l" ] || return 0; '
+  + 'for e in $l; do kill -KILL "$e" 2>/dev/null; done; r=$((r+1)); sleep 0.2 2>/dev/null || sleep 1; done; }';
 
 /** Two paths where one is the other or holds it. */
 function overlaps(a: string, b: string): boolean {
@@ -233,7 +246,10 @@ const OLDER_FUNCTION = 'older() { for x in "${D%/*}"/j-*/.pid; do [ "$x" -ot "$D
  * own output (stdout and stderr together), and last
  * `@@cody-<token>-exit:<code>:<peak KB>:<OOM kills>`; no exit marker means the
  * connection or the machine went away mid-run. The peak is the most memory the
- * job's processes held together (summed every 2 seconds from `/proc`), the OOM
+ * job's processes held together (summed every 2 seconds from `/proc`: what is
+ * theirs alone and what they share on purpose, not the program files each of
+ * them maps, which counted an iPhone app's tests as 9.3 GB where the kernel
+ * counts 4), the OOM
  * count how many processes the kernel killed for memory in the worker's
  * control group while it ran; either is empty when the worker cannot tell.
  * Two jobs that need more memory than there is can crawl for a quarter of an
@@ -296,22 +312,23 @@ export function buildExecCommand(options: {
     "exec 3<&0",
     "S=; command -v setsid >/dev/null 2>&1 && S=setsid",
     'N=; command -v nice >/dev/null 2>&1 && N="nice -n 19"',
+    MINE_FUNCTION,
     REAP_FUNCTION,
     OLDER_FUNCTION,
     'E=/sys/fs/cgroup/memory.events; o=$(sed -n "s/^oom_kill //p" $E 2>/dev/null)',
     ...launch,
     "p=$!",
-    '( cat <&3 >/dev/null 2>&1; [ -e "$D/.done" ] && exit 0; kill -TERM -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 5; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; reap "$D" ) >/dev/null 2>&1 &',
+    '( cat <&3 >/dev/null 2>&1; [ -e "$D/.done" ] && exit 0; kill -TERM -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 5; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; reap "$D" "${S:+$p}" ) >/dev/null 2>&1 &',
     "w=$!",
     "( m=0; c=0; while kill -0 $p 2>/dev/null; do f=0; while read a b x; do [ \"$a\" = full ] && f=${b#avg10=}; done 2>/dev/null < /sys/fs/cgroup/memory.pressure; f=${f%%.*}; "
       + `if [ "\${f:-0}" -ge ${CHOKED_PERCENT} ] 2>/dev/null; then c=$((c+1)); else c=0; fi; if [ $c -ge ${CHOKED_ROUNDS} ] && older; then : > "$D/.choked"; kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; break; fi; `
-      + "t=$(cat /proc/[0-9]*/status 2>/dev/null | awk -v s=$p '/^Name:/{a=0} /^NSsid:/{a=($2==s)} /^VmRSS:/{if(a)r+=$2} END{print r+0}'); [ \"${t:-0}\" -gt \"$m\" ] 2>/dev/null && m=$t && echo $m > \"$D/.peak\"; sleep 2; done ) >/dev/null 2>&1 3<&- &",
+      + "t=$(mine \"$D\" \"${S:+$p}\" | sed \"s|.*|/proc/&/status|\" | xargs cat 2>/dev/null | awk '/^Rss(Anon|Shmem):/{r+=$2} END{print r+0}'); [ \"${t:-0}\" -gt \"$m\" ] 2>/dev/null && m=$t && echo $m > \"$D/.peak\"; sleep 2; done ) >/dev/null 2>&1 3<&- &",
     "q=$!",
     "wait $p",
     "rc=$?",
     ': > "$D/.done"',
     "kill -KILL -$p 2>/dev/null",
-    'reap "$D"',
+    'reap "$D" "${S:+$p}"',
     "kill $w $q 2>/dev/null",
     'k=$(sed -n "s/^oom_kill //p" $E 2>/dev/null)',
     'case "$o:$k" in *[!0-9:]*|:*|*:) k= ;; *) k=$((k-o)); [ "$k" -ge 0 ] || k= ;; esac',
@@ -367,6 +384,9 @@ export function buildCleanupCommand(directory: string, workRoot: string): string
     `case "$D" in ${root}/j-*) ;; *) exit 98;; esac`,
     'p=$(cat "$D/.pid" 2>/dev/null); n=0',
     'while [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ "$n" -lt 15 ]; do sleep 1; n=$((n+1)); done',
+    MINE_FUNCTION,
+    REAP_FUNCTION,
+    'reap "$D"',
     WIPE_FUNCTION,
     'wipe "$D"; a=$?; wipe "$D-ext"; b=$?',
     '[ "$a" = 0 ] && [ "$b" = 0 ]',
@@ -382,12 +402,13 @@ export const ACTIVITY_SECONDS = 3;
  * Read a running job's processes twice, {@link ACTIVITY_SECONDS} apart (activity.ts
  * reads the answer): `@ <uptime>` starts a reading, then two lines a process,
  * its `/proc` stat line and `> ` with the start of its command line. Found like
- * {@link REAP_FUNCTION} finds them, by the `CODY_JOB_DIR` each one inherits.
+ * {@link MINE_FUNCTION} finds them.
  */
 export function buildActivityCommand(directory: string): string {
   const dir = checkedDirectory(directory);
   return wrap([
-    `f() { read -r u x < /proc/uptime; echo "@ $u"; for e in $(grep -lsF "CODY_JOB_DIR=${dir}" /proc/[0-9]*/environ 2>/dev/null); do p=\${e%/environ}; `
+    MINE_FUNCTION,
+    `f() { read -r u x < /proc/uptime; echo "@ $u"; for p in $(mine ${dir}); do p=/proc/$p; `
       + `s=$(cat "$p/stat" 2>/dev/null) && [ -n "$s" ] && echo "$s" && echo "> $(tr '\\000\\n' '  ' < "$p/cmdline" 2>/dev/null | cut -c1-200)"; done; }`,
     `f; sleep ${ACTIVITY_SECONDS}; f`,
   ]);

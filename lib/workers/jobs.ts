@@ -14,13 +14,18 @@ import type { RunOnWorkerResult } from "./tool";
  *
  * A call that is cancelled while attached (the agent gave up, or its own timer fired) stops the job, the same as
  * a cancelled call always has. A job nobody comes back for is stopped after ORPHAN_MS.
+ *
+ * Only jobs that still run count towards a chat's limit. Finished ones once did as well, for the half hour their
+ * result is kept: a chat with many short jobs was refused although nothing of it was running.
  */
 
 /** A detached job with nobody waiting for it is stopped after this long. */
-export const ORPHAN_MS = 15 * 60_000;
-/** A finished job's result stays available this long, so a repeated wait still gets it. */
+export const ORPHAN_MS = 60 * 60_000;
+/** A result the chat has read stays available this long, so a repeated wait still gets it. */
 export const KEEP_RESULT_MS = 30 * 60_000;
-/** Running or unfetched jobs one chat may hold. */
+/** One it has not read yet stays this long: the work would have to be done again. */
+export const KEEP_UNREAD_MS = 6 * 60 * 60_000;
+/** Jobs of one chat that may run or wait for a machine at the same time. */
 export const MAX_JOBS_PER_OWNER = 8;
 
 export interface JobVoice {
@@ -51,6 +56,8 @@ interface Job {
   /** Ends the wait of the attached call. */
   readonly interrupt: Set<() => void>;
   result: RunOnWorkerResult | undefined;
+  /** The chat has the result. */
+  read: boolean;
   readonly controller: AbortController;
   readonly done: Promise<RunOnWorkerResult>;
   readonly listeners: Set<(text: string) => void>;
@@ -70,18 +77,22 @@ export class WorkerJobs {
   private readonly jobs = new Map<string, Job>();
   private counter = 0;
 
-  constructor(private readonly options: { orphanMs?: number; keepMs?: number; maxPerOwner?: number; now?: () => number } = {}) {}
+  constructor(private readonly options: { orphanMs?: number; keepMs?: number; unreadMs?: number; maxPerOwner?: number; now?: () => number } = {}) {}
 
   private now(): number {
     return this.options.now ? this.options.now() : Date.now();
   }
 
-  /** Starts a job for `owner` (the chat). Returns null when the chat already holds the most it may. */
+  /** The chat's jobs that have not ended yet, oldest first. */
+  running(owner: string): { id: string; elapsedSeconds: number; status: string }[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.owner === owner && !job.result)
+      .map((job) => ({ id: job.id, elapsedSeconds: Math.round((this.now() - job.startedAt) / 1000), status: job.status }));
+  }
+
+  /** Starts a job for `owner` (the chat). Returns null when the most it may have are still running. */
   start(owner: string, run: JobRunner): string | null {
-    const limit = this.options.maxPerOwner ?? MAX_JOBS_PER_OWNER;
-    let held = 0;
-    for (const job of this.jobs.values()) if (job.owner === owner) held += 1;
-    if (held >= limit) return null;
+    if (this.running(owner).length >= (this.options.maxPerOwner ?? MAX_JOBS_PER_OWNER)) return null;
     this.counter += 1;
     const id = `job-${this.counter.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const controller = new AbortController();
@@ -96,6 +107,7 @@ export class WorkerJobs {
       question: null,
       interrupt: new Set(),
       result: undefined,
+      read: false,
       controller,
       listeners,
       orphanTimer: undefined,
@@ -125,12 +137,24 @@ export class WorkerJobs {
       .then((result) => {
         job.result = result;
         clearTimeout(job.orphanTimer);
-        job.keepTimer = setTimeout(() => this.jobs.delete(id), this.options.keepMs ?? KEEP_RESULT_MS);
-        job.keepTimer.unref();
+        this.keep(job, this.options.unreadMs ?? KEEP_UNREAD_MS);
         finish(result);
       });
     this.jobs.set(id, job);
     return id;
+  }
+
+  private keep(job: Job, ms: number): void {
+    clearTimeout(job.keepTimer);
+    job.keepTimer = setTimeout(() => this.jobs.delete(job.id), ms);
+    job.keepTimer.unref();
+  }
+
+  /** The job's result, now read by its chat. */
+  private collect(job: Job, result: RunOnWorkerResult): JobOutcome {
+    if (!job.read) this.keep(job, this.options.keepMs ?? KEEP_RESULT_MS);
+    job.read = true;
+    return { state: "done", jobId: job.id, result };
   }
 
   /** Stops a job. The result of the stopped job is still reported by the next wait. */
@@ -143,7 +167,7 @@ export class WorkerJobs {
   async wait(owner: string, id: string, options: WaitOptions): Promise<JobOutcome | null> {
     const job = this.jobs.get(id);
     if (!job || job.owner !== owner) return null;
-    if (job.result) return { state: "done", jobId: id, result: job.result };
+    if (job.result) return this.collect(job, job.result);
     clearTimeout(job.orphanTimer);
     if (options.onProgress) job.listeners.add(options.onProgress);
     const { promise: ended, resolve } = Promise.withResolvers<"yield" | "cancelled">();
@@ -156,7 +180,7 @@ export class WorkerJobs {
     else options.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const winner = await Promise.race([job.done.then(() => "done" as const), ended]);
-      if (winner === "done" && job.result) return { state: "done", jobId: id, result: job.result };
+      if (winner === "done" && job.result) return this.collect(job, job.result);
       if (winner === "cancelled") {
         job.controller.abort();
         return { state: "cancelled", jobId: id };
@@ -187,15 +211,19 @@ export class WorkerJobs {
 
 export const workerJobs = new WorkerJobs();
 
+function elapsedText(elapsedSeconds: number): string {
+  const minutes = Math.floor(elapsedSeconds / 60);
+  const seconds = elapsedSeconds % 60;
+  return minutes > 0 ? `${minutes} min ${seconds} s` : `${seconds} s`;
+}
+
 /** What the agent reads when a call returned before the job ended. */
 export function stillRunningText(outcome: Extract<JobOutcome, { state: "running" }>): string {
-  const minutes = Math.floor(outcome.elapsedSeconds / 60);
-  const seconds = outcome.elapsedSeconds % 60;
-  const elapsed = minutes > 0 ? `${minutes} min ${seconds} s` : `${seconds} s`;
+  const elapsed = elapsedText(outcome.elapsedSeconds);
   return [
     ...(outcome.question ? [outcome.question] : []),
     `The job is still running (${elapsed} so far; last status: ${outcome.status}). It keeps running on the worker and nothing is lost.${outcome.log ? ` Its output so far is in ${outcome.log}.` : ""}`,
-    `Call wait_for_worker_job with {"jobId":"${outcome.jobId}"} to keep waiting; it returns the result as soon as the job ends. Pass "cancel": true to stop it.`,
+    `Call wait_for_worker_job with {"jobId":"${outcome.jobId}"} to keep waiting; it returns the result as soon as the job ends. A job nobody asks about for an hour is stopped. Pass "cancel": true to stop it.`,
   ].join("\n");
 }
 
@@ -210,7 +238,11 @@ export interface JobCall {
 /** Starts a job and waits for it up to the yield time. The text is what the agent reads. */
 export async function startJobCall(jobs: WorkerJobs, call: JobCall, run: JobRunner): Promise<RunOnWorkerResult> {
   const id = jobs.start(call.owner, run);
-  if (!id) return { text: `This chat already has ${MAX_JOBS_PER_OWNER} worker jobs running or waiting to be collected. Wait for one with wait_for_worker_job (or cancel it) before starting another.`, isError: true };
+  if (!id) {
+    const running = jobs.running(call.owner);
+    const list = running.map((job) => `${job.id} (${elapsedText(job.elapsedSeconds)}; ${job.status})`).join("\n");
+    return { text: `This chat already has ${running.length} worker jobs running, the most it may have at once. Wait for one with wait_for_worker_job, or cancel one, before starting another:\n${list}`, isError: true };
+  }
   return answer(await jobs.wait(call.owner, id, call), id);
 }
 

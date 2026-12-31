@@ -93,8 +93,8 @@ export interface PlacementRequest {
 export interface Refusal {
   id: string;
   label: string;
-  /** `permanent`: it never could (arch, tools, not a worker, down); `busy`: it could once it frees up. */
-  kind: "permanent" | "busy";
+  /** `permanent`: it never could (arch, tools, not a worker); `busy`: it could once it frees up; `soon`: it could, but not until it answers again or its disk is cleared. */
+  kind: "permanent" | "busy" | "soon";
   why: string;
 }
 
@@ -103,6 +103,7 @@ export type Placement =
   /** `roomNow`: tight only because of what running jobs will still take; it is free at this moment. `expectedMs`: how long the job should take there, and on the next best worker, when jobs like it have run before. */
   | { kind: "placed"; id: string; label: string; freeCores: number; caveat?: string; tight?: true; roomNow?: true; expectedMs?: number; next?: { label: string; expectedMs: number } }
   | { kind: "busy"; refusals: Refusal[] }
+  | { kind: "soon"; refusals: Refusal[] }
   | { kind: "none"; refusals: Refusal[] };
 
 /** A machine switched on as a worker, as Settings saved it. */

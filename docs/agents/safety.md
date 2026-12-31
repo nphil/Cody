@@ -65,7 +65,7 @@ a destructive word. Bugs in the hook fail open. A Python without the system site
 with an allow-list that drops them; the hook refills missing `CODY_*` keys from that file when `TMPDIR` is a
 scratch dir. Server variables inherited unchanged are not copied.
 
-**Workers** (`docker/worker/cody-worker`): `CODY_GUARD_MODE=block-only` in the worker's env: blocks stay,
+**Workers** (`docker/worker/cody-worker`): a job may delete inside its own copy of the project (`CODY_JOB_MAPPED`, `CODY_MAPPED_ROOT`), also when that lies in a chat's data scratch. `CODY_GUARD_MODE=block-only` in the worker's env: blocks stay,
 the trash is skipped (a real delete, logged). Cody's own scratch cleanup (`lib/disk/walk.ts` `removeTree`)
 uses the kept real `rm` so it is never trashed or blocked.
 

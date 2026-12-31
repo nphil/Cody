@@ -44,6 +44,13 @@ export function onlyDestinationWriteErrors(stderr: string): boolean {
   return lines.some((line) => DESTINATION_WRITE_ERROR.test(line)) && lines.every((line) => DESTINATION_WRITE_ERROR.test(line) || DESTINATION_WRITE_FOLLOWUP.test(line));
 }
 
+/** True when every complaint tar made is about a file that is not there any more. The first line may have lost its start. */
+export function onlyVanishedFiles(stderr: string): boolean {
+  const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.some((line) => /no such file or directory$/i.test(line))
+    && lines.every((line) => /no such file or directory$|file removed before we read it$|file changed as we read it$/i.test(line) || DESTINATION_WRITE_FOLLOWUP.test(line));
+}
+
 // ── Out ──────────────────────────────────────────────────────────────────────
 
 /** What copying to and from a machine on call needs besides the rest (see `pause.ts`). */
@@ -71,8 +78,11 @@ export type CopyInResult =
   | { ok: true; ms: number; bytes: number }
   /** The worker (or the way to it) failed: another one may do. */
   | { ok: false; fault: "worker"; reason: MachineReason; detail: string }
-  /** This side could not pack the project: another worker would fail the same way. */
-  | { ok: false; fault: "local"; message: string }
+  /**
+   * This side could not pack the project: another worker would fail the same way. `vanished`: only because files went away
+   * after they were listed (a test cleaned up, a branch was merged); the worker has all the others when `rest` is there.
+   */
+  | { ok: false; fault: "local"; message: string; vanished?: true; rest?: { ms: number; bytes: number } }
   | { ok: false; fault: "cancelled" };
 
 /** Create the job directory on the worker and unpack the project into it. */
@@ -135,7 +145,9 @@ export async function copyIn(options: CopyInOptions): Promise<CopyInResult> {
       const remote = exit.code !== 0 ? remoteFault(exit, "tar") : { reason: "dropped" as const, detail: "" };
       return { ok: false, fault: "worker", reason: remote.reason, detail: remote.detail || pipeError?.message || firstStderrLine(tar.stderr) };
     }
-    return { ok: false, fault: "local", message: `tar could not pack the project: ${firstStderrLine(tar.stderr)}` };
+    const message = `tar could not pack the project: ${firstStderrLine(tar.stderr)}`;
+    if (!onlyVanishedFiles(tar.stderr)) return { ok: false, fault: "local", message };
+    return { ok: false, fault: "local", message, vanished: true, ...(exit.code === 0 && !pipeError ? { rest: { ms: Date.now() - startedAt, bytes: moved } } : {}) };
   }
   if (stalled) {
     return { ok: false, fault: "worker", reason: "unreachable", detail: `nothing was transferred for ${Math.round(stallMs / 1000)} s` };

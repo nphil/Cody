@@ -92,6 +92,8 @@ export interface JobIdentity {
   kind: string;
 }
 
+/** What a ledger of version 1 said, times this, is about what the kernel counts: 0.4 for Swift builds, 0.9 for emulators. New runs replace it. */
+const OLD_MEASURE = 0.6;
 /** Runs remembered per kind of work, and how many kinds. */
 export const KIND_RUNS = 12;
 export const MAX_KINDS = 400;
@@ -160,7 +162,8 @@ export interface MemoryOverview {
 }
 
 export interface MemoryLedger {
-  version: 1;
+  /** 2: a run's memory without the program files its processes share; a file of version 1 counted those once for each of them. */
+  version: 2;
   /** Recent runs of each command ({@link estimateKey}), newest last. */
   peaks: Record<string, PeakRecord[]>;
   /** How long each command's last successful runs took, newest last: how long it usually takes. */
@@ -182,7 +185,7 @@ export interface MemoryLedger {
 }
 
 export function emptyLedger(): MemoryLedger {
-  return { version: 1, peaks: {}, durations: {}, kinds: {}, warm: {}, speeds: {}, cooldowns: {}, events: [], jobs: {}, seen: {} };
+  return { version: 2, peaks: {}, durations: {}, kinds: {}, warm: {}, speeds: {}, cooldowns: {}, events: [], jobs: {}, seen: {} };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -213,7 +216,8 @@ function checkDetail(raw: unknown): MemoryEventDetail | undefined {
  * line never costs the rest.
  */
 export function checkLedger(raw: unknown): MemoryLedger | null {
-  if (!isObject(raw) || raw.version !== 1) return null;
+  if (!isObject(raw) || (raw.version !== 1 && raw.version !== 2)) return null;
+  const measured = raw.version === 1 ? OLD_MEASURE : 1;
   const ledger = emptyLedger();
   if (isObject(raw.peaks)) {
     for (const [key, runs] of Object.entries(raw.peaks)) {
@@ -221,7 +225,7 @@ export function checkLedger(raw: unknown): MemoryLedger | null {
       const good = runs.filter(
         (run): run is PeakRecord => isObject(run) && count(run.at) && count(run.bytes) && typeof run.machine === "string" && typeof run.oom === "boolean",
       );
-      if (good.length > 0) ledger.peaks[key] = good.map(({ at, bytes, machine, oom }) => ({ at, bytes, machine, oom }));
+      if (good.length > 0) ledger.peaks[key] = good.map(({ at, bytes, machine, oom }) => ({ at, bytes: oom ? bytes : Math.round(bytes * measured), machine, oom }));
     }
   }
   if (isObject(raw.durations)) {
@@ -239,7 +243,7 @@ export function checkLedger(raw: unknown): MemoryLedger | null {
       const good = runs.filter(
         (run): run is KindRecord => isObject(run) && count(run.at) && bytesOrNull(run.ms) && bytesOrNull(run.bytes) && typeof run.machine === "string" && typeof run.warm === "boolean",
       );
-      if (good.length > 0) ledger.kinds[key] = good.map(({ at, ms, bytes, machine, warm }) => ({ at, ms, bytes, machine, warm }));
+      if (good.length > 0) ledger.kinds[key] = good.map(({ at, ms, bytes, machine, warm }) => ({ at, ms, bytes: bytes === null ? null : Math.round(bytes * measured), machine, warm }));
     }
   }
   if (isObject(raw.warm)) {

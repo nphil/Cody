@@ -13,6 +13,7 @@ Environment (all optional; tests override them so nothing real is ever touched):
   CODY_GUARD_DATA       the data volume (default /data); CODY_GUARD_AGENT_DIR (default <data>/agent)
   CODY_GUARD_TMP        the shared temp folder (default /tmp; tests move it)
   CODY_GUARD_MODE       "block-only": never trash, real delete (build workers)
+  CODY_JOB_MAPPED=1, CODY_MAPPED_ROOT   set by a worker job: the project there is the job's own throwaway copy
   CODY_GUARD_<TOOL>_REAL   path of the real binary (rm, find, rsync, git)
   CODY_APPROVAL_ENDPOINT / CODY_APPROVAL_TOKEN   one-tap approval for force-push
   CODY_OWNER_OK          words from the message in which the person already allowed this push (Cody checks them)
@@ -55,6 +56,8 @@ class Cfg:
         self.fixed = {self.data, self.data_home, self.home, self.agent, self.trash}
         self.workspace = self._root(e.get("CODY_WORKSPACE"))
         self.data_scratch = self._root(e.get("CODY_DATA_SCRATCH"))
+        # A project in a chat's scratch lies under the agent folder, also where a job sees its copy of it.
+        self.job_copy = self._root(e.get("CODY_MAPPED_ROOT")) if e.get("CODY_JOB_MAPPED") == "1" and e.get("CODY_JOB_DIR") else None
         free = []
         for name in ("CODY_SCRATCH", "TMPDIR", "CODY_DATA_SCRATCH"):
             r = self._root(e.get(name))
@@ -181,6 +184,8 @@ def protected_reason(t, c, single=False):
             return None
         if single:
             return "the engine database" if os.path.basename(t).startswith("agent.db") else None
+        if c.job_copy and strictly_within(t, c.job_copy):
+            return None
         ds = c.data_scratch
         if ds and c.agent != ds and within(t, ds):
             return None
@@ -201,6 +206,8 @@ def classify(t, c):
     if strictly_within(t, c.tmp) or (c.tmp == "/tmp" and strictly_within(t, "/var/tmp")):
         return "free", ""
     if c.workspace and strictly_within(t, c.workspace):
+        return "free", ""
+    if c.job_copy and strictly_within(t, c.job_copy):
         return "free", ""
     if in_session_local(t, c):
         return "free", ""

@@ -8,7 +8,7 @@ import { readActivity } from "./activity";
 import { DEFAULT_EXECUTE_TIMING, executeOnWorker, type ExecuteTiming } from "./execute";
 import { toolPaths } from "./commands";
 import { MAX_TIMEOUT_SECONDS } from "./definition";
-import { checkResultPaths, findOutsideDirs, listTreeFiles, relativeToCwd, resolveTree, type FileList, type OutsideDirs, type Tree } from "./files";
+import { checkResultPaths, findOutsideDirs, listTreeFiles, relativeToCwd, resolveTree, type FileList, type Outcome, type OutsideDirs, type Tree } from "./files";
 import { describeReason, formatBytes, formatCount, formatDuration, lastLines } from "./format";
 import { jobKind, jobWhat } from "./job-what";
 import type { LocalFit, LocalRunOptions, LocalRunResult } from "./local";
@@ -19,7 +19,7 @@ import { Progress } from "./progress";
 import { buildCleanupCommand, buildExecCommand, jobDirectory, mountableExternal, newJobId, newToken, type ExecMap } from "./remote";
 import type { Acquired, WorkerScheduler } from "./scheduler";
 import { describeRemoteFailure, runRemote, type RemoteShell } from "./shell";
-import { copyBack, copyIn, DEFAULT_STALL_MS, type CopyBackResult } from "./transfer";
+import { copyBack, copyIn, DEFAULT_STALL_MS, type CopyBackResult, type CopyInResult } from "./transfer";
 import type { WorkerMachine } from "./types";
 
 /**
@@ -36,6 +36,9 @@ import type { WorkerMachine } from "./types";
  * command for lack of memory, gets the job run once more somewhere else (after
  * running out of memory: only on a machine with more of it, this server
  * included); that one re-run is all a job gets, whatever the second loss is.
+ * A machine that dropped out is asked once more
+ * when nobody else can take the job: the only one with docker used to be given up
+ * on for a connection that was back a minute later.
  * The only proof that a command ended is its exit marker: nothing else is
  * ever reported as success. What each run needed is remembered, so the next
  * run of the same command goes where that much memory is free.
@@ -55,6 +58,8 @@ import type { WorkerMachine } from "./types";
 const MAX_TAIL_BYTES = 48 * 1024;
 /** The usual time limit grows to this many times what the job is expected to take on its machine. */
 const LIMIT_ROOM = 1.5;
+/** The project is packed this often at most when files of it go away meanwhile. */
+const COPY_ROUNDS = 3;
 /** A question about the job quotes at most this much of its last line. */
 const QUOTED_CHARS = 160;
 
@@ -158,9 +163,10 @@ type Step =
   | { kind: "done"; build: () => JobResult }
   /**
    * `rerun`: the command had started there and its run was lost (the job's one re-run); `lost`: the machine went away
-   * (the page hears of a lost run); `minCapMB`: it ran out of memory there, so only a machine with more may take it.
+   * (the page hears of a lost run); `away`: it dropped out or did not take the job, which may be over in a minute;
+   * `minCapMB`: it ran out of memory there, so only a machine with more may take it.
    */
-  | { kind: "again"; machineId: string; note: string; rerun: boolean; lost?: boolean; minCapMB?: number };
+  | { kind: "again"; machineId: string; note: string; rerun: boolean; lost?: boolean; away?: true; minCapMB?: number };
 
 /** What went to a worker for one attempt: files and their size (the project and what it builds from outside itself), and how long it took. */
 interface Copied {
@@ -205,6 +211,9 @@ class JobRun {
   private readonly jobId: string;
   private readonly startedAt: number;
   private readonly excluded = new Set<string>();
+  /** Those of them that dropped out, to be asked once more when nobody else can take the job. */
+  private readonly away = new Set<string>();
+  private askedAgain = false;
   /** What happened in earlier attempts, in order. */
   private readonly notes: string[] = [];
   /** Things that went wrong around the job (a copy that could not be deleted). */
@@ -247,7 +256,9 @@ class JobRun {
     private readonly ctx: JobContext,
     private readonly deps: JobDeps,
     private readonly tree: Tree,
-    private readonly files: FileList,
+    /** What is copied to a worker. */
+    private files: FileList,
+    private readonly relist: () => Promise<Outcome<FileList>>,
     private readonly resultPaths: string[],
     private readonly outside: OutsideDirs,
   ) {
@@ -392,11 +403,18 @@ class JobRun {
         },
       );
       if (acquired.kind === "aborted") return this.cancelled("waiting");
-      if (acquired.kind === "refused") return this.refused(acquired.why);
+      if (acquired.kind === "refused") {
+        if (this.askedAgain || this.away.size === 0) return this.refused(acquired.why);
+        this.askedAgain = true;
+        for (const id of this.away) this.excluded.delete(id);
+        this.notes.push("No other worker could take the job, so Cody asked the one that had dropped out once more.");
+        continue;
+      }
       this.ticket?.place(acquired.kind === "local" ? "local" : acquired.lease.machine.id);
       const step = acquired.kind === "local" ? await this.runHereLeased(acquired) : await this.runOnWorker(acquired);
       if (step.kind === "done") return step.build();
       this.excluded.add(step.machineId);
+      if (step.away) this.away.add(step.machineId);
       this.notes.push(step.note);
       if (step.minCapMB !== undefined) this.minCapMB = Math.max(this.minCapMB ?? 0, step.minCapMB);
       if (step.rerun) {
@@ -437,7 +455,8 @@ class JobRun {
       });
     }
     try {
-      directory = jobDirectory(this.deps.workRoot, this.jobId);
+      // A name of its own on a machine it was on before: what still ends there must not take this run with it.
+      directory = jobDirectory(this.deps.workRoot, this.askedAgain ? newJobId() : this.jobId);
       return await this.attemptOnWorker(acquired, directory, () => {
         reached = true;
       });
@@ -478,33 +497,52 @@ class JobRun {
 
 
   private async attemptOnWorker(acquired: WorkerAcquired, directory: string, reached: () => void): Promise<Step> {
-    const { request, ctx, deps, tree, files } = this;
+    const { request, ctx, deps, tree } = this;
     const { machine } = acquired.lease;
     const name = workerName(machine);
     const label = machine.label;
 
-    const gone: Step = { kind: "again", machineId: machine.id, rerun: false, note: `${name} is not available any more (the workers page says so), so the command was not started there.` };
-    this.say(`Copying ${formatCount(files.files.length, "file")} (${formatBytes(files.bytes)}) to ${label}…`);
-    const first = await this.connect();
-    if (first === "lost") return gone;
-    if (first === "cancelled") return { kind: "done", build: () => this.cancelled("copying", name) };
-    const copy = await copyIn({
-      shell: deps.shell,
-      destination: machine.destination,
-      directory,
-      tree,
-      files: files.files,
-      ...this.transferOptions(),
-      stallMs: deps.timing.stallMs,
-      onMoved: (bytes) => {
-        this.say(`Copying ${formatCount(files.files.length, "file")} (${formatBytes(files.bytes)}) to ${label}… ${formatBytes(bytes)} sent`);
-      },
-    });
+    const gone: Step = { kind: "again", machineId: machine.id, rerun: false, away: true, note: `${name} is not available any more (the workers page says so), so the command was not started there.` };
+    let copy: CopyInResult;
+    for (let round = 1; ; round += 1) {
+      const { files } = this;
+      const what = `Copying ${formatCount(files.files.length, "file")} (${formatBytes(files.bytes)}) to ${label}…`;
+      this.say(what);
+      const state = await this.connect();
+      if (state === "lost") return gone;
+      if (state === "cancelled") return { kind: "done", build: () => this.cancelled("copying", name) };
+      copy = await copyIn({
+        shell: deps.shell,
+        destination: machine.destination,
+        directory,
+        tree,
+        files: files.files,
+        ...this.transferOptions(),
+        stallMs: deps.timing.stallMs,
+        onMoved: (bytes) => {
+          this.say(`${what} ${formatBytes(bytes)} sent`);
+        },
+      });
+      if (copy.ok || copy.fault !== "local" || !copy.vanished) break;
+      // Files went away between listing and packing. The list is made again, for what came in their place; a folder that
+      // never stands still (a test's output) must not stop the job, so in the end it runs without them.
+      if (round === COPY_ROUNDS) {
+        if (!copy.rest) break;
+        this.notes.push("Some files went away while the project was copied, so the copy does not have them.");
+        copy = { ok: true, ...copy.rest };
+        break;
+      }
+      const listed = await this.relist();
+      if (this.signal.aborted) return { kind: "done", build: () => this.cancelled("copying", name) };
+      if (!listed.ok) return { kind: "done", build: () => failure(listed.message) };
+      this.files = listed.value;
+      await this.cleanup(machine, directory);
+    }
     if (!copy.ok) {
       if (this.machineGone()) return gone;
       if (copy.fault === "cancelled") return { kind: "done", build: () => this.cancelled("copying", name) };
       if (copy.fault === "local") return { kind: "done", build: () => failure(`The project could not be packed for ${name}: ${copy.message}`) };
-      return { kind: "again", machineId: machine.id, rerun: false, note: `${name} could not take the project: ${describeReason(copy.reason, copy.detail)}.` };
+      return { kind: "again", machineId: machine.id, rerun: false, away: true, note: `${name} could not take the project: ${describeReason(copy.reason, copy.detail)}.` };
     }
     reached();
     this.deps.memory?.countJob(machine.id);
@@ -578,7 +616,7 @@ class JobRun {
     if (execution.kind === "cancelled") return { kind: "done", build: () => this.cancelled("running", name) };
     if (execution.kind === "no_start") {
       if (this.machineGone()) return gone;
-      return { kind: "again", machineId: machine.id, rerun: false, note: `${name} did not start the command: ${describeReason(execution.reason, execution.detail)}.` };
+      return { kind: "again", machineId: machine.id, rerun: false, away: true, note: `${name} did not start the command: ${describeReason(execution.reason, execution.detail)}.` };
     }
     if (execution.kind === "dropped") {
       const saved = sink.hasLog && sink.logPath ? ` Its output until then (${formatCount(sink.lineCount, "line")}) is in ${sink.logPath}.` : "";
@@ -588,6 +626,7 @@ class JobRun {
         machineId: machine.id,
         rerun: true,
         lost: true,
+        away: true,
         note: `${name} went away while the command was running, after ${formatDuration(ranMs)} (${why}), so that run was lost and no result files were copied.${saved} Cody ran the command again from the start.`,
       };
     }
@@ -642,6 +681,7 @@ class JobRun {
         machineId: machine.id,
         rerun: true,
         lost: true,
+        away: true,
         note: `${name} stopped being available while the result files were being copied back (the workers page says so), so that run was lost. Cody ran the command again from the start.`,
       };
     }
@@ -669,9 +709,9 @@ class JobRun {
       const sizes = `${formatCount(dir.files.length, "file")} (${formatBytes(dir.bytes)})`;
       this.say(`Copying ${dir.path}, ${sizes}, to ${machine.label}…`);
       const state = await this.connect();
-      if (state === "lost") return { step: { kind: "again", machineId: machine.id, rerun: false, note: `${name} is not available any more (the workers page says so), so the command was not started there.` } };
+      if (state === "lost") return { step: { kind: "again", machineId: machine.id, rerun: false, away: true, note: `${name} is not available any more (the workers page says so), so the command was not started there.` } };
       if (state === "cancelled") return { step: { kind: "done", build: () => this.cancelled("copying", name) } };
-      const copy = await copyIn({
+      let copy = await copyIn({
         shell: deps.shell,
         destination: machine.destination,
         directory: `${directory}-ext${dir.path}`,
@@ -680,10 +720,14 @@ class JobRun {
         ...this.transferOptions(),
         stallMs: deps.timing.stallMs,
       });
+      if (!copy.ok && copy.fault === "local" && copy.rest) {
+        lines.push(`Some files went away while ${dir.path} was copied, so the copy does not have them.`);
+        copy = { ok: true, ...copy.rest };
+      }
       if (!copy.ok) {
         if (copy.fault === "cancelled") return { step: { kind: "done", build: () => this.cancelled("copying", name) } };
         if (copy.fault === "worker") {
-          return { step: { kind: "again", machineId: machine.id, rerun: false, note: `${name} could not take ${dir.path}, which the project builds from: ${describeReason(copy.reason, copy.detail)}.` } };
+          return { step: { kind: "again", machineId: machine.id, rerun: false, away: true, note: `${name} could not take ${dir.path}, which the project builds from: ${describeReason(copy.reason, copy.detail)}.` } };
         }
         lines.push(`${dir.path}, which the project builds from, could not be packed (${copy.message}), so the job ran without it.`);
         continue;
@@ -756,7 +800,7 @@ class JobRun {
   }
 
   private async runHere(why: string, waitedMs: number): Promise<Step> {
-    const { request, ctx, deps, tree } = this;
+    const { request, deps, tree } = this;
     const sink = this.newSink();
     const runStartedAt = deps.now();
     deps.memory?.countJob("local");
@@ -931,13 +975,14 @@ export async function runWorkerJob(request: JobRequest, ctx: JobContext, deps: J
     if (!tree.ok) return failure(tree.message);
     const results = checkResultPaths(request.results, tree.value.cwdRel);
     if (!results.ok) return failure(results.message);
-    const files = await listTreeFiles(tree.value, request.include, signal);
+    const list = () => listTreeFiles(tree.value, request.include, signal);
+    const files = await list();
     if (signal?.aborted) return failure("Cancelled before the command started.");
     if (!files.ok) return failure(files.message);
     const outside = await findOutsideDirs(tree.value, files.value, signal);
     if (signal?.aborted) return failure("Cancelled before the command started.");
 
-    const run = new JobRun(request, ctx, deps, tree.value, files.value, results.value, outside);
+    const run = new JobRun(request, ctx, deps, tree.value, files.value, list, results.value, outside);
     try {
       const result = await run.run();
       run.close(result);

@@ -56,7 +56,9 @@ export function buildWorkerCheckCommand(
     + 'if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then [ "$d" = "${d%-ext}" ] && n=$((n+1)); '
     + 'elif [ -n "$(find "$d" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then wipe "$d"; fi; done',
     "echo $n",
-    // A job whose directory is gone has ended, however it ended: whatever still runs of it is a leftover.
+    // A job whose directory is gone has ended, however it ended: whatever still runs of it is a leftover. The kernel
+    // marks the mount of a deleted directory, which is how one that wiped its environment is found (MINE_FUNCTION).
+    'for e in $(grep -lsE "/j-[0-9a-z]+-[0-9a-f]+//deleted " /proc/[0-9]*/mountinfo 2>/dev/null); do e=${e#/proc/}; kill -KILL "${e%/mountinfo}" 2>/dev/null; done',
     'grep -aoHs "CODY_JOB_DIR=[^[:cntrl:]]*" /proc/[0-9]*/environ 2>/dev/null | while IFS=: read f v; do [ -d "${v#*=}" ] && continue; f=${f#/proc/}; kill -KILL "${f%/environ}" 2>/dev/null; done',
     // A system disk of its own (docker's images live there, whatever its data folder is): its free space, and docker's
     // leftovers go in the background when it runs short: containers of yesterday, build cache, untagged images.

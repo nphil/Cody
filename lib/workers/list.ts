@@ -25,7 +25,7 @@ export interface WorkerListEntry {
 
 const ON_CALL_WORDS: Record<OnCallState, string> = { asleep: "asleep", waking: "waking", ready: "ready", paused: "in a game", no: "not available" };
 
-/** `online`, `busy 2/2`, `offline: the machine did not answer`, or `not checked yet`; for a machine on call, `on call: asleep` and the like. */
+/** `online`, `busy, 4 jobs running`, `offline: the machine did not answer`, or `not checked yet`; for a machine on call, `on call: asleep` and the like. */
 function stateWords(entry: WorkerListEntry, facts: WorkerFacts | null): string {
   if (entry.onCall && entry.onCall !== "ready") return `on call: ${ON_CALL_WORDS[entry.onCall]}`;
   const words = checkedWords(entry, facts);
@@ -36,7 +36,7 @@ function checkedWords(entry: WorkerListEntry, facts: WorkerFacts | null): string
   const { check, state } = entry;
   if (check === null) return "not checked yet";
   if (!check.ok) return `offline: ${describeReason(check.reason)}`;
-  if (facts && state.jobs >= facts.slots) return `busy ${state.jobs}/${facts.slots}`;
+  if (facts && state.jobs >= facts.slots) return `busy, ${state.jobs} job${state.jobs === 1 ? "" : "s"} running`;
   return state.jobs > 0 ? `online, ${state.jobs} job${state.jobs === 1 ? "" : "s"} running` : "online";
 }
 

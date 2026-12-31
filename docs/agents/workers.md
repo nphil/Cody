@@ -64,7 +64,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   `tools`) the worker takes no new job; below `SYSTEM_PRUNE_KB` (4 GB) the check clears docker's leftovers in the background:
   containers made over 24 h ago that are stopped, build cache unused for an hour, untagged images. Tagged images stay.
 - **Disk.** A worker with less than `MIN_FREE_DISK_MB` (3 GB) plus the job's copy free takes no new job: `busy` while a
-  job runs there (its space comes back), else refused with the free and needed figures. The scheduler re-reads the disk
+  job runs there (its space comes back), else `soon`, because the check that found it has started the tidying. The scheduler re-reads the disk
   by probe at most once a minute (live meters do not carry it). Settings shows the free space on the machine's row
   (a warning when low), and `workerDiskLow` is pushed when the disk stays that full for 45 min (`DISK_LOW_PATIENCE_MS`: it clears itself once
   jobs end), once until the worker has twice the floor free again. `tidy.ts` pushes
@@ -73,7 +73,7 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   Proxmox's 80 GB are full of what jobs keep warm most of the time. The forge's builders on the PC and Proxmox write to those machines too and guard themselves
   (`scripts/runner-room.sh` in the forge repository).
 - **Placement** (`placement.ts`, pure). Eligible = known healthy worker of the requested `arch` with every requested
-  tool, enough disk (above) and a free slot (`running < slots`), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.
+  tool, enough disk (above) and a free slot (`running < slots`, or room beyond them, below), at least 512 MB available, and, when `onlyWhenIdle`, CPU at or under 25%.
   Best = not short of memory, then room for the memory the job will need, then where it is expected to END first, then
   most free cores (idle cores minus a slot's share for each job Cody started in the last 15 s), then fewest
   running jobs, then most free memory, then name. `busy` (would fit once something ends: queue) and `none` (nobody ever
@@ -96,13 +96,19 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   - *Speed is learned from real work*: everything in the ledger that ran on both machines (the middle of the ratios, those
     beyond 20 times left out, 6 times at most). The fixed small task of the worker check (once a week, `<work root>/.speed`) weighs
     as much as 6 of them (`SPEED_PRIOR`). Alone it called the PC 1.2 times as fast as the others; real work says 3.3.
+- **More jobs than slots** (`hasRoomForMore`). `slots` is what a machine takes whatever it does. Up to twice as many
+  (`ROOMY_SLOTS`) go there while 6 cores are idle now AND over the last minute and the job's memory is free beside what the
+  running ones will still take. Emulator tests use half a core each: four of them kept a machine at 12% while others waited
+  10 min for it (2026-12-30). Never on this server's own machine.
 - **Promised memory** (`spareMemoryMB`). Every job Cody has on a worker counts with what it will need at its peak (1 GB when
   unknown), not with what it holds now: two 6 GB builds asked for in one moment never share a 10 GB machine. A job that
   fits nowhere for now, but would once something ends, waits: 4 min for full room, then until that much is free at the
   moment, 25 min at most (`TIGHT_WAIT_MS`, `TIGHT_MAX_WAIT_MS`). One bigger than every machine starts at once where the most is left.
 - **Memory** (`lib/machines/memory.ts` pure, `memory-store.ts` ledger `cody-worker-memory.json` in the agent dir,
   `memory-watch.ts`). Costs no model tokens and nothing while all is well. Each job's peak memory comes back in its exit
-  marker; a command's need (project + command shape) is the biggest of its last 3 runs in 14 days × 1.2; with fewer than 3 the most that kind of work took in the project counts too, and work new to the project is judged by nearly the most (90th percentile) it took anywhere (the same build is small or big by what is cached: two full ones judged by quick ones choked Proxmox for 18 min on 2026-12-27); a job the kernel stopped beside another one counts with what it held itself, not the whole machine, and placement
+  marker: what its processes hold for themselves or share on purpose (`RssAnon` + `RssShmem`), in every session it started. Summing
+  `VmRSS` counted the program files they share once per process: an iPhone app's tests came to 9.3 GB where the kernel counted 4, and
+  Cody kept other jobs waiting for room that was there (a ledger of `version` 1 is read at 0.6 of its figures); a command's need (project + command shape) is the biggest of its last 3 runs in 14 days × 1.2; with fewer than 3 the most that kind of work took in the project counts too, and work new to the project is judged by nearly the most (90th percentile) it took anywhere (the same build is small or big by what is cached: two full ones judged by quick ones choked Proxmox for 18 min on 2026-12-27); a job the kernel stopped beside another one counts with what it held itself, not the whole machine, and placement
   puts the workers where it fits first, after the ones short of memory have been put behind the calm ones. A worker whose kernel killed a job for lack of memory goes behind the others for
   5 min, one short of it (PSI `some avg10` ≥ 10%) for 2 min. A job killed for memory gets its one rerun only on a machine
   with MORE memory (`minCapMB`); with none, it fails and says so. Memory never refuses a job by itself: it only reorders.
@@ -143,7 +149,8 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   of a worker, newest wins: live meter (6 s fresh), ssh probe (cached 15 s, a failure 30 s, dropped when a job ends
   there), Cody's own job count. `local: true` in the request (the agent allowed `fallbackLocal` and this server has the
   arch and tools — `localFits`) means "busy" answers "run here" at once, unless this server's own machine is at 50% CPU or more (then it waits up to 5 min for a worker, `HOST_BUSY_WAIT_MS`); `none` with nothing local fitting is refused
-  with every machine's reason in plain words. `fallbackLocal: false` waits in the queue instead. While this server is short
+  with every machine's reason in plain words. `soon` (the only machines that could take it missed their last check, or their disk is being
+  cleared) is waited for up to `AWAY_WAIT_MS` (10 min), looking every 30 s: 60 jobs of one week were refused for that at once, though `fallbackLocal: false` promises a wait. `fallbackLocal: false` waits in the queue instead. While this server is short
   of memory (85% of its limit), a job that may run here waits up to `LOCAL_WAIT_MS` (60 s) for a worker, then runs here anyway.
   **Local budget** (`LOCAL_JOBS_MAX`, `LOCAL_PRESSURE_WAIT_MS`; pressure from `lib/machines/psi.ts`, injected as `deps.pressure`):
   at most 2 jobs run on this server at once (a local grant is a lease: `release()` on the `local` `Acquired`, called by
@@ -202,9 +209,12 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **The live log.** The whole output grows in `<chat scratch>/workers/<job id>.log` from the first line. The path is told as soon
   as a job goes to the background and with every question, not only in the result.
 - **Nothing outlives its job.** A program that starts its own session (a test's browser, a daemon) escapes the process
-  group: 120 such browsers once kept 4 cores of a worker busy for five days. Every job runs with `CODY_JOB_DIR=<job
-  directory>`; when it ends, `reap` (`REAP_FUNCTION` in `remote.ts`) ends every process that still carries it, and the
-  minute check (`facts.ts`) ends processes whose job directory is gone (what a lost connection left). A mapped job's `/tmp` is
+  group: 120 such browsers once kept 4 cores of a worker busy for five days. When a job ends, `reap` (`remote.ts`) ends
+  every process that is its own by one of three marks (`MINE_FUNCTION`): its directory in the process's `mountinfo` (a mapped
+  job's own mount namespace, which no process can drop), `CODY_JOB_DIR=<job directory>` in its environment, or the job's
+  session. The environment alone is not enough: Chromium writes over it, and 126 processes of finished tests held 7 of
+  Proxmox's 10 GB for two days (2026-12-29 to 31), which killed 22 jobs there. The minute check (`facts.ts`) ends what is
+  left of a job whose directory is gone: the kernel marks that mount `//deleted`. A mapped job's `/tmp` is
   its chat's scratch on the work disk, so what it writes there is cleared with the scratch and never fills the system disk.
 - **`TMPDIR` is the job's own** (`<job>-ext/.t`) and goes with the job. Its path stays short on purpose: Chromium puts a
   socket two folders below it, a socket's path ends at 107 characters, and five too many kept every nested browser test from
@@ -246,9 +256,12 @@ description says so, and the operator's user `RULES.md` carries one line for eve
 - **Drops and reruns** (`run.ts`). A worker that fails BEFORE the command started (unreachable, the copy failed, including one that
   vanishes while the project is being sent: tar here then fails writing to ssh, `onlyDestinationWriteErrors` in `transfer.ts`, while ssh exits non-zero)
   is excluded and the next one is asked for (or this server, per `fallbackLocal`); it never ran, so it costs none of the one re-run. A genuine
-  packing error on this side (an unreadable or vanished file) still fails the job with its reason: no other worker would do better. One that goes away AFTER the start (connection lost, container stopped, no exit
+  packing error on this side (an unreadable file) fails the job with its reason: no other worker would do better. Files that went away between
+  listing and packing (a test tidied up, a branch was merged; 50 jobs of one week failed over them) do not: the list is made
+  and copied again, and from the third time on the job runs without them and says so. One that goes away AFTER the start (connection lost, container stopped, no exit
   marker) loses that run: Cody says so ("that run was lost and no result files were copied"), keeps the lost run's output file,
-  and runs the command again from the start elsewhere (or here). A second loss is a failure, never a third run. The
+  and runs the command again from the start elsewhere (or here). A second loss is a failure, never a third run. When nobody else can take the job, the machine that dropped out is asked once
+  more (`away` in `run.ts`, in a job directory of its own): the only one with docker is mostly back within a minute. The
   job directory is always deleted (a failed delete is reported with its path).
 - **What the agent gets.** Progress while it runs (`progress.ts`: first non-empty line = status "Copying 1,650 files (20 MB) to <label>…",
   "Running on <label> · 12 s", "Waiting for a worker (2 of 3, 8.0 s): <why>"; then the newest 20 output lines; at most twice
@@ -379,7 +392,7 @@ Cody. With no page set up there is no timer, no request and nothing else changes
 ### Long jobs through an engine's tool timeout (`lib/workers/jobs.ts`)
 - Antigravity ends every MCP tool call after 3 minutes (`MCP tool call to server "cody_display" timed out after 3m0s`) and ACP cannot change it; Codex has a default tool timeout too (about 60 s, NOT verified, so not changed).
 - An engine that has such a limit tells the bridge (`CODY_MCP_CALL_LIMIT_SECONDS`; `AGY_MCP_CALL_LIMIT_SECONDS = 180` in `antigravity.ts`). `bin/cody-display-mcp.js` then asks the server to hand back after limit − 30 s (`yieldSeconds` in the body of `/api/internal/workers`). The job keeps running on its worker; the answer says "still running" with a job id and the engine calls `wait_for_worker_job {jobId, cancel?}` to keep waiting or stop it. The tool is offered only to such engines (definition: `lib/workers/definition.ts`, same drift test).
-- `WorkerJobs` keeps the job: an attached call that is cancelled stops it; a job nobody waits for is stopped after 15 min; a finished result is kept 30 min; at most 8 per chat. With no `yieldSeconds` the route behaves exactly as before (omp, Claude Code).
+- `WorkerJobs` keeps the job: an attached call that is cancelled stops it; a job nobody waits for is stopped after an hour; a result is kept 30 min after the chat read it, 6 h before that; at most 8 per chat RUN at once, and the refusal names them. (Finished ones counted too until 0.115.2: eight short jobs blocked a chat for half an hour.) With no `yieldSeconds` the route behaves exactly as before (omp, Claude Code).
 - Verified against both real workers: Proxmox ran a 200 s job (handback at 150 s, result at 203 s, exit 0) and the Unraid worker a 25 s job with an 8 s handback (4 calls, exit 0).
 - `include` copies only what is named: "copied 1 file (87 MB)" in nphil's failing chat was one APK he listed, not the whole repository.
 

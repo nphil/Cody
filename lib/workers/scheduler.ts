@@ -1,7 +1,7 @@
 import { gigabytes, localSpareMB, localStrain, type LocalMemory } from "../machines/memory";
 import type { WorkerArch } from "../machines/types";
 import type { PageBoard } from "./page-board";
-import { couldTake, describeRefusals, lastResort, needsOnCall, place, wakeTarget } from "./placement";
+import { couldTake, describeRefusals, lastResort, needsOnCall, place, UNKNOWN_NEED_MB, wakeTarget } from "./placement";
 import type { PlacementRequest, ProbeOutcome, Refusal, WorkerCandidate, WorkerLoad, WorkerMachine } from "./types";
 
 /**
@@ -52,12 +52,19 @@ import type { PlacementRequest, ProbeOutcome, Refusal, WorkerCandidate, WorkerLo
  * (a short one {@link SHORT_WAIT_MS}). And it runs one job at a time while it is
  * busy, here and on that worker together: side by side they only slow each other
  * down. The next one waits up to {@link HOST_SHARE_WAIT_MS}, never until refused.
+ *
+ * A machine that missed one check is not gone: 47 jobs of one week were refused
+ * because the only machine with their tools had, most of them minutes before it
+ * answered again. A job only such a machine could take waits
+ * {@link AWAY_WAIT_MS} for it; the look every 30 seconds goes on meanwhile.
  */
 
 /** At most this many jobs wait at once; the next one is told to try later. */
 export const MAX_QUEUE = 16;
 /** A job gives up waiting after this long. */
 export const MAX_WAIT_MS = 30 * 60_000;
+/** A job that only a machine out of reach (or one whose disk is being cleared) could take waits this long for it. */
+export const AWAY_WAIT_MS = 10 * 60_000;
 /** While anything waits, the workers are looked at again this often. */
 export const TICK_MS = 5_000;
 /** A probe answers for this long. */
@@ -81,8 +88,6 @@ export const SHORT_WAIT_MS = 30_000;
 /** While this server's own machine is busy and already runs a job, the next one for it waits at most this long (a short one {@link SHORT_WAIT_MS}). */
 export const HOST_SHARE_WAIT_MS = 10 * 60_000;
 export const SHORT_RUN_MS = 60_000;
-/** Memory a job of unknown size is taken to need, MB. */
-export const UNKNOWN_NEED_MB = 1024;
 /** A job that has waited this long no longer steps back for other chats. */
 export const FAIR_WAIT_MS = 5 * 60_000;
 /** A machine on call that did not come up is not asked again for this long just because it is faster. */
@@ -203,6 +208,8 @@ interface Waiter {
   waiting: boolean;
   /** When it first asked for a machine on call; {@link WAKE_WAIT_MS} from then it stops asking. */
   wakeSince: number | null;
+  /** Since when every machine that could take it is out of reach. */
+  awaySince: number | null;
   settle(result: Acquired): void;
 }
 
@@ -256,6 +263,7 @@ export class WorkerScheduler {
       enqueuedAt: this.deps.clock.now(),
       waiting: false,
       wakeSince: null,
+      awaySince: null,
       settle: (result) => {
         if (settled) return;
         settled = true;
@@ -420,6 +428,7 @@ export class WorkerScheduler {
         ...(request.runMs ? { runMs: request.runMs } : {}),
       };
       const placement = place(candidates, wanted);
+      waiter.awaySince = placement.kind === "soon" ? (waiter.awaySince ?? now) : null;
       if (this.wakeFor(waiter, candidates, wanted, now)) continue;
 
       /** This server's own machine is busy: a job here would slow every chat. */
@@ -468,10 +477,14 @@ export class WorkerScheduler {
           ? `jobs like this one lately needed about ${gigabytes(request.needMB * 1024 * 1024)} GB of memory, and the jobs already on ${later.label} leave less than that for now`
           : other ? `this server is busy, so it waits for a place on ${other.label} first` : (hostTaken ?? "");
       } else {
-        why = placement.kind === "none" ? describeRefusals(placement.refusals) : placement.kind === "busy" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
+        why = placement.kind === "none" ? describeRefusals(placement.refusals) : placement.kind === "busy" || placement.kind === "soon" ? busyReasons(placement.refusals) : "the machine that was chosen has just been removed from the list";
         if (!request.local) {
           if (placement.kind === "none") {
             waiter.settle({ kind: "refused", why, waitedMs });
+            continue;
+          }
+          if (waiter.awaySince !== null && now - waiter.awaySince >= AWAY_WAIT_MS) {
+            waiter.settle({ kind: "refused", why: `${why} (Cody waited ${Math.round(AWAY_WAIT_MS / 60_000)} minutes for that to change)`, waitedMs });
             continue;
           }
         } else {
@@ -642,9 +655,9 @@ export class WorkerScheduler {
   }
 }
 
-/** The busy reasons of a refusal list, for one line of status. */
+/** What a job waits for, of a refusal list, for one line of status. */
 export function busyReasons(refusals: readonly Refusal[]): string {
-  const busy = refusals.filter((refusal) => refusal.kind === "busy");
+  const busy = refusals.filter((refusal) => refusal.kind !== "permanent");
   return describeRefusals(busy.length > 0 ? busy : refusals);
 }
 

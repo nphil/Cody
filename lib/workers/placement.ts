@@ -27,9 +27,14 @@ import type { Placement, PlacementRequest, Refusal, WorkerCandidate } from "./ty
  * the best of them still takes the job, and the answer says why it is a
  * compromise.
  *
- * "Busy" and "none" are different answers: busy means a worker that matches
- * would take the job once something finishes (worth queueing for), none means
- * nobody ever could (wrong architecture, missing tools, down).
+ * A machine's `slots` are what it takes whatever it does. Beyond them it takes
+ * more while it plainly has room ({@link hasRoomForMore}): a test that waits on
+ * an emulator uses half a core, and four of those kept a machine at 12 %.
+ *
+ * "Busy", "soon" and "none" are different answers: busy means a worker that
+ * matches would take the job once something finishes, soon that one would as
+ * soon as it answers again or its disk is cleared (both worth waiting for),
+ * none that nobody ever could (wrong architecture, missing tools).
  */
 
 /** A worker marked `onlyWhenIdle` takes a job only while its CPU is at or under this. */
@@ -47,6 +52,10 @@ export const MIN_FREE_SYSTEM_MB = 1024;
 /** Docker keeps images and containers on the system disk, so a job that asks for `docker` needs more there. */
 export const MIN_FREE_SYSTEM_DOCKER_MB = 2 * 1024;
 
+/** A machine with room takes up to this many times its slots. */
+export const ROOMY_SLOTS = 2;
+/** Memory a job of unknown size is taken to need, MB. */
+export const UNKNOWN_NEED_MB = 1024;
 /** Cores a job is taken to use: with this many free a machine runs it at full speed. */
 export const WANT_CORES = 6;
 /** However busy a machine is, a job there is not expected to take longer than this many times its usual. */
@@ -147,16 +156,31 @@ export function lastResort(candidate: WorkerCandidate): boolean {
   return candidate.sameHost === true && (busyPercent(candidate) ?? 0) >= SAME_HOST_BUSY_PERCENT;
 }
 
+/**
+ * Room for a job beyond the machine's slots: a whole job's worth of idle cores,
+ * now and over the last minute, and memory for it beside what the running jobs
+ * will still take. Never on this server's own machine, where the chats are.
+ */
+function hasRoomForMore(candidate: WorkerCandidate, request: PlacementRequest): boolean {
+  const { facts, load } = candidate;
+  if (!facts || !load || load.cpuPercent === null || load.load1 === null || candidate.sameHost) return false;
+  if (candidate.running >= facts.slots * ROOMY_SLOTS || strained(candidate)) return false;
+  const lastMinute = facts.cpus - load.load1 - candidate.recentLaunches * (facts.cpus / facts.slots);
+  if (Math.min(freeCores(candidate), lastMinute) < WANT_CORES) return false;
+  const spare = spareMemoryMB(candidate);
+  return spare !== null && spare >= (request.needMB || UNKNOWN_NEED_MB);
+}
+
 function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refusal | null {
   const { id, label, facts } = candidate;
   const permanent = (why: string): Refusal => ({ id, label, kind: "permanent", why });
   const busy = (why: string): Refusal => ({ id, label, kind: "busy", why });
+  const soon = (why: string): Refusal => ({ id, label, kind: "soon", why });
 
   if (request.excluded.has(id)) return permanent("it already failed this job");
   if (candidate.closed) return permanent("it is closed on the workers page");
   if (candidate.onCall !== undefined && candidate.onCall !== "ready") return permanent(ON_CALL_REFUSALS[candidate.onCall]);
-  if (!candidate.healthy) return permanent("it did not answer its last check");
-  if (!facts) return permanent("its description (/etc/cody-worker.json) has not been read yet");
+  if (!facts) return permanent(candidate.healthy ? "its description (/etc/cody-worker.json) has not been read yet" : "it did not answer its last check");
   if (request.arch && facts.arch !== request.arch) return permanent(`it is ${facts.arch}, the job needs ${request.arch}`);
   const missing = request.tools.filter((tool) => !facts.tools.includes(tool));
   if (missing.length > 0) return permanent(`it has no ${missing.join(", ")}`);
@@ -164,6 +188,7 @@ function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refu
     const cap = memoryCapMB(candidate);
     if (cap !== null && cap <= request.minCapMB) return permanent(`it has ${megabytes(cap)} of memory, and the job already ran out of memory on a worker with ${megabytes(request.minCapMB)}`);
   }
+  if (!candidate.healthy) return soon("it did not answer its last check");
   const disks = [
     { name: "work", free: candidate.diskFreeMB, need: MIN_FREE_DISK_MB + (request.copyMB ?? 0) },
     { name: "system", free: candidate.systemFreeMB, need: request.tools.includes("docker") ? MIN_FREE_SYSTEM_DOCKER_MB : MIN_FREE_SYSTEM_MB },
@@ -171,10 +196,10 @@ function refusalFor(candidate: WorkerCandidate, request: PlacementRequest): Refu
   for (const { name, free, need } of disks) {
     if (free === undefined || free >= need) continue;
     const why = `its ${name} disk has only ${megabytes(free)} free (a job needs ${megabytes(need)})`;
-    // Running jobs give their space back when they end; with none, only a cleanup by the owner helps.
-    return candidate.running > 0 ? busy(why) : permanent(why);
+    // Running jobs give their space back when they end; with none, the check that found this has started the cleanup (tidy.ts).
+    return candidate.running > 0 ? busy(why) : soon(why);
   }
-  if (candidate.running >= facts.slots) return busy(`all ${facts.slots} of its job slots are in use`);
+  if (candidate.running >= facts.slots && !hasRoomForMore(candidate, request)) return busy(`all ${facts.slots} of its job slots are in use`);
   if (facts.onlyWhenIdle) {
     const percent = busyPercent(candidate);
     if (percent === null) return busy("it only takes jobs while idle and its load could not be read");
@@ -255,7 +280,8 @@ export function place(candidates: readonly WorkerCandidate[], request: Placement
       ...(request.runMs?.(best.id) != null ? { expectedMs: expectedMs(best, request), ...(other ? { next: { label: other.label, expectedMs: expectedMs(other, request) } } : {}) } : {}),
     };
   }
-  return { kind: refusals.some((refusal) => refusal.kind === "busy") ? "busy" : "none", refusals };
+  const some = (kind: Refusal["kind"]) => refusals.some((refusal) => refusal.kind === kind);
+  return { kind: some("busy") ? "busy" : some("soon") ? "soon" : "none", refusals };
 }
 
 /** Could the machine take the job once it is up: nothing about it rules the job out. */
