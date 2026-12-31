@@ -494,10 +494,10 @@ body {
 }
 
 :root {
-  --font-mono: var(--font-noto-mono), 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, 'PingFang SC', 'Microsoft YaHei', monospace;
+  --font-mono: var(--font-noto-mono), var(--font-noto-mono-cyrillic), 'Noto Sans Mono Slices', 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, 'PingFang SC', 'Microsoft YaHei', monospace;
   /* Display serif for headings / session titles / modal titles / empty states.
      Falls back to system serifs if the webfont fails. */
-  --font-serif: var(--font-source-serif), var(--font-noto-serif), Georgia, 'Songti SC', 'SimSun', serif;
+  --font-serif: var(--font-source-serif), 'Source Serif 4 Slices', 'Noto Serif SC Variable', Georgia, 'Songti SC', 'SimSun', serif;
 }
 
 pre, code {

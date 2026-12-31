@@ -1,35 +1,45 @@
 import type { Metadata, Viewport } from "next";
-import { Noto_Sans_Mono, Noto_Serif_SC, Source_Serif_4 } from "next/font/google";
+import localFont from "next/font/local";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth/session";
 import { DEFAULT_DARK_THEME_ID, DEFAULT_THEME_ID, getTheme, isThemeId } from "@/lib/theme-catalog";
 import { LEGACY_STORAGE_KEYS, STORAGE_KEYS } from "@/lib/storage-keys";
 import { themeBootstrapScript } from "@/lib/theme-bootstrap";
 import { chatFontSizeBootstrapScript } from "@/lib/chat-font-size-bootstrap";
+import "@fontsource-variable/noto-serif-sc/wght.css";
+import "./fonts.css";
 import "./globals.css";
 
-const notoSansMono = Noto_Sans_Mono({
-  subsets: ["latin", "cyrillic"],
+// The fonts are files from the @fontsource-variable packages, so a build needs no
+// request to Google. These three faces are preloaded; app/fonts.css and the
+// Noto Serif SC import cover every other slice, fetched only when used. Each face
+// keeps its unicode-range and has no generated Arial fallback, which would sit
+// before those slices in the stack and swallow their glyphs.
+const notoSansMono = localFont({
+  src: "../node_modules/@fontsource-variable/noto-sans-mono/files/noto-sans-mono-latin-wght-normal.woff2",
+  weight: "100 900",
   variable: "--font-noto-mono",
   display: "swap",
+  adjustFontFallback: false,
+  declarations: [{ prop: "unicode-range", value: "U+0, U+D, U+20-7E, U+A0-AC, U+AE-FF, U+131, U+152-153, U+1D5-1D8, U+1DB-1DC, U+1DE-1DF, U+1FA-1FB, U+22A-22D, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-304, U+308-30A, U+323, U+327, U+329, U+1E08-1E09, U+1E2E-1E2F, U+1E4C-1E4F, U+1EA0-1EA1, U+1EA4-1EAD, U+1EB8-1EB9, U+1EBE-1EC7, U+1ECC-1ECD, U+1ED0-1ED9, U+2002, U+2009, U+200B, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+202F, U+2032-2033, U+2039-203A, U+2044, U+2066-2069, U+20AC, U+2122, U+2191, U+2193, U+2212, U+FEFF, U+FFFD" }],
 });
-
+const notoSansMonoCyrillic = localFont({
+  src: "../node_modules/@fontsource-variable/noto-sans-mono/files/noto-sans-mono-cyrillic-wght-normal.woff2",
+  weight: "100 900",
+  variable: "--font-noto-mono-cyrillic",
+  display: "swap",
+  adjustFontFallback: false,
+  declarations: [{ prop: "unicode-range", value: "U+0, U+D, U+20, U+A0, U+301, U+400-45F, U+490-491, U+4B0-4B1, U+2116" }],
+});
 // Display serif pair for the warm-humanistic heading voice: Source Serif 4
-// covers latin, Noto Serif SC covers CJK. Both expose CSS variables consumed
-// by --font-serif in globals.css.
-const sourceSerif = Source_Serif_4({
-  subsets: ["latin"],
+// covers latin, Noto Serif SC covers CJK (both consumed by --font-serif).
+const sourceSerif = localFont({
+  src: "../node_modules/@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-normal.woff2",
+  weight: "200 900",
   variable: "--font-source-serif",
   display: "swap",
-});
-
-const notoSerifSC = Noto_Serif_SC({
-  // CJK glyphs are served via unicode-range slices regardless of subset;
-  // "latin" satisfies next/font's preloading requirement.
-  subsets: ["latin"],
-  weight: ["600", "700"],
-  variable: "--font-noto-serif",
-  display: "swap",
+  adjustFontFallback: false,
+  declarations: [{ prop: "unicode-range", value: "U+20-7E, U+A0-FF, U+131, U+152-153, U+1D5-1D8, U+1DB-1DC, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-304, U+308-309, U+323, U+329, U+1EA0-1EA1, U+1EA4-1EAD, U+1EB8-1EB9, U+1EBE-1EC7, U+1ECC-1ECD, U+1ED0-1ED9, U+2002, U+2009, U+200B, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+202F, U+2032-2033, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215" }],
 });
 const legacyStorageKeys = JSON.stringify(LEGACY_STORAGE_KEYS);
 
@@ -104,7 +114,7 @@ export default async function RootLayout({
       lang="en"
       translate="no"
       data-theme={savedTheme ?? undefined}
-      className={`${notoSansMono.variable} ${sourceSerif.variable} ${notoSerifSC.variable} notranslate${savedMode === "dark" ? " dark" : ""}`}
+      className={`${notoSansMono.variable} ${notoSansMonoCyrillic.variable} ${sourceSerif.variable} notranslate${savedMode === "dark" ? " dark" : ""}`}
       suppressHydrationWarning
     >
       <head>

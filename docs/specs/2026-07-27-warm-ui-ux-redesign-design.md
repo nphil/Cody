@@ -61,7 +61,7 @@ omp-web 是 oh-my-pi 的 Web 界面（Next.js 16 + React 19 + Tailwind CSS 4 + �
 
 ### 3.2 字体与字阶
 
-- 标题（会话标题、弹窗标题、空状态大字、Toast 标题）：`Source Serif 4` + `Noto Serif SC`（Google Fonts，`next/font` 加载，`display: swap`）
+- 标题（会话标题、弹窗标题、空状态大字、Toast 标题）：`Source Serif 4` + `Noto Serif SC`（`@fontsource-variable` 包内的本地字体文件，`display: swap`；构建与运行都不访问 Google）
 - 正文/控件：现有系统无衬线栈不变
 - 代码：`--font-mono` 现状不变
 - 字阶：12 / 13 / 14（正文）/ 16 / 20 / 28px，行高 1.5–1.6
@@ -126,7 +126,7 @@ omp-web 是 oh-my-pi 的 Web 界面（Next.js 16 + React 19 + Tailwind CSS 4 + �
 ## 7. 错误处理与降级
 
 - cmdk 冒烟失败 → 退回自研简单面板，不阻塞主线
-- Google Fonts 加载失败 → `next/font` 自动回退系统衬线（Georgia/宋体系）
+- 字体加载失败 → 回退系统衬线（Georgia/宋体系）
 - motion 动画在 `prefers-reduced-motion` 下全部禁用
 - Base UI 组件样式缺口 → 在 `components/ui/` 内修补，不改库源码语义
 

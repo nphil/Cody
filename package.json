@@ -72,6 +72,9 @@
     "yaml": "^2"
   },
   "devDependencies": {
+    "@fontsource-variable/noto-sans-mono": "^6.0.2",
+    "@fontsource-variable/noto-serif-sc": "^6.0.1",
+    "@fontsource-variable/source-serif-4": "^6.0.3",
     "@lobehub/icons": "^5.6.0",
     "@tailwindcss/postcss": "^4.2.2",
     "@types/http-proxy": "^1.17.17",
