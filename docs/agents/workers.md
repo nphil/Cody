@@ -97,8 +97,11 @@ description says so, and the operator's user `RULES.md` carries one line for eve
     beyond 20 times left out, 6 times at most). The fixed small task of the worker check (once a week, `<work root>/.speed`) weighs
     as much as 6 of them (`SPEED_PRIOR`). Alone it called the PC 1.2 times as fast as the others; real work says 3.3.
 - **More jobs than slots** (`hasRoomForMore`). `slots` is what a machine takes whatever it does. Up to twice as many
-  (`ROOMY_SLOTS`) go there while 6 cores are idle now AND over the last minute and the job's memory is free beside what the
-  running ones will still take. Emulator tests use half a core each: four of them kept a machine at 12% while others waited
+  (`ROOMY_SLOTS`) go there while 6 cores are idle now, its last minute was not a full one and the job's memory is free beside
+  what the running ones will still take. "Full" is the kernel's word (`/proc/pressure`, read by the probe): work waited for a
+  core, or everything for the disks, 15% of the minute or more (`FULL_CPU_WAIT`, `FULL_IO_WAIT`, set from a day of Proxmox's
+  own readings). Not the load average, which only stands in for a kernel that does not say: it counts every process that waits a moment for
+  a disk, and in 37 of 56 minutes with jobs waiting it kept Proxmox closed with 6 to 12 cores idle (2026-12-31). Emulator tests use half a core each: four of them kept a machine at 12% while others waited
   10 min for it (2026-12-30). Never on this server's own machine.
 - **Who pays when a worker's memory is gone.** The job that holds more than was booked for it (`needMB`, 1 GB when unknown):
   its script raises its processes from `oom_score_adj` 500 to 1000 (`OOM_JOB`, `OOM_OVERRUN` in `remote.ts`), and the kernel takes
@@ -170,8 +173,8 @@ description says so, and the operator's user `RULES.md` carries one line for eve
   repository, so `../shared` and the top lockfile are there), else `cwd`. Default file list is
   `git ls-files -co --exclude-standard` (submodules up to 3 deep): `node_modules` and ignored files are NOT copied, so the
   command installs its own dependencies. `include` globs (relative to `cwd`, at most 64) replace the default list; `.git`
-  and `node_modules` are skipped by a glob unless a pattern names them. Over 100,000 files or 1 GiB is refused with a
-  hint to narrow `include`. The system `tar -c --null --no-recursion -T -` writes the archive; the far side runs
+  and `node_modules` are skipped by a glob unless a pattern names them. Over 100,000 files or 2 GiB is refused with a
+  hint to narrow `include` (1 GiB until 0.115.3: a project of 850 MB was refused seven times in an hour as it grew). The system `tar -c --null --no-recursion -T -` writes the archive; the far side runs
   `umask 077 && mkdir -p <job>/<cwd> && tar -xof - -C <job>`. No data for 90 s = a stuck connection.
   `cwd` may sit outside the chat's workspace when it is inside another git repository (not one that contains the home directory), so a helper that works in
   a sibling checkout is not refused.

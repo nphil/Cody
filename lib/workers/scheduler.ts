@@ -73,7 +73,7 @@ export const PROBE_TTL_MS = 15_000;
 export const FAILED_PROBE_TTL_MS = 30_000;
 /** A live meter reading is trusted for this long. */
 export const METER_FRESH_MS = 6_000;
-/** The free disk space (only a probe reads it) is re-read when older than this. */
+/** What only a probe reads (free disk space, how full the last minute was) is re-read when older than this. */
 export const DISK_TTL_MS = 60_000;
 /** A job Cody started this recently is not in any reading yet. */
 export const RECENT_LAUNCH_MS = 15_000;
@@ -231,8 +231,8 @@ interface CachedProbe {
 export class WorkerScheduler {
   private readonly leases = new Map<string, Set<LeaseRecord>>();
   private readonly probes = new Map<string, CachedProbe>();
-  /** When each machine's disk was last asked about, and its free space; outlives the probe cache because meters do not carry it. */
-  private readonly disks = new Map<string, { at: number; diskFreeMB: number | undefined; systemFreeMB: number | undefined }>();
+  /** What each machine's last good probe read that meters do not carry, and when; outlives the probe cache. */
+  private readonly probed = new Map<string, { at: number } & Pick<WorkerLoad, "diskFreeMB" | "systemFreeMB" | "cpuWait" | "ioWait">>();
   private readonly inflight = new Map<string, Promise<void>>();
   private queue: Waiter[] = [];
   private dispatching = false;
@@ -299,7 +299,7 @@ export class WorkerScheduler {
   /** Forget what was read about a machine (its settings changed, or a check just ran). */
   forget(machineId: string): void {
     this.probes.delete(machineId);
-    this.disks.delete(machineId);
+    this.probed.delete(machineId);
   }
 
   // ── Dispatch ───────────────────────────────────────────────────────────────
@@ -360,8 +360,8 @@ export class WorkerScheduler {
     if (this.freshProbe(machine.id, now)) return false;
     const meter = this.deps.meterOf(machine.id);
     // A live meter says the machine is up and how busy it is; its description is already known. Its disk is not in the meter.
-    const disk = this.disks.get(machine.id);
-    return !(meter && now - meter.at <= METER_FRESH_MS && machine.facts && disk && now - disk.at < DISK_TTL_MS);
+    const probed = this.probed.get(machine.id);
+    return !(meter && now - meter.at <= METER_FRESH_MS && machine.facts && probed && now - probed.at < DISK_TTL_MS);
   }
 
   private freshProbe(machineId: string, now: number): ProbeOutcome | null {
@@ -382,7 +382,10 @@ export class WorkerScheduler {
       }
       const at = this.deps.clock.now();
       this.probes.set(machine.id, { at, outcome });
-      if (outcome.ok) this.disks.set(machine.id, { at, diskFreeMB: outcome.load?.diskFreeMB, systemFreeMB: outcome.load?.systemFreeMB });
+      if (outcome.ok) {
+        const { diskFreeMB, systemFreeMB, cpuWait, ioWait } = outcome.load ?? {};
+        this.probed.set(machine.id, { at, diskFreeMB, systemFreeMB, cpuWait, ioWait });
+      }
     })().finally(() => this.inflight.delete(machine.id));
     this.inflight.set(machine.id, task);
     return task;
@@ -602,6 +605,8 @@ export class WorkerScheduler {
         healthy = false;
       }
       if (load && memory) memory.noteLoad(machine, load, now);
+      const probed = this.probed.get(machine.id);
+      if (load && probed && load.cpuWait === undefined) load = { ...load, cpuWait: probed.cpuWait, ioWait: probed.ioWait };
       const cooling = memory?.cooling(machine.id, now) ?? null;
       const ours = [...(this.leases.get(machine.id) ?? [])];
       const onCall = machine.onCall ? (this.deps.page?.onCall(machine.id) ?? "no") : undefined;
@@ -618,8 +623,8 @@ export class WorkerScheduler {
         load,
         ...(cooling ? { cooling } : {}),
         ...(load?.bootId && local?.bootId === load.bootId ? { sameHost: true } : {}),
-        diskFreeMB: this.disks.get(machine.id)?.diskFreeMB,
-        systemFreeMB: this.disks.get(machine.id)?.systemFreeMB,
+        diskFreeMB: probed?.diskFreeMB,
+        systemFreeMB: probed?.systemFreeMB,
         ...(onCall ? { onCall } : {}),
         ...(this.deps.page?.isClosed(machine.id) ? { closed: true } : {}),
       };

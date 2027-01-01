@@ -488,7 +488,12 @@ After the page was away (hidden >= 5 s, offline, bfcache restore, OS resume, clo
   what still runs as the status line `Still running`, looks every 5 s, and
   gives the agent a turn (an `async-result` message with the job's id, outcome
   and `proc://` address) when one ends. Not for a turn the person stopped, a
-  cancelled job or a helper. The line is also the signal: `hasLeftJobs()` is
+  cancelled job or a helper. Cody's own cancel is no Stop: when a reply asks
+  the person something while to-dos are open, omp reminds the agent of them and
+  Cody aborts that turn, which omp reports as "Interrupted by user" too (an
+  empty turn right after a `developer` message). Until 0.115.3 such a chat was
+  closed with its job. After any abort omp starts no turn for an `aside`, so the
+  news goes to an idle agent without `deliverAs`. The line is also the signal: `hasLeftJobs()` is
   true while it stands, and nothing Cody does on its own account (idle disposal,
   settings save, routing or time zone restart, bringing a project folder up to
   date) may touch such an engine. A person's choice still does: delete, engine

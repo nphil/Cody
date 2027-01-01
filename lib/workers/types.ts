@@ -18,6 +18,10 @@ export interface WorkerLoad {
   cpuPercent: number | null;
   /** One-minute load average. */
   load1: number | null;
+  /** PSI `some avg60` of the machine's processor, percent: how much of the last minute something waited for a core (ssh probe only). */
+  cpuWait?: number;
+  /** PSI `full avg60` of its disks, percent: how much of the last minute nothing could go on for waiting on them (ssh probe only). */
+  ioWait?: number;
   /** Memory the kernel says is available, MB; null when unknown. */
   memAvailMB: number | null;
   /** Epoch ms of the reading. */

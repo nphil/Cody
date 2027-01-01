@@ -32,7 +32,8 @@ const MIB = 1024 * 1024;
  *   and it ends processes of jobs whose directory is already gone);
  *   `@MEM` the machine's boot id and its control group's memory (in use,
  *   limit, droppable cache, out-of-memory kills so far, how much of the
- *   last ten seconds something waited on memory) and how fast its processor is, each line empty when the
+ *   last ten seconds something waited on memory), how much of the last minute work waited for its
+ *   processor and its disks, and how fast its processor is, each line empty when the
  *   machine does not have it; `@LOAD` two meter frames in the exact shape
  *   `ssh.ts` prints; `@END`. An answer without `@MEM` (an older check) is
  *   still read.
@@ -75,6 +76,8 @@ export function buildWorkerCheckCommand(
     'grep -E "^inactive_file " $g/memory.stat 2>/dev/null',
     'grep -E "^oom_kill " $g/memory.events 2>/dev/null',
     '[ -r $g/memory.pressure ] && read x y z < $g/memory.pressure && echo "psi ${y#avg10=}"',
+    '[ -r /proc/pressure/cpu ] && read x y z r < /proc/pressure/cpu && echo "cpuwait ${z#avg60=}"',
+    'grep "^full " /proc/pressure/io 2>/dev/null | { read x y z r && echo "iowait ${z#avg60=}"; }',
     // How fast its processor is: the best of three runs of a fixed small task, in processor time, so that a busy machine measures the same. Once a week.
     'S=$R/.speed; [ -n "$(find "$S" -mmin -10080 2>/dev/null)" ] || for i in 1 2 3; do ( seq 1 1500000 | gzip -9 >/dev/null; times ) | tail -n 1 | cut -d" " -f1; done | sort | head -n 1 > "$S" 2>/dev/null',
     'echo "speed $(cat "$S" 2>/dev/null)"',
@@ -147,7 +150,9 @@ export function memoryFromProbe(lines: readonly string[], memTotalBytes: number 
   if (total !== null) memory.diskTotalMB = Math.floor(total / 1024);
   const system = whole(value("system"));
   if (system !== null) memory.systemFreeMB = Math.floor(system / 1024);
-  if (/^\d+(?:\.\d+)?$/.test(psi)) memory.pressure = Number(psi);
+  const percent = (text: string) => (/^\d+(?:\.\d+)?$/.test(text) ? Number(text) : undefined);
+  const waits = { pressure: percent(psi), cpuWait: percent(value("cpuwait")), ioWait: percent(value("iowait")) };
+  for (const [name, share] of Object.entries(waits)) if (share !== undefined) memory[name as keyof typeof waits] = share;
   const speed = /^0m(\d+(?:\.\d+)?)s$/.exec(value("speed"));
   if (speed && Number(speed[1]) > 0) memory.speedMs = Math.round(Number(speed[1]) * 1000);
   return memory;

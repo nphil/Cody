@@ -54,6 +54,13 @@ export const MIN_FREE_SYSTEM_DOCKER_MB = 2 * 1024;
 
 /** A machine with room takes up to this many times its slots. */
 export const ROOMY_SLOTS = 2;
+/**
+ * From these shares of the last minute on (percent) a machine has no room beyond its slots: work waited for a core, or
+ * everything for the disks. From a day of Proxmox's readings (2026-12-31): with 6 to 8 cores free 9 minutes of 10 stayed
+ * under 15 % on the first, with fewer than 2 free 9 of 10 were over it; 95 % of all minutes were under 11 % on the second.
+ */
+export const FULL_CPU_WAIT = 15;
+export const FULL_IO_WAIT = 15;
 /** Memory a job of unknown size is taken to need, MB. */
 export const UNKNOWN_NEED_MB = 1024;
 /** Cores a job is taken to use: with this many free a machine runs it at full speed. */
@@ -157,16 +164,28 @@ export function lastResort(candidate: WorkerCandidate): boolean {
 }
 
 /**
- * Room for a job beyond the machine's slots: a whole job's worth of idle cores,
- * now and over the last minute, and memory for it beside what the running jobs
- * will still take. Never on this server's own machine, where the chats are.
+ * Whether the machine's last minute was a full one (a quiet second in it is no
+ * room). The kernel says how much work waited; the load average only stands in
+ * where it does not, because that also counts every process that waits for a
+ * moment on a disk: it kept a machine with 10 idle cores closed for half an hour.
+ */
+function hadFullMinute({ facts, load, recentLaunches }: WorkerCandidate): boolean {
+  if (!facts || !load) return true;
+  if (load.cpuWait !== undefined && load.ioWait !== undefined) return load.cpuWait >= FULL_CPU_WAIT || load.ioWait >= FULL_IO_WAIT;
+  return load.load1 === null || facts.cpus - load.load1 - recentLaunches * (facts.cpus / facts.slots) < WANT_CORES;
+}
+
+/**
+ * Room for a job beyond the machine's slots: a whole job's worth of idle cores
+ * now, a last minute that was not full, and memory for it beside what the
+ * running jobs will still take. Never on this server's own machine, where the
+ * chats are.
  */
 function hasRoomForMore(candidate: WorkerCandidate, request: PlacementRequest): boolean {
   const { facts, load } = candidate;
-  if (!facts || !load || load.cpuPercent === null || load.load1 === null || candidate.sameHost) return false;
+  if (!facts || !load || load.cpuPercent === null || candidate.sameHost) return false;
   if (candidate.running >= facts.slots * ROOMY_SLOTS || strained(candidate)) return false;
-  const lastMinute = facts.cpus - load.load1 - candidate.recentLaunches * (facts.cpus / facts.slots);
-  if (Math.min(freeCores(candidate), lastMinute) < WANT_CORES) return false;
+  if (freeCores(candidate) < WANT_CORES || hadFullMinute(candidate)) return false;
   const spare = spareMemoryMB(candidate);
   return spare !== null && spare >= (request.needMB || UNKNOWN_NEED_MB);
 }

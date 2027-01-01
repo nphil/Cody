@@ -16,7 +16,9 @@ import * as path from "node:path";
 
 /** A copy this big is almost certainly a mistake (an unignored build directory); the agent narrows it with `include`. */
 export const MAX_COPY_FILES = 100_000;
-export const MAX_COPY_BYTES = 1024 * 1024 * 1024;
+export const MAX_COPY_BYTES = 2 * 1024 * 1024 * 1024;
+/** A repository beside the project goes whole only while everything together stays under this; past it only what the build needs of it. */
+export const MAX_WHOLE_BYTES = 1024 * 1024 * 1024;
 /** A walk that visits this many directory entries has run away (a huge tree under a glob like `**`). */
 const MAX_WALK_ENTRIES = 1_000_000;
 const MAX_PATTERNS = 64;
@@ -574,7 +576,7 @@ function outermost(dirs: readonly string[]): string[] {
 }
 
 /** The files (absolute) under the directory each is in, with their sizes, when they fit in one copy with the project's own; otherwise which limit they pass. */
-async function sizeUnits(units: readonly string[], absolute: readonly string[], list: FileList): Promise<{ ok: true; dirs: OutsideDir[] } | { ok: false; over: "files" | "bytes" }> {
+async function sizeUnits(units: readonly string[], absolute: readonly string[], list: FileList, maxBytes: number): Promise<{ ok: true; dirs: OutsideDir[] } | { ok: false; over: "files" | "bytes" }> {
   const grouped = new Map(units.map((unit) => [unit, new Set<string>()]));
   for (const file of absolute) {
     const unit = units.find((candidate) => isInside(candidate, file));
@@ -591,7 +593,7 @@ async function sizeUnits(units: readonly string[], absolute: readonly string[], 
     bytes += sized.bytes;
     dirs.push({ path: unit, files: sized.files, bytes: sized.bytes });
   }
-  return bytes > MAX_COPY_BYTES ? { ok: false, over: "bytes" } : { ok: true, dirs };
+  return bytes > maxBytes ? { ok: false, over: "bytes" } : { ok: true, dirs };
 }
 
 /** The ones that are files or links, with their size. */
@@ -666,7 +668,7 @@ export async function findOutsideDirs(tree: Tree, list: FileList, signal?: Abort
     if (top) needed.push(path.join(top, "Cargo.toml"));
   }
   let units = outermost([...crates].map(([crate, top]) => top ?? crate));
-  const least = await sizeUnits(units, needed, list);
+  const least = await sizeUnits(units, needed, list, MAX_COPY_BYTES);
   if (!least.ok) {
     const shown = [...crates.keys()];
     const names = shown.length > 3 ? `${shown.slice(0, 3).join(", ")} and ${shown.length - 3} more crates` : shown.join(", ");
@@ -690,7 +692,7 @@ export async function findOutsideDirs(tree: Tree, list: FileList, signal?: Abort
     if (listed === null) continue;
     const grown = outermost([...units, unit]);
     const more = [...files, ...listed.map((file) => path.join(unit, file))];
-    const sized = await sizeUnits(grown, more, list);
+    const sized = await sizeUnits(grown, more, list, MAX_WHOLE_BYTES);
     if (!sized.ok) continue;
     units = grown;
     files = more;

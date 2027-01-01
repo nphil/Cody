@@ -54,7 +54,7 @@ interface OmpApi {
   on(event: "agent_start" | "session_switch" | "session_shutdown", handler: () => void): void;
   sendMessage(
     message: { customType: string; content: string; display: boolean; attribution: "agent"; details: unknown },
-    options: { triggerTurn: boolean; deliverAs: "aside" },
+    options: { triggerTurn: boolean; deliverAs?: "aside" },
   ): void;
 }
 
@@ -106,10 +106,24 @@ export function stillNeededMessage(running: Job[], afterMs: number): string {
   ].join("\n");
 }
 
-/** The person pressed Stop: what they stopped is not started again by a job that was part of it. */
+interface Message {
+  role?: unknown;
+  stopReason?: unknown;
+  content?: unknown;
+}
+
+/**
+ * The person pressed Stop: what they stopped is not started again by a job that was part of it. Not so an empty turn
+ * right after omp's reminder of open to-dos: Cody cancels that one itself when the reply asked the person something
+ * (`todo_reminder` in lib/rpc-manager.ts), and omp reports both the same way.
+ */
 function wasStopped(messages: unknown[] | undefined): boolean {
-  const last = messages?.findLast((message) => (message as { role?: unknown } | null)?.role === "assistant");
-  return (last as { stopReason?: unknown } | undefined)?.stopReason === "aborted";
+  const all = (messages ?? []) as (Message | null)[];
+  const at = all.findLastIndex((message) => message?.role === "assistant");
+  const last = all[at];
+  if (last?.stopReason !== "aborted") return false;
+  const empty = Array.isArray(last.content) && last.content.length === 0;
+  return !(empty && all[at - 1]?.role === "developer");
 }
 
 export default function codyLeftJobs(pi: OmpApi, timing: LeftJobsTiming = TIMING): void {
@@ -130,7 +144,11 @@ export default function codyLeftJobs(pi: OmpApi, timing: LeftJobsTiming = TIMING
     watch = null;
   };
 
-  const tell = (content: string, jobs: Job[]) => {
+  /**
+   * To an idle agent it goes the plain way: an aside starts no turn after a cancelled one, Cody's own cancel included, and
+   * the chat would never hear of it. To one that just began to work it goes as an aside, which interrupts nothing.
+   */
+  const tell = (content: string, jobs: Job[], working = false) => {
     // omp's own kind of message for a job's result, so the chat folds it like every other one.
     pi.sendMessage({
       customType: "async-result",
@@ -147,11 +165,11 @@ export default function codyLeftJobs(pi: OmpApi, timing: LeftJobsTiming = TIMING
           ...(job.startTime && job.endTime ? { durationMs: job.endTime - job.startTime } : {}),
         })),
       },
-    }, { triggerTurn: true, deliverAs: "aside" });
+    }, { triggerTurn: true, ...(working ? { deliverAs: "aside" as const } : {}) });
   };
 
   /** Take the jobs that ended off the watch and tell the agent. One that was cancelled ended because somebody wanted it to. */
-  const look = (seen: Watch) => {
+  const look = (seen: Watch, working = false) => {
     const snapshot = seen.ctx.getAsyncJobSnapshot?.();
     if (!snapshot) return;
     const running = new Set(snapshot.running.map((job) => job.id));
@@ -162,7 +180,7 @@ export default function codyLeftJobs(pi: OmpApi, timing: LeftJobsTiming = TIMING
       const over = snapshot.recent.find((item) => item.id === id) ?? { ...job, status: undefined };
       if (over.status !== "cancelled") ended.push(over);
     }
-    if (ended.length > 0) tell(endedMessage(ended, [...seen.jobs.values()]), ended);
+    if (ended.length > 0) tell(endedMessage(ended, [...seen.jobs.values()]), ended, working);
   };
 
   const tick = () => {
@@ -195,7 +213,7 @@ export default function codyLeftJobs(pi: OmpApi, timing: LeftJobsTiming = TIMING
 
   // While the agent works omp itself tells it what ends. What ended since the last look, it would not.
   pi.on("agent_start", () => {
-    if (watch) look(watch);
+    if (watch) look(watch, true);
     drop();
   });
   pi.on("session_switch", drop);
