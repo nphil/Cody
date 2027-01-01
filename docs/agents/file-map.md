@@ -1055,7 +1055,7 @@ lib/memory/          shared long-term memory (Mnemopi) for non-omp engines: Bun 
 lib/model-plan/      the model-roles planner (reads omp's live registry, writes config.yml)
 lib/model-presets/   per-conversation role overlays and the web-researched preset planner
 lib/model-switch/    the switch_model tool: resolve a model by name and apply it to a chat
-lib/notifications/   push notifications, quota watch, answer buttons with signed single-use tokens
+lib/notifications/   push notifications, quota watch, answer buttons with signed single-use tokens, agent-notice.ts (the notify tool), describe.ts (a chat's name)
 lib/on-demand-mcp/   registry and mounting of "load on demand" MCP servers (load_tools)
 lib/openrouter/      OpenRouter account, keys and provider list
 lib/plan-keeper/     the live plan keeper: a small model proposes finished tasks, evidence.ts decides

@@ -76,6 +76,19 @@ edits them; `app/api/notifications/{route,test,presence,action}`.
   into its chat, or gave up and why ("Open the chat to retry or cancel it").
   Never fired for a Send now the person pressed themselves — they are looking.
   The preview is the person's own words, clipped to a line.
+- **Messages from the agent** (`agent-notice.ts`, the `notify` host tool): the
+  `agentNote` kind (progress group, on by default, priority 4) lets a chat tell
+  its owner something in the middle of a run, such as "Ready to test". It is the
+  ONE way for a chat to reach the topic: no chat is given the topic, address or
+  token. `BrowserHostCalls.notify` serves omp chats and every ACP engine alike,
+  with or without a page; an attached page is handed it as well, and its answer
+  is not waited for. The title is the agent's own, then the chat's name; a tap
+  opens the chat. The answer to the agent is the truth about the phone
+  (`sendNotificationAndReport` waits for ntfy's answer): sent, refused, switched
+  off, not set up, or not sent because the person is looking at this chat. At
+  most 6 an hour from one chat (`MAX_NOTICES_PER_HOUR`, only what went out
+  counts). A Side Bar chat has only its page; helpers have no host tools. Proof,
+  also with the real omp: `agent-notice.test.mjs`.
 - **Engine crash alerts.** When a chat's engine exits without anyone asking (not
   Stop, close, a settings/routing restart, idle dispose or server shutdown),
   `AgentSessionWrapper.handleProcessExit` (lib/rpc-manager.ts) and an ACP

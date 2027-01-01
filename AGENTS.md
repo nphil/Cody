@@ -203,7 +203,7 @@ lib/
   time-zone.ts  pure zone rules: resolveTimeZone, formatLocalTime, describeLocalNow
   time-zone-prefs.ts  server only: stored zones, zoneForMessage, ownerTimeZone
   tool-time.ts  formatToolTime(): how host tools write a time
-  notifications/  ntfy push; catalog.ts browser-safe, server only: store.ts, recipients.ts, presence.ts, observer.ts, compose.ts, dispatch.ts, ntfy.ts, tokens.ts, answer.ts, quota-watch.ts
+  notifications/  ntfy push; catalog.ts browser-safe, server only: store.ts, recipients.ts, presence.ts, observer.ts, compose.ts, dispatch.ts, ntfy.ts, tokens.ts, answer.ts, quota-watch.ts, describe.ts, agent-notice.ts (the `notify` tool)
   device-time-zone.ts  browser: deviceTimeZoneField()
   daily-limit/  daily time limit; pure: active-time.ts, ledger.ts, state.ts, view.ts; store.ts server only
   draft-store.ts  composer drafts: memory plus sessionStorage text
@@ -664,6 +664,7 @@ Details: docs/agents/session-runtime.md
 - Answer buttons post a signed token to PUBLIC `/api/notifications/action`; one request/answer/recipient, once; route rebuilds the command from the pending request, never the token.
 - A button can only grant ONCE: `toolApprovalSelect` offers only once/deny rows, `cleanUiAnswer` re-checks; never session-wide or ACP `*_always`; a "Dangerously …" dialog (`isLastingGrantSelect`) gets none.
 - `observeEvents` is NOT a listener — a permanent listener keeps children alive and hangs host tools.
+- `notify` (every main chat, any engine) pushes to the chat owner's topic, page or no page, at most 6 an hour (`agent-notice.ts`), and tells the agent the truth; never give a chat the topic or token.
 - Traps: no `@/` imports (bare jiti); state on `globalThis`; ntfy calls fire-and-forget, 10 s timeout, never follow redirects.
 Details: docs/agents/notifications.md
 

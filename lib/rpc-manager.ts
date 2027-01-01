@@ -1325,7 +1325,11 @@ export class AgentSessionWrapper {
   private hostToolNames: Set<string> = new Set(BROWSER_HOST_TOOLS.map((tool) => tool.name));
   private hostTools: Array<Record<string, unknown>> = BROWSER_HOST_TOOLS.map((tool) => ({ ...tool }));
   /** host_tool_call ids awaiting a host_tool_result from the browser (lib/browser-host-calls.ts). */
-  private browserCalls = new BrowserHostCalls({ hasViewer: () => this.listeners.length > 0, emit: (event) => this.emit(event) });
+  private browserCalls: BrowserHostCalls = new BrowserHostCalls({
+    hasViewer: () => this.listeners.length > 0,
+    emit: (event) => this.emit(event),
+    chat: () => (this.engine.kind === "sidebar" ? null : this),
+  });
   /** URI schemes the web UI registered via set_host_uri_schemes (seeded like hostTools). */
   private hostUriSchemes: Map<string, { writable?: boolean }> = new Map(BROWSER_HOST_URI_SCHEMES.map((entry) => [entry.scheme, { writable: entry.writable === true }]));
   private hostUriSchemeEntries: Array<Record<string, unknown>> = BROWSER_HOST_URI_SCHEMES.map((entry) => ({ ...entry }));
@@ -2388,6 +2392,13 @@ export class AgentSessionWrapper {
         // Server-implemented tools settle right here, browser or no browser.
         if (id && SERVER_HOST_TOOL_NAMES.has(toolName)) {
           void this.handleServerHostTool(id, toolName, event);
+          return;
+        }
+        // Push to the owner's phone, page or no page; the page is handed it too.
+        if (id && toolName === "notify" && this.hostToolNames.has(toolName)) {
+          void this.browserCalls.notify(event.arguments).then(({ content, isError }) => {
+            this.sendHostToolResult({ type: "host_tool_result", id, result: { content }, ...(isError ? { isError } : {}) });
+          });
           return;
         }
         // Route REGISTERED host tools to an attached UI (the browser answers

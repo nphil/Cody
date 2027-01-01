@@ -31,7 +31,7 @@ export const BROWSER_HOST_TOOLS: readonly HostToolDefinition[] = [
   },
   {
     name: "notify",
-    description: "Show a browser notification to the user.",
+    description: "Notify the user on their phone (push, if set up in Settings) and in an open Cody page. Use it for what they wait for, e.g. a build ready to test, also in the middle of a run; not for ordinary progress. The end of a turn already notifies them. The result says whether it arrived.",
     parameters: {
       type: "object",
       properties: {

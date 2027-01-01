@@ -13,6 +13,7 @@ export const NOTIFICATION_EVENT_IDS = [
   "approval",
   "question",
   "waiting",
+  "agentNote",
   "finished",
   "subagent",
   "scheduled",
@@ -73,6 +74,15 @@ export const NOTIFICATION_EVENTS: readonly NotificationEventSpec[] = [
     scope: "session",
     defaultEnabled: true,
     defaultPriority: 3,
+  },
+  {
+    id: "agentNote",
+    group: "progress",
+    label: "Messages from the agent",
+    description: "The agent has something you are waiting for, such as a build that is ready to test. At most six an hour from one chat.",
+    scope: "session",
+    defaultEnabled: true,
+    defaultPriority: 4,
   },
   {
     id: "finished",

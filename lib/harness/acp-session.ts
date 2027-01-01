@@ -607,7 +607,7 @@ export class AcpEngineSession implements EngineSession {
   /** Server-side observers (lib/notifications). A set of its own, never `listeners`: an observer is not a viewer. */
   private observers = new Set<(event: EngineEvent) => void>();
   /** Calls the agent made to Cody's browser window through the MCP bridge (open_url, notify, open_file). */
-  private readonly browserCalls = new BrowserHostCalls({ hasViewer: () => this.listeners.length > 0, emit: (event) => this.emit(event) });
+  private readonly browserCalls = new BrowserHostCalls({ hasViewer: () => this.listeners.length > 0, emit: (event) => this.emit(event), chat: () => this });
   private messages: AcpMessage[] = [];
   /** Collects the history a `session/load` replays; null outside a load. */
   private replay: AcpHistoryBuilder | null = null;
@@ -971,7 +971,7 @@ export class AcpEngineSession implements EngineSession {
   /**
    * The agent asks Cody's browser window to do something only a page can (the
    * roster in lib/browser-host-tools.ts), through the MCP bridge. Refused at
-   * once when no page is attached. Not a prompt: it puts nothing into the chat.
+   * once when no page is attached, except `notify`, which also pushes to the owner's phone. Not a prompt: it puts nothing into the chat.
    */
   callBrowserTool(name: string, args: unknown, signal?: AbortSignal): Promise<BrowserToolResult> {
     return this.browserCalls.request(name, args, signal);

@@ -1,7 +1,7 @@
 // The one place a call to Cody's browser window waits for its answer.
 //
-// `open_url`, `notify` and `open_file` (lib/browser-host-tools.ts) are things
-// only the page can do. An agent asks for one, the chat's event stream carries a
+// `open_url` and `open_file` (lib/browser-host-tools.ts) are things only the
+// page can do; `notify` also reaches the owner's phone, page or no page. An agent asks for one, the chat's event stream carries a
 // `host_tool_call` frame to the attached page, and the page answers with a
 // `host_tool_result` command. omp asks through its RPC child; every ACP engine
 // asks through the MCP bridge (bin/cody-display-mcp.js, route
@@ -14,6 +14,7 @@
 // chat its prompt cache). A call made while nobody is attached is refused here.
 import { randomUUID } from "node:crypto";
 import type { EngineEvent } from "./harness/types";
+import type { ObservedSession } from "./notifications/describe";
 import { isRecord } from "./type-guards";
 
 /** What a browser tool call answers, in the shape an MCP tool result has. */
@@ -35,6 +36,8 @@ export interface BrowserHostCallsHost {
   hasViewer(): boolean;
   /** Put a frame on the chat's event stream, for the attached page. */
   emit(event: EngineEvent): void;
+  /** The chat whose owner `notify` reaches by push; null for a Side Bar chat, which has only its page. */
+  chat(): ObservedSession | null;
 }
 
 type Settle = (frame: BrowserHostResultFrame) => void;
@@ -80,6 +83,7 @@ export class BrowserHostCalls {
    * call) takes the call back from the page.
    */
   request(toolName: string, args: unknown, signal?: AbortSignal): Promise<BrowserToolResult> {
+    if (toolName === "notify") return this.notify(args);
     if (!this.host.hasViewer()) return Promise.resolve({ content: [{ type: "text", text: noBrowserWindowText(toolName) }], isError: true });
     const id = `browser-${randomUUID()}`;
     const { promise, resolve } = Promise.withResolvers<BrowserToolResult>();
@@ -96,6 +100,26 @@ export class BrowserHostCalls {
     );
     if (signal?.aborted) onAbort();
     return promise;
+  }
+
+  /**
+   * `notify` needs no page: the server pushes it to the chat's owner, and an
+   * attached page is handed it as well. The page's answer is not waited for (it
+   * cannot tell whether the browser showed anything); its frame has an id of its
+   * own, so that answer can never settle the engine's call a second time.
+   */
+  async notify(args: unknown): Promise<BrowserToolResult> {
+    const shown = this.host.hasViewer();
+    if (shown) {
+      const id = `browser-${randomUUID()}`;
+      this.dispatch({ type: "host_tool_call", id, toolCallId: id, toolName: "notify", arguments: isRecord(args) ? args : {} }, () => {});
+    }
+    const chat = this.host.chat();
+    if (!chat) return { content: [{ type: "text", text: shown ? "Handed to the open Cody page." : noBrowserWindowText("notify") }], ...(shown ? {} : { isError: true }) };
+    // Loaded when needed: the engines import this file, and the notification modules reach back to them.
+    const { sendAgentNotice } = await import("./notifications/agent-notice");
+    const { text, isError } = await sendAgentNotice(chat, args, shown);
+    return { content: [{ type: "text", text }], ...(isError ? { isError } : {}) };
   }
 
   /** The page's answer. False when no such call is waiting (it was cancelled or already answered). */

@@ -1,11 +1,8 @@
 import { describeEngineError } from "../error-text";
 import { engineCrashSentence, readEngineCrashNotice } from "../engine-crash";
 import type { EngineEvent, EngineSession } from "../harness/types";
-import { getEngineSession } from "../harness/engine-sessions";
 import { readPermissionOptions } from "../permission-request";
 import { assistantReplyText, replyAsksUser } from "../reply-question";
-import { readSessionHeader } from "../session-reader";
-import { displaySessionTitle } from "../session-title";
 import { asString, isRecord } from "../type-guards";
 import {
   answerOfferForPermission,
@@ -13,7 +10,6 @@ import {
   buildBody,
   buildTitle,
   clipChars,
-  projectTag,
   questionExcerpt,
   replyExcerpt,
   singleLine,
@@ -21,6 +17,7 @@ import {
   summarizeUiRequest,
 } from "./compose";
 import type { NotificationEventId } from "./catalog";
+import { describeSession, type ObservedSession } from "./describe";
 import { sendNotification, type NotificationDraft, type SentNotification } from "./dispatch";
 import { noteTerminalTurn } from "./quota-watch";
 
@@ -43,13 +40,6 @@ import { noteTerminalTurn } from "./quota-watch";
  * per-prompt time line are all consumed before a session emits anything.
  */
 
-/** What the observer needs to know about a session; read afresh each time, since ids change on fork and move. */
-export interface ObservedSession {
-  readonly sessionId: string;
-  readonly sessionFile: string;
-  readonly cwd: string;
-}
-
 export interface ObserverDeps {
   now: () => number;
   send: (draft: NotificationDraft) => SentNotification | null;
@@ -69,24 +59,6 @@ export const FALLBACK_COALESCE_MS = 2 * 60 * 1000;
 /** More than this many unanswered requests in one chat is a runaway; the oldest notification is taken down. */
 const MAX_PENDING_PER_SESSION = 50;
 const MAX_REMEMBERED_SUBAGENTS = 64;
-const UNTITLED = "Untitled chat";
-
-/**
- * The chat's name: the live title, the file's, the engine index's — and for a
- * chat so new it has not been named yet (the namer runs after the first reply),
- * the opening words of the first message, so the notification still says
- * WHICH chat rather than "Untitled chat".
- */
-function describeSession(session: ObservedSession, liveTitle: string | null, firstPrompt: string | null): { chatTitle: string; project: string | null } {
-  let chatTitle = displaySessionTitle(liveTitle ?? undefined) ?? null;
-  try {
-    if (!chatTitle && session.sessionFile) chatTitle = displaySessionTitle(readSessionHeader(session.sessionFile)?.title) ?? null;
-    if (!chatTitle) chatTitle = displaySessionTitle(getEngineSession(session.sessionId)?.title) ?? null;
-  } catch {
-    // A title is a nicety; a notification without one is still a notification.
-  }
-  return { chatTitle: chatTitle ?? firstPrompt ?? UNTITLED, project: projectTag(session.cwd) };
-}
 
 const DEFAULT_DEPS: ObserverDeps = {
   now: Date.now,

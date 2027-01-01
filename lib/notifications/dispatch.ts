@@ -47,8 +47,8 @@ interface Delivery {
   recipientKey: string;
   target: NtfyTarget;
   sequenceId: string | null;
-  /** Settles when the publish has (never rejects). */
-  done: Promise<void>;
+  /** Settles when the publish has: whether ntfy took it (never rejects). */
+  done: Promise<boolean>;
 }
 
 const LOG_INTERVAL_MS = 60_000;
@@ -136,8 +136,47 @@ function deliver(recipient: NotificationRecipient, draft: NotificationDraft, now
   };
   const done = publishNtfy(target, message).then((result) => {
     if (!result.ok) reportNtfyFailure(recipient.key, target.server, "publish", result);
+    return result.ok;
   });
   return { recipientKey: recipient.key, target, sequenceId, done };
+}
+
+/** Why a recipient gets nothing: no push set up, this kind switched off (or a run too short for it), or looking at this very chat. */
+export type SkipReason = "notConfigured" | "off" | "viewing";
+
+/** Starts the publish for everyone who should get `draft`, and says why the others do not. */
+function deliverToAll(draft: NotificationDraft, now: number): { deliveries: Delivery[]; skipped: SkipReason[] } {
+  const deliveries: Delivery[] = [];
+  const skipped: SkipReason[] = [];
+  for (const recipient of recipientsForSession(draft.sessionId)) {
+    const chosen = isConfigured(recipient.prefs) ? chooseDraft(draft, recipient.prefs) : undefined;
+    if (chosen === undefined) skipped.push("notConfigured");
+    else if (chosen === null) skipped.push("off");
+    // Someone looking at this very chat has no use for it, whatever it says.
+    else if (recipient.prefs.skipWhenViewing && isViewing(recipient.key, draft.sessionId, now)) skipped.push("viewing");
+    else deliveries.push(deliver(recipient, chosen, now));
+  }
+  return { deliveries, skipped };
+}
+
+/** What became of a notification, for a caller that has to say so. */
+export interface DeliveryReport {
+  sent: number;
+  failed: number;
+  skipped: SkipReason[];
+}
+
+/** Like {@link sendNotification}, but waits for ntfy's answer (at most the client's 10 s timeout). Never throws. */
+export async function sendNotificationAndReport(draft: NotificationDraft, now = Date.now()): Promise<DeliveryReport> {
+  try {
+    const { deliveries, skipped } = deliverToAll(draft, now);
+    const accepted = await Promise.all(deliveries.map((delivery) => delivery.done));
+    const sent = accepted.filter(Boolean).length;
+    return { sent, failed: accepted.length - sent, skipped };
+  } catch (error) {
+    console.warn("[notifications] could not send a notification:", error instanceof Error ? error.message : error);
+    return { sent: 0, failed: 1, skipped: [] };
+  }
 }
 
 /**
@@ -146,15 +185,7 @@ function deliver(recipient: NotificationRecipient, draft: NotificationDraft, now
  */
 export function sendNotification(draft: NotificationDraft, now = Date.now()): SentNotification | null {
   try {
-    const deliveries: Delivery[] = [];
-    for (const recipient of recipientsForSession(draft.sessionId)) {
-      if (!isConfigured(recipient.prefs)) continue;
-      const chosen = chooseDraft(draft, recipient.prefs);
-      if (!chosen) continue;
-      // Someone looking at this very chat has no use for it, whatever it says.
-      if (recipient.prefs.skipWhenViewing && isViewing(recipient.key, draft.sessionId, now)) continue;
-      deliveries.push(deliver(recipient, chosen, now));
-    }
+    const { deliveries } = deliverToAll(draft, now);
     if (deliveries.length === 0) return null;
     let cleared = false;
     return {
